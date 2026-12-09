@@ -182,3 +182,10 @@ openspec/                     # OpenSpec specifications and active changes
 
 - **Positive:** Native performance and low RAM across Windows/macOS/Linux; full stack alignment with VietCalendar and F-Launcher; verified `livekit` + `egui` + `wgpu` video rendering path; privacy-respecting local recording and AI plug-in architecture.
 - **Trade-offs:** Operating stateful SFU/TURN/DB/object-storage infrastructure incurs ongoing hosting and ops responsibility (accepted by owner's 2026-12-09 reversal); building rich chat/whiteboard/meeting layouts in `egui` requires disciplined milestone delivery (PoC → MVP → Beta → GA).
+
+
+## Owner decisions (2026-12-09)
+
+- SFU/TURN and the VietMeet server are hosted in Vietnam, on F-Eco / institute infrastructure.
+- External guests join through a lightweight browser client in the Beta wave.
+- Mobile apps come after GA.

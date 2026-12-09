@@ -66,5 +66,5 @@
 ## Trade-Offs & Open Decisions
 
 - **No PSTN/Telephony:** Dial-in phone numbers and SIP trunks require telecom carrier contracts and regulatory licensing; marked out-of-scope (`Không / —`) for v1.
-- **No Native Mobile in MVP/Beta:** Desktop-first per VietSoft policy; companion mobile (Flutter, matching F-Launcher mobile) is deferred to GA or post-GA.
+- **No Native Mobile in MVP/Beta:** Desktop-first per VietSoft policy; companion mobile (Flutter, matching F-Launcher mobile) is deferred until after GA (owner decision 2026-12-09).
 - **Web Guest Join:** External guests without F-Launcher installed will need a lightweight browser join client in Beta; MVP targets authenticated desktop users.
