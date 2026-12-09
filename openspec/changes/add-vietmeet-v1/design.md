@@ -15,7 +15,7 @@
 |   - F-SDK auth + OS Keychain                                      |
 |   - SQLite offline cache + local version history (FECO_APP_DATA)  |
 |   - LiveKit Rust SDK (WebRTC audio/video + desktop_capturer)      |
-|   - Local recorder (WebM/MP4) + AI Plug-in runtime (local/API/MCP)|
+|   - Local recorder (WebM/MP4)                                  |
 |   - OS notifications + vietmeet:// deep link handler              |
 +-------------------+---------------------------+-------------------+
                     | HTTPS / WSS               | WebRTC (UDP/TURN-TLS)
@@ -45,11 +45,6 @@
    - **S0 (MVP):** Upload and send files in 1:1 chat, group chat, or channel posts (stored in S3/MinIO, downloaded via short-lived signed URLs).
    - **S1 (MVP):** Threaded comments attached to a shared file inside chat/channel context.
    - **S3 (Beta):** Shareable links with configurable scope (organization members, specific people, or optional external guest link with expiry/passcode).
-7. **AI Plug-in Boundary (`crates/vietmeet-ai-plugin`):** Strictly opt-in plug-in architecture supporting three provider adapters:
-   - Local model runtime (e.g., `whisper.cpp` / `faster-whisper` for STT, Ollama / `llama.cpp` for summarization & translation).
-   - User's own API key (OpenAI-compatible / Anthropic / Gemini endpoints configured by the user).
-   - MCP (Model Context Protocol) servers configured by the user.
-   - Zero vendor-locked OAuth ("sign in with Claude", etc.) and zero third-party executable code in MVP.
 
 ## API & Deep-Link Surface (Relative to `/api/v1`)
 

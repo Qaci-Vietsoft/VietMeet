@@ -21,11 +21,10 @@
 - [ ] 1.9 **Notifications & Spell-Check:** Native OS notifications with deep-link click focus, per-channel mute, Do Not Disturb, F-Eco notification forwarding, and suite Vietnamese spell-check integration.
 - [ ] 1.10 **Admin & F-Launcher Packaging:** Basic org policies (lobby defaults, recording permission, no third-party code execution), `integrations/f-eco/f-app.toml`, Authenticode/Developer ID signing, `f-dev validate`/`pack` (zero built-in updater).
 
-## Milestone 2: Beta (Wave 2 — Collaboration Depth, VietCalendar & AI Plug-in)
+## Milestone 2: Beta (Wave 2 — Collaboration Depth & VietCalendar)
 
 - [ ] 2.1 **VietCalendar Integration:** Implement `POST/PATCH/DELETE /api/v1/integrations/calendar/rooms` (correlated by `external_event_id` + verified email), in-app Calendar view synced with VietCalendar, and one-click `vietmeet://join/{code}` launch.
-- [ ] 2.2 **AI Plug-in Framework (`crates/vietmeet-ai-plugin`):** Implement provider adapters for local models (`whisper.cpp`, Ollama), user-supplied API keys, and MCP servers (no vendor-locked login).
-- [ ] 2.3 **Captions, Transcripts & Translation:** Live speaker-attributed captions, searchable post-meeting transcripts, meeting recap, and on-demand chat message translation via AI plug-in; OS voice dictation & read-aloud.
+- [ ] 2.3 **OS Accessibility:** OS voice dictation & read-aloud.
 - [ ] 2.4 **Advanced Meetings:** Polls, moderated Q&A, Breakout rooms, collaborative Whiteboard canvas, virtual background/blur, system audio screen share, and Presenter overlay modes.
 - [ ] 2.5 **E2EE & Guests:** Optional E2EE for 1:1 calls and private meetings via LiveKit Frame Cryptor; external guest join with lobby enforcement and lightweight web join fallback.
 - [ ] 2.6 **Files (S3) & Calls Polish:** Shareable links with expiry/permissions (S3), call hold/transfer, and voicemail recording.

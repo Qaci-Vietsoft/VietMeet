@@ -28,10 +28,10 @@ Accepting this scope introduces **stateful real-time infrastructure** that purel
 ### Cross-Cutting VietSoft & F-Eco Constraints
 - **Desktop-first:** Windows (`x64`) and macOS (`arm64` / `x64`), with Linux (`x64`) as a nice-to-have. Distributed exclusively through **F-Launcher** via `f-app.toml` + `f-dev` + **TUF** (zero built-in self-updater).
 - **Offline where sensible:** Cached chats, channel history, files, drafts, and local version history stored per account inside `FECO_APP_DATA_DIR`, with queued message sends on reconnect.
-- **AI only as a plug-in:** Transcription, live captions, meeting recap, and translation run through user-configured plug-ins (user's own API key, local models such as `whisper.cpp` / Ollama, or MCP). No vendor-locked OAuth ("sign in with Claude", etc.).
-- **No third-party code execution in MVP:** No untrusted add-ins/bots executing code inside VietMeet in MVP; safe webhook/link cards and MCP integrations arrive in Beta/GA.
+- **No AI features (owner decision 2026-12-09):** VietMeet has no AI features (no AI plug-ins, no live captions/transcription, no AI summaries, no message translation, no MCP tool connections).
+- **No third-party code execution in MVP:** No untrusted add-ins/bots executing code inside VietMeet in MVP; safe webhook/link cards arrive in Beta/GA.
 - **Sharing tiers:** S0 (send file in chat/channel) and S1 (comments on file) at **MVP**; S3 (shareable links with permissions) at **Beta**.
-- **Suite capabilities:** Vietnamese spell-check integrates with suite-wide tooling; OS voice dictation/read-aloud at **Beta**; translation via AI plug-in.
+- **Suite capabilities:** Vietnamese spell-check integrates with suite-wide tooling; OS voice dictation/read-aloud at **Beta**.
 - **Sister app alignment:** Reuse **VietCalendar**'s Rust + `egui`/`eframe` desktop stack, Rust Axum + PostgreSQL backend pattern, shared crates, F-Eco SSO flow, and OpenSpec workflow.
 
 ---
@@ -69,7 +69,7 @@ Accepting this scope introduces **stateful real-time infrastructure** that purel
 
 **Encryption (Transport & E2EE):**
 - **MVP:** Mandatory **DTLS-SRTP** media encryption and **TLS 1.3** signaling/WebSocket. Short-lived signed LiveKit room JWTs minted by `apps/api-rs` only after lobby/ACL verification.
-- **Beta/GA:** Optional **End-to-End Encryption (E2EE)** for 1:1 calls and sensitive meetings using LiveKit's built-in Frame Cryptor (AES-128-GCM per frame) with key exchange over VietMeet's authenticated channel. Because the SFU routes opaque encrypted frames, CPU overhead is negligible; **trade-off:** E2EE rooms disable server-side recording/transcription (client-side local recording and local AI plug-in transcription remain fully functional).
+- **Beta/GA:** Optional **End-to-End Encryption (E2EE)** for 1:1 calls and sensitive meetings using LiveKit's built-in Frame Cryptor (AES-128-GCM per frame) with key exchange over VietMeet's authenticated channel. Because the SFU routes opaque encrypted frames, CPU overhead is negligible; **trade-off:** E2EE rooms disable server-side recording (client-side local recording remains fully functional).
 
 ---
 
@@ -85,10 +85,9 @@ Accepting this scope introduces **stateful real-time infrastructure** that purel
 
 ---
 
-### 2.4 Recording, Captions & Transcription (Local-First + AI Plug-in)
+### 2.4 Recording (Local-First)
 
 - **MVP (Local Recording):** Client-side recording captures mixed meeting audio + active video/screen stream into a local `.webm`/`.mp4` file under `FECO_APP_DATA_DIR/recordings` (or user-chosen folder), after displaying a mandatory visible recording consent banner to all participants.
-- **Beta (Live Captions & Transcripts via AI Plug-in):** Desktop client streams local/remote audio chunks to the user's configured **AI plug-in** (local `whisper.cpp` / `faster-whisper`, user's own OpenAI-compatible/cloud API key, or MCP tool) to produce speaker-attributed live captions and searchable post-meeting transcripts stored locally (and optionally uploaded as a meeting artifact).
 - **Beta (OS Voice Dictation / Read-Aloud):** Uses native OS accessibility/speech APIs (Windows SAPI/Dictation, macOS NSSpeechSynthesizer/Dictation).
 - **GA (Optional Server-Side Recording):** Optional LiveKit Egress worker for organization-managed cloud recordings (disabled automatically in E2EE rooms).
 
@@ -129,7 +128,6 @@ Cargo.toml                    # Root Cargo workspace
 crates/
   vietmeet-core/              # Pure domain types: messages, channels, rooms, lobby ACL, search normalization
   vietmeet-client/            # Typed HTTP + WebSocket client + LiveKit signaling adapter
-  vietmeet-ai-plugin/         # AI plug-in trait & adapters (local Whisper/Ollama, OpenAI-compat API key, MCP)
 apps/
   desktop/                    # Native Rust + egui/eframe (wgpu) client, livekit SDK, SQLite offline cache
   api-rs/                     # Rust Axum + PostgreSQL + WebSocket + LiveKit token/webhook service
@@ -173,14 +171,14 @@ openspec/                     # OpenSpec specifications and active changes
 | **Vietnamese IME (Telex/VNI) in `egui`/`winit`** | High | Test in PoC Milestone P1 on Windows (Unikey + Windows Telex) and macOS (native Telex/VNI) before scaling MVP UI; share fixes with VietCalendar. |
 | **LiveKit Rust SDK (`libwebrtc`) cross-platform build complexity** | High | Pin prebuilt `livekit-webrtc` binaries in CI matrix (`windows-latest`, `macos-latest`, `ubuntu-latest`) in PoC P1; validate macOS ScreenCaptureKit & camera entitlements early. |
 | **Corporate firewall blocking UDP media** | Medium | Enable LiveKit built-in TURN/TLS on port 443 from MVP; document required UDP `50000-60000` + TCP `443` firewall rules. |
-| **E2EE vs server-side recording conflict** | Low | Make local recording + local AI plug-in transcription the default (works seamlessly with E2EE); clearly disable server-side Egress when E2EE is toggled on. |
+| **E2EE vs server-side recording conflict** | Low | Make local recording the default (works seamlessly with E2EE); clearly disable server-side Egress when E2EE is toggled on. |
 | **Pairwise `sub` mismatch with VietCalendar** | Medium | Never share F-Eco `sub` across apps; bind VietCalendar events to VietMeet rooms via `external_event_id` + verified organizer email + room provisioning API. |
 
 ---
 
 ## 6. Consequences
 
-- **Positive:** Native performance and low RAM across Windows/macOS/Linux; full stack alignment with VietCalendar and F-Launcher; verified `livekit` + `egui` + `wgpu` video rendering path; privacy-respecting local recording and AI plug-in architecture.
+- **Positive:** Native performance and low RAM across Windows/macOS/Linux; full stack alignment with VietCalendar and F-Launcher; verified `livekit` + `egui` + `wgpu` video rendering path; privacy-respecting local recording.
 - **Trade-offs:** Operating stateful SFU/TURN/DB/object-storage infrastructure incurs ongoing hosting and ops responsibility (accepted by owner's 2026-12-09 reversal); building rich chat/whiteboard/meeting layouts in `egui` requires disciplined milestone delivery (PoC → MVP → Beta → GA).
 
 
