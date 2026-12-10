@@ -1,19 +1,19 @@
 ## ADDED Requirements
 
-### Requirement: Centralized Activity feed and unread filters [Wave: MVP]
+### Requirement: Nguồn cấp Hoạt động tập trung và bộ lọc chưa đọc [Wave: MVP]
 
-The desktop client SHALL provide an `Hoạt động` (Activity) feed aggregating @mentions, thread replies, reactions, missed calls, file comments, and lobby/meeting alerts, with quick filters (`Chưa đọc`, `@Nhắc đến`, `Cuộc gọi nhỡ`) and one-click navigation to the source context.
+Ứng dụng desktop SHALL cung cấp nguồn cấp `Hoạt động` (Activity) tổng hợp các lượt `@mention`, trả lời luồng, biểu cảm, cuộc gọi nhỡ, bình luận trên tệp và cảnh báo phòng chờ/cuộc họp, kèm bộ lọc nhanh (`Chưa đọc`, `@Nhắc đến`, `Cuộc gọi nhỡ`) và điều hướng một chạm tới đúng ngữ cảnh nguồn.
 
-#### Scenario: Clicking an Activity mention opens the exact message
+#### Scenario: Bấm vào mục nhắc tên trong Hoạt động mở đúng tin nhắn
 
-- **WHEN** a user clicks an `@mention` item in the Activity feed
-- **THEN** VietMeet navigates directly to the target chat or channel thread, scrolls to and highlights the referenced message, and marks the Activity item as read.
+- **WHEN** người dùng bấm vào một mục `@mention` trong nguồn cấp Hoạt động
+- **THEN** VietMeet điều hướng thẳng tới hội thoại hoặc luồng kênh đích, cuộn tới và làm nổi bật tin nhắn được tham chiếu, đồng thời đánh dấu mục Hoạt động đó là đã đọc.
 
-### Requirement: Native OS notifications, Do Not Disturb, and F-Eco forwarding [Wave: MVP]
+### Requirement: Thông báo hệ điều hành gốc, Không làm phiền và chuyển tiếp F-Eco [Wave: MVP]
 
-The desktop client SHALL deliver native OS notifications (Windows/macOS/Linux) for incoming calls, direct messages, @mentions, and imminent meetings, SHALL suppress non-urgent popups when the user's status is `Do Not Disturb` or during muted channels/quiet hours, SHALL focus the target chat or meeting via deep link on click, and SHALL forward eligible alerts to F-Eco's notification channel when configured.
+Ứng dụng desktop SHALL hiển thị thông báo gốc của hệ điều hành (Windows/macOS/Linux) cho cuộc gọi đến, tin nhắn trực tiếp, `@mention` và cuộc họp sắp diễn ra, SHALL tắt các cửa sổ bật lên không khẩn cấp khi người dùng ở trạng thái `Do Not Disturb` hoặc trong các kênh đã tắt tiếng/giờ yên tĩnh, SHALL đưa tiêu điểm tới hội thoại hoặc cuộc họp đích qua liên kết sâu khi bấm vào, và SHALL chuyển tiếp các cảnh báo phù hợp sang kênh thông báo của F-Eco khi được cấu hình.
 
-#### Scenario: Suppressing popups during Do Not Disturb
+#### Scenario: Chặn thông báo bật lên khi đang ở chế độ Không làm phiền
 
-- **WHEN** a user is in `Do Not Disturb` (including while sharing their screen in a meeting) and receives a normal chat message
-- **THEN** the desktop client records the unread badge in the Activity feed without displaying a distracting OS toast popup.
+- **WHEN** người dùng đang ở trạng thái `Do Not Disturb` (bao gồm cả khi đang chia sẻ màn hình trong cuộc họp) và nhận một tin nhắn trò chuyện thông thường
+- **THEN** ứng dụng desktop ghi nhận huy hiệu chưa đọc trong nguồn cấp Hoạt động mà không hiển thị thông báo bật lên gây xao nhãng của hệ điều hành.

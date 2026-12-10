@@ -1,53 +1,29 @@
 schema: spec-driven
 context: |
-  VietMeet is the desktop online meeting and team collaboration application in
-  the VietSoft productivity suite (F-Eco ecosystem of an FPT institute), built
-  as a 1:1 desktop counterpart to Microsoft Teams (Activity, Chat, Teams &
-  Channels, Meetings & Calls, Files, Notifications, Calendar integration).
-
-  Users: internal organization members, team/channel owners, meeting hosts and
-  presenters, attendees, external guests (Beta+), and workspace administrators.
-
-  Target stack (see docs/adr/0001-vietmeet-architecture.md):
-  - Desktop client (apps/desktop): Native Rust + egui/eframe (wgpu), Windows &
-    macOS primary (Linux nice-to-have), LiveKit Rust SDK (WebRTC + wgpu video
-    textures + desktop_capturer), SQLite offline cache & local version history
-    under FECO_APP_DATA_DIR, OS keychain for tokens, zero built-in updater.
-  - Real-time media: Self-hosted LiveKit SFU (Apache-2.0) with built-in
-    TURN/TLS and optional E2EE Frame Cryptor (Beta/GA).
-  - Backend (apps/api-rs): Rust Axum + sqlx + PostgreSQL + WebSocket, Redis for
-    pub-sub/SFU coordination, S3-compatible object storage (MinIO/S3).
-  - Shared crates: crates/vietmeet-core, crates/vietmeet-client,
-    crates/vietmeet-ai-plugin.
-
-  Suite & Ecosystem Relations:
-  - F-Eco platform: OIDC SSO via Rust F-SDK (launch code + PKCE fallback),
-    pairwise sub per app, F-Launcher TUF distribution (f-app.toml + f-dev),
-    OS code signing, webhooks (consent.revoked, user.deleted), notifications.
-  - VietCalendar (sister app): shares Rust + egui + Axum + PostgreSQL
-    conventions. VietCalendar will attach VietMeet rooms to calendar events via
-    VietMeet's Room Provisioning API and vietmeet://join/{code} deep links
-    (correlating by external_event_id and verified email, never F-Eco sub).
-  - Cross-cutting VietSoft rules: offline where sensible; AI strictly as a
-    plug-in (user's own API key, local models, or MCP; no vendor-locked login);
-    no third-party code execution in MVP; file sharing tiers S0/S1 at MVP and
-    S3 shareable links at Beta; Vietnamese spell-check via suite tooling; OS
-    voice dictation/read-aloud at Beta; translation via AI plug-in.
-  - Owner reversal (2026-12-09): overrides earlier sheet that excluded online
-    meetings/Teams due to server/video infrastructure.
-
-  Conventions:
-  - Waves: MVP (Wave 1), Beta, GA, or "—" (not doing). Mark wave per
-    requirement.
-  - Vietnamese-first UI labels (Asia/Ho_Chi_Minh default, Vietnamese unaccented
-    search), English supported.
-  - Parity tracking: docs/teams-parity.md.
-
+  App: VietMeet, thuộc bộ VietSoft (Viet Dragon AI 2027 / hệ sinh thái F-Eco).
+  Ứng dụng họp trực tuyến và cộng tác nhóm trên máy tính (desktop), tương đương 1:1 với Microsoft Teams (Hoạt động, Trò chuyện, Nhóm & Kênh, Cuộc họp & Cuộc gọi, Tệp, Thông báo, tích hợp VietCalendar).
+  Stack mục tiêu (xem docs/adr/0001-vietmeet-architecture.md):
+  - Desktop (apps/desktop): Rust, egui/eframe (wgpu) cho Windows và macOS (Linux hỗ trợ bổ sung); LiveKit Rust SDK (WebRTC + wgpu video textures + desktop_capturer); bộ nhớ đệm SQLite ngoại tuyến và lịch sử phiên bản cục bộ trong FECO_APP_DATA_DIR; OS keychain cho token; cập nhật duy nhất qua F-Launcher TUF.
+  - Truyền thông thời gian thực: LiveKit SFU tự vận hành đặt trong nước (Apache-2.0) + TURN/TLS, tùy chọn E2EE Frame Cryptor (Beta/GA).
+  - Backend (apps/api-rs): Rust Axum + sqlx + PostgreSQL + WebSocket, Redis (pub-sub/SFU), kho đối tượng tương thích S3 (MinIO/S3).
+  - Thư viện dùng chung nội bộ: crates/vietmeet-core, crates/vietmeet-client.
+  - Nền tảng F-Eco: OIDC SSO qua Rust F-SDK (launch code + PKCE dự phòng), pairwise sub theo từng app, đóng gói F-Launcher TUF (f-app.toml + f-dev), ký số hệ điều hành, webhook vòng đời (consent.revoked, user.deleted).
+  - Tích hợp VietCalendar: gắn phòng họp VietMeet vào sự kiện qua API tạo phòng và liên kết sâu vietmeet://join/{code} (đối chiếu bằng external_event_id và email đã xác minh, không dùng F-Eco sub).
+  - Phạm vi: VietMeet không có tính năng AI (không dùng vs-ai-client, không cổng MCP AI, không phụ đề/chép lời/tóm tắt/dịch AI); không chạy mã bên thứ ba trong MVP; chia sẻ tệp mức S0/S1 ở MVP và liên kết S3 ở Beta; kiểm tra chính tả tiếng Việt dùng chung VietSoft; đọc chính tả/đọc to của hệ điều hành ở Beta.
+  - Giao diện ưu tiên tiếng Việt (múi giờ mặc định Asia/Ho_Chi_Minh, tìm kiếm tiếng Việt không dấu), hỗ trợ tiếng Anh.
+  - Các đợt phát hành: MVP (Đợt 1), Beta, GA, hoặc "—" (không làm). Bảng đối chiếu: docs/teams-parity.md.
+  Tuân theo các ADR trong docs/adr/.
+  Quy trình nhóm: docs/quy-trinh/ (knowledge base quy trình VietSoft).
 rules:
   proposal:
-    - Reference affected capabilities under ## Capabilities and affected packages or endpoints under ## Impact.
-    - Keep proposals focused on observable behavior and verification scope.
+    - Ghi tab và dòng VS-FEAT-01, mã nhóm việc WBS
+    - Ghi rõ phần không làm
   specs:
-    - Use RFC 2119 keywords (SHALL/MUST) and #### Scenario: blocks with **WHEN** / **THEN**.
-    - "Tag every requirement with its delivery wave ([Wave: MVP], [Wave: Beta], or [Wave: GA])."
-    - Keep /api/v1 paths relative to that prefix and label deep links explicitly (e.g., `vietmeet://join/{code}`).
+    - Nội dung tiếng Việt; giữ từ khóa Requirement, Scenario, SHALL, MUST, GIVEN, WHEN, THEN
+    - Mỗi requirement một hành vi; có scenario cho trường hợp biên và trường hợp lỗi
+    - "Gắn nhãn đợt cho mỗi requirement ([Wave: MVP], [Wave: Beta], hoặc [Wave: GA])"
+  tasks:
+    - Test theo scenario do agent kiểm thử viết từ spec; tasks không gồm việc sửa các test đó
+    - Có việc viết unit test và test tích hợp cho phần cài đặt
+    - Có việc chạy toàn bộ bộ test (hồi quy) trước khi báo xong
+    - Không việc nào quá 1 ngày

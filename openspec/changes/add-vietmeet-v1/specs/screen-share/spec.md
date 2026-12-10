@@ -1,28 +1,28 @@
 ## ADDED Requirements
 
-### Requirement: Full monitor and single-window screen sharing [Wave: MVP]
+### Requirement: Chia sẻ toàn màn hình và một cửa sổ ứng dụng [Wave: MVP]
 
-The desktop client SHALL allow Hosts and Presenters to share an entire display monitor or a specific application window using `livekit::webrtc::desktop_capturer`, displaying a clear border/toolbar indicator while sharing and a one-click "Dừng chia sẻ" control.
+Ứng dụng desktop SHALL cho phép Host và Presenter chia sẻ toàn bộ một màn hình hiển thị hoặc một cửa sổ ứng dụng cụ thể bằng `livekit::webrtc::desktop_capturer`, hiển thị khung viền/thanh công cụ chỉ báo rõ ràng trong khi chia sẻ và nút "Dừng chia sẻ" một chạm.
 
-#### Scenario: Sharing a single application window
+#### Scenario: Chia sẻ một cửa sổ ứng dụng cụ thể
 
-- **WHEN** a presenter clicks "Chia sẻ màn hình" and selects a specific application window
-- **THEN** the client publishes a high-resolution screen-share video track to the LiveKit room and shows a floating "Đang chia sẻ" indicator with a Stop button.
+- **WHEN** người trình bày bấm "Chia sẻ màn hình" và chọn một cửa sổ ứng dụng cụ thể
+- **THEN** ứng dụng phát luồng video chia sẻ màn hình độ phân giải cao vào phòng LiveKit và hiển thị thanh chỉ báo nổi "Đang chia sẻ" kèm nút Dừng.
 
-### Requirement: System audio sharing and Presenter overlay modes [Wave: Beta]
+### Requirement: Chia sẻ âm thanh hệ thống và chế độ lớp phủ Người trình bày [Wave: Beta]
 
-The desktop client SHALL support sharing system/application audio alongside screen video (where supported by OS permissions on Windows and macOS) and SHALL provide Presenter layout modes (Side-by-Side and Standout camera overlay).
+Ứng dụng desktop SHALL hỗ trợ chia sẻ âm thanh hệ thống/ứng dụng cùng với hình ảnh màn hình (khi quyền hệ điều hành trên Windows và macOS hỗ trợ) và SHALL cung cấp các chế độ bố cục Người trình bày (Song song và Lớp phủ nổi bật camera).
 
-#### Scenario: Sharing a presentation with system audio
+#### Scenario: Chia sẻ bài thuyết trình kèm âm thanh hệ thống
 
-- **WHEN** a presenter enables "Chia sẻ âm thanh hệ thống" when starting a screen share
-- **THEN** remote participants hear the shared audio track synchronized with the screen video.
+- **WHEN** người trình bày bật "Chia sẻ âm thanh hệ thống" khi bắt đầu chia sẻ màn hình
+- **THEN** người tham gia từ xa nghe được luồng âm thanh chia sẻ đồng bộ với hình ảnh màn hình.
 
-### Requirement: Live screen annotation and opt-in remote control [Wave: GA]
+### Requirement: Chú thích trực tiếp trên màn hình và điều khiển từ xa có xác nhận [Wave: GA]
 
-The system SHALL allow participants (when permitted by the presenter) to draw temporary annotations over a shared screen and SHALL support opt-in remote control requests that the presenter must explicitly approve and can revoke instantaneously via `Esc` or toolbar button.
+Hệ thống SHALL cho phép người tham gia (khi người trình bày cho phép) vẽ chú thích tạm thời lên màn hình đang chia sẻ và SHALL hỗ trợ yêu cầu điều khiển từ xa có xác nhận mà người trình bày phải phê duyệt tường minh và có thể thu hồi tức thì qua phím `Esc` hoặc nút trên thanh công cụ.
 
-#### Scenario: Instant revocation of remote control
+#### Scenario: Thu hồi quyền điều khiển từ xa tức thì
 
-- **WHEN** a presenter presses `Esc` or clicks "Thu hồi quyền điều khiển" during an active remote-control session
-- **THEN** all remote pointer and keyboard input events are terminated immediately on the presenter's machine.
+- **WHEN** người trình bày nhấn phím `Esc` hoặc bấm "Thu hồi quyền điều khiển" trong phiên điều khiển từ xa đang diễn ra
+- **THEN** mọi sự kiện nhập liệu con trỏ và bàn phím từ xa bị chấm dứt ngay lập tức trên máy của người trình bày.

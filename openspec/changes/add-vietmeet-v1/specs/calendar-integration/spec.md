@@ -1,33 +1,33 @@
 ## ADDED Requirements
 
-### Requirement: In-app Meetings Schedule view [Wave: MVP]
+### Requirement: Mục Lịch họp trong ứng dụng [Wave: MVP]
 
-The desktop client SHALL provide a `Lịch họp` (Calendar / Meetings) navigation tab listing upcoming and past VietMeet meetings with local timezone display (`Asia/Ho_Chi_Minh` default), one-click "Tham gia" (`vietmeet://join/{code}`), copy join link, and quick meeting creation.
+Ứng dụng desktop SHALL cung cấp tab điều hướng `Lịch họp` liệt kê các cuộc họp VietMeet sắp tới và đã qua theo múi giờ địa phương (mặc định `Asia/Ho_Chi_Minh`), hỗ trợ bấm một chạm "Tham gia" (`vietmeet://join/{code}`), sao chép liên kết tham gia và tạo nhanh cuộc họp.
 
-#### Scenario: Joining a scheduled meeting from the Calendar tab
+#### Scenario: Tham gia cuộc họp đã lên lịch từ tab Lịch họp
 
-- **WHEN** a user clicks "Tham gia" on an upcoming meeting card in the `Lịch họp` tab
-- **THEN** VietMeet opens the pre-join screen for that meeting code with meeting title and participant list loaded.
+- **WHEN** người dùng bấm "Tham gia" trên một thẻ cuộc họp sắp tới trong tab `Lịch họp`
+- **THEN** VietMeet mở màn hình kiểm tra trước khi vào cho mã cuộc họp đó với tiêu đề cuộc họp và danh sách người tham gia đã được tải sẵn.
 
-### Requirement: VietCalendar Room Provisioning API (pairwise-sub safe) [Wave: Beta]
+### Requirement: API tạo phòng họp cho VietCalendar (an toàn với pairwise sub) [Wave: Beta]
 
-The backend SHALL expose an authenticated room provisioning API (`POST /integrations/calendar/rooms`, `PATCH/DELETE /integrations/calendar/rooms/{external_event_id}`) that allows VietCalendar to attach, update, and cancel VietMeet online meeting rooms on calendar events. Correlation SHALL use `external_event_id` and verified organizer email—never F-Eco pairwise `sub`.
+Backend SHALL cung cấp API tạo phòng họp có xác thực (`POST /integrations/calendar/rooms`, `PATCH/DELETE /integrations/calendar/rooms/{external_event_id}`) cho phép VietCalendar gắn, cập nhật và hủy phòng họp trực tuyến VietMeet trên các sự kiện lịch. Việc đối chiếu SHALL sử dụng `external_event_id` và email người tổ chức đã xác minh — không bao giờ dùng pairwise `sub` của F-Eco.
 
-#### Scenario: VietCalendar attaches a VietMeet room to a new event
+#### Scenario: VietCalendar gắn phòng VietMeet vào một sự kiện mới
 
-- **WHEN** VietCalendar calls `POST /integrations/calendar/rooms` with `{ external_event_id, title, starts_at, ends_at, organizer_email, lobby_policy }`
-- **THEN** VietMeet idempotently provisions a room and returns `{ room_id, code, join_url, deep_link }` where `deep_link` is `vietmeet://join/{code}` so VietCalendar can store and display the "Tham gia VietMeet" button.
+- **WHEN** VietCalendar gọi `POST /integrations/calendar/rooms` với `{ external_event_id, title, starts_at, ends_at, organizer_email, lobby_policy }`
+- **THEN** VietMeet tạo phòng theo cách lũy đẳng (idempotent) và trả về `{ room_id, code, join_url, deep_link }` với `deep_link` là `vietmeet://join/{code}` để VietCalendar lưu và hiển thị nút "Tham gia VietMeet".
 
-#### Scenario: User clicks VietMeet link inside VietCalendar
+#### Scenario: Người dùng bấm liên kết VietMeet bên trong VietCalendar
 
-- **WHEN** a user clicks the attached VietMeet meeting link on a VietCalendar event
-- **THEN** the OS invokes `vietmeet://join/{code}`, launching or focusing VietMeet directly on the pre-join screen for that room.
+- **WHEN** người dùng bấm liên kết cuộc họp VietMeet được gắn trên một sự kiện trong VietCalendar
+- **THEN** hệ điều hành kích hoạt `vietmeet://join/{code}`, mở hoặc đưa VietMeet lên tiền cảnh trực tiếp tại màn hình kiểm tra trước khi vào của phòng đó.
 
-### Requirement: Two-way calendar schedule display with VietCalendar [Wave: Beta]
+### Requirement: Hiển thị lịch họp hai chiều với VietCalendar [Wave: Beta]
 
-When connected to VietCalendar, VietMeet's `Lịch họp` tab SHALL display synced VietCalendar meetings alongside native VietMeet meetings and respect RSVP state without duplicating VietCalendar's lunar calendar, holiday, or physical room-booking engines.
+Khi kết nối với VietCalendar, tab `Lịch họp` của VietMeet SHALL hiển thị các cuộc họp đồng bộ từ VietCalendar bên cạnh các cuộc họp gốc của VietMeet và tôn trọng trạng thái RSVP mà không nhân bản các công cụ lịch âm, ngày lễ hay đặt phòng họp vật lý của VietCalendar.
 
-#### Scenario: Synced VietCalendar event appears in VietMeet
+#### Scenario: Sự kiện đồng bộ từ VietCalendar xuất hiện trong VietMeet
 
-- **WHEN** a user schedules an event with a VietMeet room in VietCalendar
-- **THEN** the event appears in VietMeet's `Lịch họp` tab with a one-click "Tham gia" action and updates automatically if rescheduled in VietCalendar.
+- **WHEN** người dùng lên lịch một sự kiện có gắn phòng VietMeet trong VietCalendar
+- **THEN** sự kiện đó xuất hiện trong tab `Lịch họp` của VietMeet kèm nút "Tham gia" một chạm và tự động cập nhật nếu được đổi lịch trong VietCalendar.

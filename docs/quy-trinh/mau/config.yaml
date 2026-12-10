@@ -1,0 +1,21 @@
+# Mẫu openspec/config.yaml cho một app VietSoft. Tech Lead hoàn thiện; PIC đổi tên app và các dòng riêng.
+schema: spec-driven
+context: |
+  App: VietWord, thuộc bộ VietSoft (Viet Dragon AI 2027).
+  Stack: Rust, egui/eframe + wgpu (native và WASM); AI qua thư viện vs-ai-client; cổng MCP.
+  Dữ liệu người dùng ở lại trên máy; chỉ gọi AI đám mây khi dữ liệu đã qua Shield AI.
+  Thao tác do AI thực hiện phải hoàn tác được và gắn nhãn "do AI tạo".
+  Tuân theo các ADR trong docs/adr/.
+  Quy trình nhóm: docs/quy-trinh/ (knowledge base quy trình VietSoft).
+rules:
+  proposal:
+    - Ghi tab và dòng VS-FEAT-01, mã nhóm việc WBS
+    - Ghi rõ phần không làm
+  specs:
+    - Nội dung tiếng Việt; giữ từ khóa Requirement, Scenario, SHALL, MUST, GIVEN, WHEN, THEN
+    - Mỗi requirement một hành vi; có scenario cho trường hợp biên và trường hợp lỗi
+  tasks:
+    - Test theo scenario do agent kiểm thử viết từ spec; tasks không gồm việc sửa các test đó
+    - Có việc viết unit test và test tích hợp cho phần cài đặt
+    - Có việc chạy toàn bộ bộ test (hồi quy) trước khi báo xong
+    - Không việc nào quá 1 ngày

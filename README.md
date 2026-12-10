@@ -2,19 +2,26 @@
 
 Ứng dụng họp trực tuyến và cộng tác nhóm trên máy tính (**desktop**) cho hệ sinh thái **VietSoft / F-Eco** — bản tương đương 1:1 với **Microsoft Teams** (Hoạt động, Trò chuyện, Nhóm & Kênh, Cuộc họp & Cuộc gọi, Tệp, Thông báo và tích hợp **VietCalendar**).
 
-> **Trạng thái hiện tại:** **Chỉ đặc tả (Spec only)** — chưa có mã nguồn triển khai.
+Repo này tuân theo quy trình phát triển phần mềm VietSoft (SDD với OpenSpec) tại [docs/quy-trinh/](docs/quy-trinh/).
 
 _VietMeet is the desktop online meeting and team collaboration application for the VietSoft / F-Eco ecosystem, designed as a 1:1 desktop counterpart to Microsoft Teams. **Current status: specification only (no implementation code yet).**_
+
+## Trạng thái dự án
+
+- **Đặc tả:** Đã soạn change OpenSpec đang mở [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) (12 nhóm capability), quyết định kiến trúc [ADR 0001](docs/adr/0001-vietmeet-architecture.md) và bảng đối chiếu [Microsoft Teams ↔ VietMeet](docs/teams-parity.md).
+- **Phát triển:** Chưa bắt đầu code (repo hiện chỉ có đặc tả và tài liệu quy trình).
+- **Tiếp theo:** Thực hiện các nhóm việc WBS `9.x` (`9.1` Review Spec → `9.2`–`9.12` các phân hệ chức năng → `9.13` Kiểm thử & sửa lỗi → `9.14` Đóng gói & phát hành), hướng tới mốc **M3 (15/01/2027)**.
 
 ## Kiến trúc đề xuất (tóm tắt)
 
 - **Ứng dụng desktop (`apps/desktop`):** Rust + `egui`/`eframe` (`wgpu`) cho Windows và macOS (Linux hỗ trợ bổ sung), đồng bộ kiến trúc với **VietCalendar** và **F-Launcher**; tích hợp **F-SDK** (SSO), OS keychain, SQLite ngoại tuyến + lịch sử phiên bản cục bộ trong `FECO_APP_DATA_DIR`, cập nhật duy nhất qua **F-Launcher TUF**.
-- **Hạ tầng truyền thông thời gian thực:** **LiveKit SFU** tự vận hành (Apache-2.0) + TURN/TLS, kết nối từ desktop bằng `livekit` Rust SDK (`wgpu` video textures, `desktop_capturer`, tùy chọn E2EE Frame Cryptor ở Beta/GA).
+- **Hạ tầng truyền thông thời gian thực:** **LiveKit SFU** tự vận hành đặt trong nước (Apache-2.0) + TURN/TLS, kết nối từ desktop bằng `livekit` Rust SDK (`wgpu` video textures, `desktop_capturer`, tùy chọn E2EE Frame Cryptor ở Beta/GA).
 - **Máy chủ nghiệp vụ (`apps/api-rs`):** Rust Axum + PostgreSQL + WebSocket, Redis và kho đối tượng S3/MinIO (tệp S0/S1 ở MVP, liên kết S3 ở Beta).
 - **Tích hợp:** VietMeet không có tính năng AI; không chạy mã bên thứ ba trong MVP; tích hợp gắn phòng họp cho **VietCalendar** qua API + liên kết sâu `vietmeet://join/{code}`.
 
-## Tài liệu đặc tả
+## Tài liệu đặc tả & Quy trình
 
+- **Quy trình phát triển VietSoft (ECO-QT-01 v1.3):** [docs/quy-trinh/README.md](docs/quy-trinh/README.md)
 - **Quyết định kiến trúc (ADR):** [docs/adr/0001-vietmeet-architecture.md](docs/adr/0001-vietmeet-architecture.md)
 - **Bảng đối chiếu Microsoft Teams ↔ VietMeet:** [docs/teams-parity.md](docs/teams-parity.md)
 - **Đặc tả OpenSpec (`add-vietmeet-v1`):**
@@ -24,6 +31,8 @@ _VietMeet is the desktop online meeting and team collaboration application for t
   - Các đặc tả capability (12 nhóm): [openspec/changes/add-vietmeet-v1/specs/](openspec/changes/add-vietmeet-v1/specs/)
 
 ## Kiểm tra đặc tả
+
+Repo sử dụng **OpenSpec `2.3.0`** (`@fission-ai/openspec@2.3.0`, yêu cầu Node.js `>= 22.20.0`).
 
 ```sh
 openspec validate --all --strict

@@ -1,37 +1,37 @@
 ## ADDED Requirements
 
-### Requirement: Workspace policies and no third-party code execution in MVP [Wave: MVP]
+### Requirement: Chính sách tổ chức và không chạy mã bên thứ ba trong MVP [Wave: MVP]
 
-The system SHALL provide workspace administrator policies (`GET/PUT /admin/policies`) governing default lobby rules, who can create teams, who can record meetings, and maximum upload file sizes, and SHALL prohibit loading or executing third-party add-in code inside VietMeet in MVP.
+Hệ thống SHALL cung cấp các chính sách quản trị tổ chức (`GET/PUT /admin/policies`) quy định mặc định phòng chờ, quyền tạo nhóm, quyền ghi hình cuộc họp và giới hạn dung lượng tệp tải lên, đồng thời SHALL cấm nạp hoặc thực thi mã tiện ích mở rộng bên thứ ba bên trong VietMeet trong đợt MVP.
 
-#### Scenario: Enforcing organization lobby policy
+#### Scenario: Áp dụng chính sách phòng chờ của tổ chức
 
-- **WHEN** an administrator sets the workspace default lobby policy to `Org members bypass`
-- **THEN** all newly created meetings default to holding non-organization participants in the lobby until admitted by the Host or Co-host.
+- **WHEN** quản trị viên đặt chính sách phòng chờ mặc định của tổ chức là `Org members bypass` (thành viên tổ chức vào thẳng)
+- **THEN** mọi cuộc họp mới tạo đều mặc định giữ người tham gia ngoài tổ chức ở phòng chờ cho tới khi Host hoặc Co-host cho phép vào.
 
-### Requirement: F-Eco lifecycle webhooks and privacy compliance [Wave: MVP]
+### Requirement: Webhook vòng đời F-Eco và tuân thủ quyền riêng tư [Wave: MVP]
 
-The backend SHALL expose a signed webhook endpoint (`POST /webhooks/feco`) that verifies F-Eco HMAC signatures, handles `consent.revoked` by revoking active user sessions and tokens immediately, and handles `user.deleted` idempotently by anonymizing or purging personal profile data while preserving referential integrity of team conversations according to org retention rules.
+Backend SHALL cung cấp điểm cuối webhook có chữ ký (`POST /webhooks/feco`) xác minh chữ ký HMAC của F-Eco, xử lý `consent.revoked` bằng cách thu hồi ngay lập tức các phiên và token đang hoạt động của người dùng, và xử lý `user.deleted` theo cách lũy đẳng (idempotent) bằng cách ẩn danh hoặc xóa dữ liệu hồ sơ cá nhân trong khi vẫn giữ toàn vẹn tham chiếu của các cuộc hội thoại nhóm theo quy định lưu trữ của tổ chức.
 
-#### Scenario: Processing F-Eco user.deleted webhook idempotently
+#### Scenario: Xử lý lũy đẳng webhook user.deleted từ F-Eco
 
-- **WHEN** F-Eco delivers a valid signed `user.deleted` webhook (including duplicate retries)
-- **THEN** VietMeet revokes the user's sessions, anonymizes personal identifiers, logs the compliance action, and returns `200 OK` on both initial delivery and retries.
+- **WHEN** F-Eco gửi webhook `user.deleted` có chữ ký hợp lệ (bao gồm cả các lần gửi lại trùng lặp)
+- **THEN** VietMeet thu hồi các phiên của người dùng, ẩn danh các định danh cá nhân, ghi nhật ký hành động tuân thủ và trả về `200 OK` ở cả lần gửi đầu tiên lẫn các lần gửi lại.
 
-### Requirement: Safe webhook connectors and read-only link cards [Wave: Beta]
+### Requirement: Trình kết nối webhook an toàn và thẻ liên kết chỉ đọc [Wave: Beta]
 
-The system SHALL allow team owners to configure server-side incoming/outgoing HTTPS webhooks with signed payloads and read-only link preview cards without executing arbitrary third-party code inside the desktop client.
+Hệ thống SHALL cho phép chủ sở hữu nhóm cấu hình webhook HTTPS đến/đi phía máy chủ với tải trọng có chữ ký và thẻ xem trước liên kết chỉ đọc mà không thực thi mã bên thứ ba tùy ý bên trong ứng dụng desktop.
 
-#### Scenario: Posting an automated CI notification via incoming webhook
+#### Scenario: Đăng thông báo CI tự động qua webhook đến
 
-- **WHEN** an external system sends a signed JSON payload to a channel's incoming webhook URL
-- **THEN** VietMeet validates the token and renders a structured read-only card in the target channel.
+- **WHEN** một hệ thống bên ngoài gửi tải trọng JSON có chữ ký tới URL webhook đến của một kênh
+- **THEN** VietMeet xác thực token và hiển thị một thẻ có cấu trúc chỉ đọc trong kênh đích.
 
-### Requirement: Audit logs, retention policies, and compliance export [Wave: GA]
+### Requirement: Nhật ký kiểm toán, chính sách lưu trữ và xuất dữ liệu tuân thủ [Wave: GA]
 
-The system SHALL maintain append-only administrative audit logs (`GET /admin/audit-logs`) covering policy changes, team/channel lifecycle events, meeting recordings, and guest admissions, and SHALL support configurable message/file retention periods with compliance export.
+Hệ thống SHALL duy trì nhật ký kiểm toán quản trị chỉ ghi thêm (`GET /admin/audit-logs`) bao phủ các thay đổi chính sách, sự kiện vòng đời nhóm/kênh, ghi hình cuộc họp và việc duyệt khách ngoài, đồng thời SHALL hỗ trợ cấu hình thời hạn lưu trữ tin nhắn/tệp kèm xuất dữ liệu tuân thủ.
 
-#### Scenario: Administrator exports audit logs for a date range
+#### Scenario: Quản trị viên xuất nhật ký kiểm toán theo khoảng thời gian
 
-- **WHEN** a workspace administrator queries `GET /admin/audit-logs` with a start and end timestamp
-- **THEN** the API returns a tamper-evident paginated list of administrative and security events exportable to JSON/CSV.
+- **WHEN** quản trị viên tổ chức truy vấn `GET /admin/audit-logs` với mốc thời gian bắt đầu và kết thúc
+- **THEN** API trả về danh sách phân trang chống sửa đổi các sự kiện quản trị và bảo mật có thể xuất ra JSON/CSV.
