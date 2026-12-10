@@ -1,37 +1,37 @@
 ## ADDED Requirements
 
-### Requirement: Nhóm và kênh tiêu chuẩn hoặc kênh riêng tư [Wave: MVP]
+### Requirement: Teams and standard or private channels [Wave: MVP]
 
-Hệ thống SHALL cho phép người dùng có quyền tạo và quản lý Nhóm (`GET/POST /teams`) với vai trò `Owner` (Chủ sở hữu) và `Member` (Thành viên), và tổ chức công việc thành Kênh tiêu chuẩn (hiển thị với mọi thành viên nhóm) và Kênh riêng tư (giới hạn cho một tập con thành viên được chỉ định) (`GET/POST /teams/{id}/channels`).
+The system SHALL allow authorized users to create and manage Teams (`GET/POST /teams`) with `Owner` and `Member` roles, and organize work into Standard channels (visible to all team members) and Private channels (restricted to an explicit member subset) (`GET/POST /teams/{id}/channels`).
 
-#### Scenario: Thực thi quyền thành viên của kênh riêng tư
+#### Scenario: Private channel membership enforcement
 
-- **WHEN** một thành viên nhóm không thuộc Kênh riêng tư gửi yêu cầu `GET /channels/{id}/posts`
-- **THEN** API phản hồi `403 Forbidden` và kênh đó bị ẩn khỏi thanh bên của người dùng đó.
+- **WHEN** a team member who is not in a Private channel requests `GET /channels/{id}/posts`
+- **THEN** the API responds with `403 Forbidden` and the channel is hidden from that user's sidebar.
 
-### Requirement: Bài đăng kênh theo luồng và thông báo nổi bật [Wave: MVP]
+### Requirement: Threaded channel posts and announcements [Wave: MVP]
 
-Hệ thống SHALL tổ chức hội thoại trong kênh thành các bài đăng cấp cao nhất kèm luồng trả lời lồng nhau (`GET/POST /channels/{id}/posts`), hỗ trợ biểu ngữ Thông báo nổi bật (Announcement) có tiêu đề nổi bật và tùy chọn giới hạn quyền trả lời (chỉ người kiểm duyệt).
+The system SHALL organize channel conversations into top-level posts with nested reply threads (`GET/POST /channels/{id}/posts`), supporting Announcement banners with headline styling and optional reply restrictions (moderators only).
 
-#### Scenario: Trả lời một thông báo trong kênh
+#### Scenario: Replying to a channel announcement
 
-- **WHEN** một thành viên nhóm trả lời một bài đăng trong kênh
-- **THEN** câu trả lời được lồng bên dưới luồng của bài đăng gốc và thông báo cho những người tham gia luồng mà không tạo một bài đăng cấp cao mới.
+- **WHEN** a team member replies to a channel post
+- **THEN** the reply is nested under the parent post thread and notifies thread participants without creating a new top-level post.
 
-### Requirement: Tab kênh, tệp và ghi chú cộng tác [Wave: MVP]
+### Requirement: Channel tabs, files, and collaborative notes [Wave: MVP]
 
-Mỗi kênh SHALL cung cấp sẵn các tab `Bài viết`, `Tệp` và `Ghi chú` (`GET/PUT /channels/{id}/notes`), kèm lịch sử phiên bản cục bộ cho ghi chú kênh và khả năng ghim các tab liên kết HTTPS bên ngoài an toàn mà không thực thi mã bên thứ ba.
+Every channel SHALL provide built-in `Bài viết` (Posts), `Tệp` (Files), and `Ghi chú` (Wiki/Notes) tabs (`GET/PUT /channels/{id}/notes`), with local version history for channel notes and the ability to pin safe external HTTPS link tabs without executing third-party code.
 
-#### Scenario: Chỉnh sửa ghi chú kênh kèm lịch sử phiên bản
+#### Scenario: Editing channel notes with version history
 
-- **WHEN** một thành viên kênh cập nhật tab `Ghi chú` của kênh
-- **THEN** nội dung Markdown cập nhật được lưu lên máy chủ, đồng bộ tới các thành viên và một bản chụp phiên bản được giữ lại trong lịch sử phiên bản.
+- **WHEN** a channel member updates the channel's `Ghi chú` tab
+- **THEN** the updated Markdown content is saved to the server, synced to members, and a revision snapshot is retained in version history.
 
-### Requirement: Kênh dùng chung liên nhóm hoặc liên tổ chức [Wave: GA]
+### Requirement: Shared cross-team or cross-organization channels [Wave: GA]
 
-Hệ thống SHALL hỗ trợ Kênh dùng chung (Shared channels) cho phép các thành viên được chọn từ nhóm khác hoặc tổ chức đối tác đã phê duyệt cộng tác trong một kênh duy nhất mà không cấp quyền truy cập vào toàn bộ nhóm gốc.
+The system SHALL support Shared channels that allow selected members from other teams or approved partner organizations to collaborate inside a single channel without granting access to the parent team.
 
-#### Scenario: Mời đối tác bên ngoài vào kênh dùng chung
+#### Scenario: Inviting an external partner to a shared channel
 
-- **WHEN** chủ sở hữu nhóm thêm một người dùng đối tác đã phê duyệt vào Kênh dùng chung
-- **THEN** đối tác đó chỉ thấy Kênh dùng chung trong thanh bên Nhóm của mình và không thể truy cập các kênh anh em khác trong nhóm gốc.
+- **WHEN** a team owner adds an approved partner user to a Shared channel
+- **THEN** the partner sees only that Shared channel in their Teams sidebar and cannot access sibling channels in the parent team.

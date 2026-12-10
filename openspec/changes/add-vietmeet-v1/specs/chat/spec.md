@@ -1,46 +1,46 @@
 ## ADDED Requirements
 
-### Requirement: Nhắn tin 1:1 và nhóm thời gian thực có định dạng phong phú [Wave: MVP]
+### Requirement: 1:1 and group real-time messaging with rich formatting [Wave: MVP]
 
-Hệ thống SHALL cung cấp trò chuyện 1:1 và nhóm bền vững, truyền tải theo thời gian thực qua WebSocket (`GET /ws`) và REST (`GET/POST /chats/{id}/messages`), hỗ trợ định dạng Markdown/văn bản phong phú (in đậm, in nghiêng, danh sách, đoạn mã, liên kết), `@mention`, biểu cảm emoji (`POST /messages/{id}/reactions`), trả lời trích dẫn nội tuyến và ghim tin nhắn.
+The system SHALL provide persistent 1:1 and group chats delivered in real time over WebSocket (`GET /ws`) and REST (`GET/POST /chats/{id}/messages`), supporting Markdown/rich formatting (bold, italic, lists, code blocks, links), @mentions, emoji reactions (`POST /messages/{id}/reactions`), inline quote-replies, and pinned messages.
 
-#### Scenario: Gửi tin nhắn có định dạng và thả biểu cảm
+#### Scenario: Sending a formatted message with reaction
 
-- **WHEN** người dùng gửi một tin nhắn định dạng Markdown có nhắc tên `@linh` trong nhóm trò chuyện và một thành viên khác thả biểu cảm emoji
-- **THEN** tin nhắn được lưu bền vững trong PostgreSQL, gửi tới tất cả người tham gia đang trực tuyến theo thời gian thực và hiển thị số lượng biểu cảm đã tổng hợp.
+- **WHEN** a user sends a Markdown-formatted message mentioning `@linh` in a group chat and another member adds an emoji reaction
+- **THEN** the message is persisted in PostgreSQL, delivered to all online participants in real time, and displays the aggregated reaction count.
 
-### Requirement: Sửa, xóa tin nhắn, bản nháp và lịch sử phiên bản cục bộ [Wave: MVP]
+### Requirement: Message edit, delete, drafts, and local version history [Wave: MVP]
 
-Hệ thống SHALL cho phép tác giả chỉnh sửa hoặc xóa mềm tin nhắn của chính mình (`PATCH/DELETE /messages/{id}`) kèm nhãn hiển thị `Đã chỉnh sửa`, SHALL lưu bền vững các bản nháp chưa gửi cục bộ trong `FECO_APP_DATA_DIR`, và SHALL ghi lại các bản chụp lịch sử phiên bản cục bộ cho tin nhắn đã sửa để người dùng có thể xem lại các bản trước khi ngoại tuyến.
+The system SHALL allow authors to edit or soft-delete their own messages (`PATCH/DELETE /messages/{id}`) with an visible `Đã chỉnh sửa` indicator, SHALL persist unsent message drafts locally in `FECO_APP_DATA_DIR`, and SHALL record local version history snapshots for edited messages so users can inspect prior revisions offline.
 
-#### Scenario: Chỉnh sửa tin nhắn đã gửi ghi nhận lịch sử phiên bản cục bộ
+#### Scenario: Editing a sent message records local version history
 
-- **WHEN** người dùng chỉnh sửa một tin nhắn đã gửi trước đó
-- **THEN** máy chủ cập nhật nội dung tin nhắn và đánh dấu đã chỉnh sửa cho mọi người tham gia, còn ứng dụng desktop lưu bản chụp phiên bản trước đó vào bảng lịch sử phiên bản SQLite cục bộ.
+- **WHEN** a user edits a previously sent message
+- **THEN** the server updates the message body and marks it edited for all participants, and the desktop client stores the previous revision snapshot in its local SQLite version history table.
 
-### Requirement: Hàng đợi tin nhắn ngoại tuyến và gửi lại lũy đẳng [Wave: MVP]
+### Requirement: Offline message queue and idempotent replay [Wave: MVP]
 
-Ứng dụng desktop SHALL cho phép người dùng soạn và xếp hàng đợi tin nhắn trò chuyện khi ngoại tuyến kèm khóa chống trùng (idempotency key), và SHALL gửi lại các tin nhắn trong hàng đợi theo thứ tự FIFO khi có mạng trở lại mà không tạo bản trùng lặp.
+The desktop client SHALL allow users to compose and queue chat messages while offline with an idempotency key and SHALL replay queued messages in FIFO order when reconnected without creating duplicates.
 
-#### Scenario: Gửi tin nhắn khi ngoại tuyến
+#### Scenario: Sending a message while offline
 
-- **WHEN** người dùng gửi một tin nhắn trò chuyện lúc ngoại tuyến và sau đó kết nối mạng lại
-- **THEN** giao diện hiển thị tin nhắn ở trạng thái đang chờ gửi cục bộ và gửi đi đúng một lần khi có mạng trở lại nhờ khóa chống trùng do phía máy khách sinh ra.
+- **WHEN** a user sends a chat message while offline and later reconnects
+- **THEN** the UI shows the message as pending locally and delivers it exactly once upon reconnect using its client-generated idempotency key.
 
-### Requirement: Tìm kiếm toàn văn trò chuyện và kênh hỗ trợ tiếng Việt [Wave: MVP]
+### Requirement: Vietnamese-aware full-text chat and channel search [Wave: MVP]
 
-Hệ thống SHALL cung cấp tìm kiếm toàn văn (`GET /search`) trên trò chuyện, bài đăng kênh, danh bạ và tên tệp có hỗ trợ khớp tiếng Việt không dấu (ví dụ truy vấn `hop du an` khớp với `họp dự án`) cả khi trực tuyến qua PostgreSQL lẫn ngoại tuyến qua SQLite FTS5 cục bộ.
+The system SHALL provide full-text search (`GET /search`) across chats, channel posts, people, and file names that supports Vietnamese unaccented matching (e.g., querying `hop du an` matches `họp dự án`) both online via PostgreSQL and offline via local SQLite FTS5.
 
-#### Scenario: Truy vấn tìm kiếm tiếng Việt không dấu
+#### Scenario: Unaccented Vietnamese search query
 
-- **WHEN** người dùng tìm kiếm `bien ban hop` trên thanh tìm kiếm toàn cục
-- **THEN** kết quả bao gồm các tin nhắn và tệp chứa `Biên bản họp` được xếp hạng theo mức độ liên quan và thời gian gần nhất, kèm bộ lọc theo người gửi, hội thoại/kênh và khoảng ngày.
+- **WHEN** a user searches for `bien ban hop` in the global search bar
+- **THEN** results include messages and files containing `Biên bản họp` ranked by relevance and recency, with filters for sender, chat/channel, and date range.
 
-### Requirement: Luồng trả lời phụ và hẹn giờ gửi tin [Wave: Beta]
+### Requirement: Threaded side-replies and scheduled send [Wave: Beta]
 
-Hệ thống SHALL hỗ trợ thu gọn các phản hồi trong nhóm trò chuyện đông thành bảng luồng phụ (side thread) và SHALL cho phép người dùng hẹn giờ gửi tin nhắn tại một thời điểm địa phương trong tương lai (mặc định múi giờ `Asia/Ho_Chi_Minh`).
+The system SHALL support collapsing replies in busy group chats into a side thread panel and SHALL allow users to schedule a message for delivery at a future local timestamp (`Asia/Ho_Chi_Minh` default).
 
-#### Scenario: Hẹn giờ gửi tin nhắn trò chuyện vào thời điểm sau
+#### Scenario: Scheduling a chat message for later
 
-- **WHEN** người dùng hẹn giờ gửi một tin nhắn vào `09:00` sáng hôm sau
-- **THEN** máy chủ giữ tin nhắn ở trạng thái `scheduled` (tác giả có thể sửa hoặc hủy) và tự động gửi đi đúng `09:00` theo giờ địa phương.
+- **WHEN** a user schedules a chat message for `09:00` the next morning
+- **THEN** the server holds the message in `scheduled` state (editable or cancellable by the author) and delivers it automatically at `09:00` local time.

@@ -19,7 +19,7 @@ rules:
     - Ghi tab và dòng VS-FEAT-01, mã nhóm việc WBS
     - Ghi rõ phần không làm
   specs:
-    - Nội dung tiếng Việt; giữ từ khóa Requirement, Scenario, SHALL, MUST, GIVEN, WHEN, THEN
+    - Spec viết tiếng Anh; dùng các từ khóa Requirement, Scenario, SHALL, MUST, GIVEN, WHEN, THEN
     - Mỗi requirement một hành vi; có scenario cho trường hợp biên và trường hợp lỗi
     - "Gắn nhãn đợt cho mỗi requirement ([Wave: MVP], [Wave: Beta], hoặc [Wave: GA])"
   tasks:

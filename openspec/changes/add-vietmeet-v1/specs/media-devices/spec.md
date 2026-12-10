@@ -1,28 +1,28 @@
 ## ADDED Requirements
 
-### Requirement: Liệt kê thiết bị âm thanh/video, kiểm tra trước khi vào và đổi thiết bị nóng [Wave: MVP]
+### Requirement: Audio/video device enumeration, pre-join check, and hot-swap [Wave: MVP]
 
-Ứng dụng desktop SHALL liệt kê camera, micro và loa của hệ thống, SHALL hiển thị màn hình xem trước khi vào họp với thanh đo mức âm lượng micro trực tiếp và hình xem trước camera trước khi vào bất kỳ cuộc họp nào, và SHALL hỗ trợ đổi thiết bị ngay giữa cuộc gọi (hot-swap) mà không làm rớt kết nối WebRTC.
+The desktop client SHALL enumerate system cameras, microphones, and speakers, SHALL present a pre-join preview screen with live mic level meter and camera preview before entering any meeting, and SHALL support switching devices mid-call (hot-swap) without dropping the WebRTC connection.
 
-#### Scenario: Đổi micro trong cuộc họp đang diễn ra
+#### Scenario: Switching microphone during an active meeting
 
-- **WHEN** người tham gia cắm tai nghe USB và chọn nó trong bảng Cài đặt thiết bị trong cuộc họp
-- **THEN** ứng dụng chuyển luồng âm thanh LiveKit đang phát sang micro mới mà không bị ngắt kết nối khỏi cuộc họp.
+- **WHEN** a participant plugs in a USB headset and selects it in the in-meeting Device Settings panel
+- **THEN** the client switches the published LiveKit audio track to the new microphone without disconnecting from the meeting.
 
-### Requirement: Lọc tiếng ồn, khử vọng âm và chỉ báo chất lượng mạng [Wave: MVP]
+### Requirement: Noise suppression, echo cancellation, and network quality indicator [Wave: MVP]
 
-Ứng dụng desktop SHALL bật khử vọng âm (AEC), tự động điều chỉnh độ lợi (AGC) và lọc tiếng ồn cấu hình được (Tắt / Tự động / Cao) trên đầu vào micro, và SHALL hiển thị chỉ báo chất lượng mạng theo thời gian thực (độ trễ, tỷ lệ mất gói, tốc độ bit) đồng thời dựa vào LiveKit simulcast/dynacast để hạ chất lượng video mượt mà trước khi làm gián đoạn âm thanh.
+The desktop client SHALL enable acoustic echo cancellation (AEC), automatic gain control (AGC), and configurable noise suppression (Off / Auto / High) on microphone capture, and SHALL display a real-time network quality indicator (latency, packet loss, bitrate) while relying on LiveKit simulcast/dynacast to degrade video gracefully before dropping audio.
 
-#### Scenario: Thích ứng băng thông mượt mà khi kết nối yếu
+#### Scenario: Graceful bandwidth adaptation on poor connection
 
-- **WHEN** băng thông khả dụng của người tham gia giảm xuống dưới 500 kbps trong cuộc họp video
-- **THEN** ứng dụng hiển thị chỉ báo mạng yếu, đăng ký các lớp simulcast thấp hơn (hoặc tạm dừng video của người không phát biểu) và giữ âm thanh giọng nói rõ ràng.
+- **WHEN** a participant's available bandwidth drops below 500 kbps during a video meeting
+- **THEN** the client displays a weak-network indicator, subscribes to lower simulcast layers (or pauses non-speaker video), and preserves clear voice audio.
 
-### Requirement: Phông nền ảo và làm mờ nền [Wave: Beta]
+### Requirement: Virtual background and background blur [Wave: Beta]
 
-Ứng dụng desktop SHALL cung cấp tính năng làm mờ nền cục bộ trên thiết bị và phông nền ảo bằng ảnh tĩnh tùy chỉnh được xử lý trước khi mã hóa video, không gửi khung hình video lên các dịch vụ đám mây bên ngoài để tách nền.
+The desktop client SHALL provide local on-device background blur and custom static image virtual backgrounds processed before video encoding, with no video frames sent to external cloud services for segmentation.
 
-#### Scenario: Bật làm mờ nền trên màn hình kiểm tra trước khi vào
+#### Scenario: Enabling background blur on pre-join screen
 
-- **WHEN** người dùng bật "Làm mờ nền" ở màn hình xem trước khi vào họp
-- **THEN** bộ lọc tách nền cục bộ làm mờ phông nền trong khung xem trước và trong luồng camera phát đi trong khi giữ mức tiêu thụ CPU/GPU trong giới hạn kiểm soát.
+- **WHEN** a user toggles "Làm mờ nền" in the pre-join preview
+- **THEN** the local segmentation filter blurs the background in the preview and in the outgoing camera stream while keeping CPU/GPU overhead bounded.

@@ -7,7 +7,7 @@ Repo này làm theo quy trình ở `docs/quy-trinh/` (đọc `README.md` trong �
 - Không viết code (apply) khi delta spec của change chưa được người duyệt đồng ý. Nếu chưa rõ đã duyệt chưa, hỏi người dùng.
 - Tên change: chữ thường, gạch ngang, bắt đầu bằng động từ (`add-…`, `update-…`, `fix-…`, `remove-…`). Nhánh git cùng tên change.
 - `proposal.md` ghi tab và dòng VS-FEAT-01, mã nhóm việc WBS, phần không làm.
-- Spec viết tiếng Việt, giữ từ khóa Requirement, Scenario, SHALL, MUST, GIVEN, WHEN, THEN. Mỗi requirement một hành vi; có scenario cho trường hợp biên và lỗi. Cách làm ghi ở `design.md`, không ghi trong spec.
+- Spec viết tiếng Anh, dùng các từ khóa Requirement, Scenario, SHALL, MUST, GIVEN, WHEN, THEN. Mỗi requirement một hành vi; có scenario cho trường hợp biên và lỗi. Cách làm ghi ở `design.md`, không ghi trong spec.
 - Test theo scenario (thư mục test theo scenario) do agent kiểm thử viết từ spec. Bạn là agent viết code: không sửa, không xóa, không tắt các test đó; thấy test sai so với spec thì báo người dùng. Bạn viết unit test và test tích hợp cho phần mình cài đặt.
 - Sửa lỗi: viết test tái hiện lỗi trước, rồi mới sửa.
 - Không tự coi là đã xác minh: việc xác minh do agent kiểm thử làm ở phiên riêng trên bản build (xem `11-kiem-thu-va-xac-minh.md`, `mau/agent-kiem-thu.md`). Nhắc người dùng chạy bước đó trước khi merge.

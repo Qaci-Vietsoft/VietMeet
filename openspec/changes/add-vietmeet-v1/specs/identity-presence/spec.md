@@ -1,42 +1,42 @@
 ## ADDED Requirements
 
-### Requirement: Đăng nhập một lần F-Eco, lưu thông tin xác thực hệ điều hành và đóng gói chỉ qua TUF [Wave: MVP]
+### Requirement: F-Eco SSO, OS credential storage, and TUF-only packaging [Wave: MVP]
 
-Ứng dụng desktop SHALL xác thực qua Rust F-SDK (`fsdk`) bằng `FECO_LAUNCH_CODE` khi mở từ F-Launcher (hoặc OIDC PKCE loopback khi mở trực tiếp), SHALL lưu refresh token duy nhất trong OS keychain, SHALL cô lập dữ liệu cục bộ theo tài khoản trong `FECO_APP_DATA_DIR`, và SHALL không tích hợp trình tự cập nhật để mọi cài đặt, cập nhật, khôi phục và thu hồi do F-Launcher TUF quản lý.
+The desktop client SHALL authenticate via the Rust F-SDK (`fsdk`) using `FECO_LAUNCH_CODE` when started from F-Launcher (or OIDC PKCE loopback when launched directly), SHALL store refresh tokens exclusively in the OS secure credential store, SHALL isolate all local state per account under `FECO_APP_DATA_DIR`, and SHALL contain no built-in self-updater so all installs, updates, rollbacks, and revocations are managed exclusively by F-Launcher TUF.
 
-#### Scenario: Khởi chạy từ F-Launcher bằng mã khởi chạy một lần
+#### Scenario: Launch from F-Launcher with one-time launch code
 
-- **WHEN** F-Launcher khởi chạy VietMeet với các biến môi trường `FECO_LAUNCH_CODE`, `FECO_CLIENT_ID`, `FECO_ISSUER_URL`, `FECO_SERVER_URL` và `FECO_APP_DATA_DIR` được thiết lập
-- **THEN** VietMeet đổi mã khởi chạy qua `POST /auth/feco/exchange`, lưu refresh token vào OS keychain, tải hồ sơ người dùng và trạng thái không gian làm việc từ `FECO_APP_DATA_DIR` và không bao giờ hỏi mật khẩu F-Eco.
+- **WHEN** F-Launcher starts VietMeet with `FECO_LAUNCH_CODE`, `FECO_CLIENT_ID`, `FECO_ISSUER_URL`, `FECO_SERVER_URL`, and `FECO_APP_DATA_DIR` set
+- **THEN** VietMeet exchanges the launch code via `POST /auth/feco/exchange`, saves the refresh token in the OS keychain, loads the user's profile and workspace state from `FECO_APP_DATA_DIR`, and never prompts for an F-Eco password.
 
-#### Scenario: Không có trình tự cập nhật tích hợp trong gói phát hành
+#### Scenario: No built-in updater in distributed binary
 
-- **WHEN** VietMeet được đóng gói qua `f-app.toml` và `f-dev pack` cho Windows hoặc macOS
-- **THEN** tệp nhị phân không chứa trình tự cập nhật hay điểm cuối kiểm tra cập nhật và chỉ cập nhật thông qua F-Launcher TUF.
+- **WHEN** VietMeet is packaged via `f-app.toml` and `f-dev pack` for Windows or macOS
+- **THEN** the binary contains no self-update client or update polling endpoints and updates solely through F-Launcher TUF.
 
-### Requirement: Trạng thái hoạt động người dùng và dòng trạng thái tùy chỉnh [Wave: MVP]
+### Requirement: User presence states and custom status message [Wave: MVP]
 
-Hệ thống SHALL duy trì và phát tán trạng thái hoạt động thời gian thực của người dùng (`Available`, `Busy`, `Do Not Disturb`, `Away`, `Offline`) qua WebSocket, SHALL tự động chuyển sang `Busy` / `In a call` trong khi đang họp hoặc gọi điện, và SHALL cho phép người dùng đặt dòng trạng thái tùy chỉnh kèm thời gian hết hạn tùy chọn.
+The system SHALL maintain and broadcast real-time user presence (`Available`, `Busy`, `Do Not Disturb`, `Away`, `Offline`) over WebSocket, SHALL automatically transition to `Busy` / `In a call` during active meetings or calls, and SHALL allow users to set a custom status message with an optional expiration time.
 
-#### Scenario: Tự động chuyển trạng thái Bận khi tham gia cuộc họp
+#### Scenario: Automatic Busy status when joining a meeting
 
-- **WHEN** một người dùng đang ở trạng thái `Available` tham gia một cuộc họp hoặc cuộc gọi VietMeet
-- **THEN** backend cập nhật trạng thái của người dùng sang `Busy` (`In a meeting`) và phát tán thay đổi tới danh bạ và thành viên nhóm đang theo dõi trong vòng 5 giây.
+- **WHEN** an `Available` user joins a VietMeet meeting or call
+- **THEN** the backend updates the user's presence to `Busy` (`In a meeting`) and broadcasts the change to subscribed contacts and team members within 5 seconds.
 
-### Requirement: Hoạt động ngoại tuyến trên desktop và kết nối lại mượt mà [Wave: MVP]
+### Requirement: Offline desktop operation and graceful reconnect [Wave: MVP]
 
-Ứng dụng desktop SHALL vẫn khởi chạy và đọc được dữ liệu khi ngoại tuyến bằng bộ nhớ đệm SQLite cục bộ trong `FECO_APP_DATA_DIR`, SHALL hiển thị rõ trạng thái ngoại tuyến trên giao diện, và SHALL tự động đồng bộ lại trạng thái hoạt động, số chưa đọc và các hành động trong hàng đợi khi có mạng trở lại.
+The desktop client SHALL remain launchable and readable when offline using its local SQLite cache under `FECO_APP_DATA_DIR`, SHALL clearly indicate offline state in the UI, and SHALL automatically resynchronize presence, unread counts, and queued actions upon network recovery.
 
-#### Scenario: Mở VietMeet khi không có kết nối internet
+#### Scenario: Opening VietMeet without internet access
 
-- **WHEN** người dùng đã đăng nhập trước đó mở VietMeet lúc máy mất kết nối mạng
-- **THEN** ứng dụng mở ra với các hội thoại, bài đăng kênh, siêu dữ liệu tệp và bản nháp đã lưu đệm có thể đọc được, vô hiệu hóa các nút vào họp trực tiếp kèm biểu ngữ ngoại tuyến, và tự động đồng bộ trực tuyến trở lại khi có kết nối.
+- **WHEN** a previously signed-in user launches VietMeet while disconnected from the network
+- **THEN** the client opens with cached chats, channel posts, files metadata, and drafts readable, disables live meeting join buttons with an offline banner, and resumes live sync automatically when connectivity returns.
 
-### Requirement: Định danh khách ngoài và ranh giới liên tổ chức [Wave: Beta]
+### Requirement: External guest identity and cross-org boundary [Wave: Beta]
 
-Hệ thống SHALL hỗ trợ tài khoản khách ngoài đã xác thực hoặc xác minh qua liên kết kèm nhãn trực quan `Guest` (Khách) rõ ràng, giới hạn tầm nhìn không gian làm việc (chỉ các cuộc họp hoặc kênh được mời) và bắt buộc qua phòng chờ trừ khi chính sách tổ chức cho phép miễn.
+The system SHALL support authenticated or link-verified external guest accounts with explicit visual `Guest` badges, restricted workspace visibility (only invited meetings or channels), and mandatory lobby admission unless exempted by organization policy.
 
-#### Scenario: Nhãn khách ngoài và quyền truy cập giới hạn phạm vi
+#### Scenario: Guest badge and scoped access
 
-- **WHEN** một khách ngoài tham gia một cuộc họp hoặc kênh được mời
-- **THEN** giao diện hiển thị nhãn `Guest` cạnh tên của họ và API từ chối truy cập vào mọi nhóm, danh bạ hoặc tệp nằm ngoài tài nguyên được mời tường minh.
+- **WHEN** an external guest joins an invited meeting or channel
+- **THEN** the UI displays a `Guest` badge next to their name and the API denies access to any team, directory, or file outside the explicitly invited resource.
