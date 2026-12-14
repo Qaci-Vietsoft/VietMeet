@@ -4,12 +4,12 @@
 
 Repo này tuân theo quy trình phát triển phần mềm VietSoft (SDD với OpenSpec) tại [docs/quy-trinh/](docs/quy-trinh/).
 
-_VietMeet is the desktop online meeting and team collaboration application for the VietSoft / F-Eco ecosystem, designed as a 1:1 desktop counterpart to Microsoft Teams. **Current status: specification only (no implementation code yet).**_
+_VietMeet is the desktop online meeting and team collaboration application for the VietSoft / F-Eco ecosystem, designed as a 1:1 desktop counterpart to Microsoft Teams. **Current status: Milestone 0 PoC scaffold.**_
 
 ## Trạng thái dự án
 
 - **Đặc tả:** Đã soạn change OpenSpec đang mở [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) (12 nhóm capability), quyết định kiến trúc [ADR 0001](docs/adr/0001-vietmeet-architecture.md) và bảng đối chiếu [Microsoft Teams ↔ VietMeet](docs/teams-parity.md).
-- **Phát triển:** Chưa bắt đầu code (repo hiện chỉ có đặc tả và tài liệu quy trình).
+- **Phát triển:** Đã có workspace và hợp đồng API cho [PoC](openspec/changes/add-vietmeet-poc/design.md).
 - **Tiếp theo:** Thực hiện các nhóm việc WBS `9.x` (`9.1` Review Spec → `9.2`–`9.12` các phân hệ chức năng → `9.13` Kiểm thử & sửa lỗi → `9.14` Đóng gói & phát hành), hướng tới mốc **M3 (15/01/2027)**.
 
 ## Kiến trúc đề xuất (tóm tắt)
@@ -32,7 +32,7 @@ _VietMeet is the desktop online meeting and team collaboration application for t
 
 ## Kiểm tra đặc tả
 
-Repo sử dụng **OpenSpec `2.3.0`** (`@fission-ai/openspec@2.3.0`, yêu cầu Node.js `>= 22.20.0`).
+Repo sử dụng **OpenSpec `2.4.1`** (`@fission-ai/openspec@2.4.1`, yêu cầu Node.js `>= 22.20.0`).
 
 ```sh
 openspec validate --all --strict

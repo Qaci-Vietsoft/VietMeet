@@ -1,0 +1,77 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+env:
+  CARGO_BUILD_JOBS: 4
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      spec: ${{ steps.paths.outputs.spec }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: paths
+        with:
+          filters: |
+            rust:
+              - 'apps/**'
+              - 'crates/**'
+              - 'Cargo.*'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+            spec:
+              - 'openspec/**'
+              - '.github/workflows/ci.yml'
+  openspec:
+    needs: changes
+    if: needs.changes.outputs.spec == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npx --yes @fission-ai/openspec@2.4.1 validate --all --strict
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev pkg-config
+          if ! command -v clang++-21; then
+            wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+            sudo bash /tmp/llvm.sh 21
+          fi
+          echo 'CC=clang-21' >> "$GITHUB_ENV"
+          echo 'CXX=clang++-21' >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - run: cargo build --locked -p desktop
+      - if: runner.os == 'Linux'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --workspace
+  ci-ok:
+    if: always()
+    needs: [changes, desktop, openspec]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.changes.result }}" = success && test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false

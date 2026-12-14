@@ -1,0 +1,259 @@
+openapi: 3.0.3
+info:
+  title: VietMeet desktop PoC
+  version: 0.1.0
+servers:
+- url: /api/v1
+paths:
+  /meetings:
+    post:
+      summary: Create an empty room with a generated code
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meeting'
+  /meetings/{code}:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema:
+        type: string
+    get:
+      summary: Look up a meeting
+      responses:
+        '200':
+          description: Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meeting'
+        '404':
+          description: room_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /meetings/{code}/join:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema:
+        type: string
+    post:
+      summary: Join as a new participant, including when names coincide
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+      responses:
+        '200':
+          description: Room-scoped credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Joined'
+        '400':
+          description: invalid_request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: room_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /meetings/{code}/messages:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema:
+        type: string
+    - in: query
+      name: after
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+      description: Exclusive room sequence cursor.
+    get:
+      summary: Read up to 100 committed messages in ascending seq order
+      security:
+      - chatBearer: []
+      responses:
+        '200':
+          description: Repeat after the last seq until empty
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '401':
+          description: invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: room_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /meetings/{code}/ws:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema:
+        type: string
+    - in: query
+      name: after
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+      description: Exclusive room sequence cursor.
+    get:
+      summary: Upgrade with the room chat bearer, replay after cursor, then follow
+        live commits
+      security:
+      - chatBearer: []
+      responses:
+        '101':
+          description: JSON text frames. Each send is persisted once per participant
+            and client_id. A retry echoes the existing message to its sender. Replay
+            and live delivery share one ordered room cursor.
+        '401':
+          description: invalid_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: room_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      x-client-frame:
+        $ref: '#/components/schemas/ClientEvent'
+      x-server-frame:
+        oneOf:
+        - $ref: '#/components/schemas/MessageEvent'
+        - $ref: '#/components/schemas/ErrorEvent'
+components:
+  securitySchemes:
+    chatBearer:
+      type: http
+      scheme: bearer
+      description: Dedicated room-scoped chat token from join.
+  schemas:
+    Meeting:
+      type: object
+      required:
+      - code
+      properties:
+        code:
+          type: string
+    JoinRequest:
+      type: object
+      required:
+      - display_name
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          description: Trim whitespace and reject empty names.
+    Joined:
+      type: object
+      required:
+      - participant_id
+      - livekit_url
+      - livekit_token
+      - chat_token
+      properties:
+        participant_id:
+          type: string
+        livekit_url:
+          type: string
+        livekit_token:
+          type: string
+        chat_token:
+          type: string
+    ApiError:
+      type: object
+      required:
+      - code
+      properties:
+        code:
+          type: string
+    Message:
+      type: object
+      required:
+      - seq
+      - client_id
+      - participant_id
+      - display_name
+      - text
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        client_id:
+          type: string
+        participant_id:
+          type: string
+        display_name:
+          type: string
+        text:
+          type: string
+    ClientEvent:
+      type: object
+      required:
+      - type
+      - client_id
+      - text
+      properties:
+        type:
+          type: string
+          enum:
+          - send
+        client_id:
+          type: string
+        text:
+          type: string
+    MessageEvent:
+      type: object
+      required:
+      - type
+      - message
+      properties:
+        type:
+          type: string
+          enum:
+          - message
+        message:
+          $ref: '#/components/schemas/Message'
+    ErrorEvent:
+      type: object
+      required:
+      - type
+      - code
+      properties:
+        type:
+          type: string
+          enum:
+          - error
+        code:
+          type: string

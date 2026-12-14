@@ -1,0 +1,13 @@
+[package]
+name = "vietmeet-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+vietmeet-core.workspace = true
+async-trait = "0.1"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
