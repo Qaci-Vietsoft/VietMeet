@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start the local VietMeet stack and open N app instances in one new room.
 #   scripts/poc-demo.sh [N]          synthetic picture and tone (no camera or mic)
-#   scripts/poc-demo.sh [N] --real   the first instance uses your real camera and mic
+#   scripts/poc-demo.sh [N] --real   the first instance uses your real camera and mic. It waits at
+#                                    pre-join; the others join muted so no test tone is heard.
 # Ctrl+C closes the instances. The stack keeps running; stop it with
 #   docker compose -f infra/docker-compose.yml down
 set -euo pipefail
@@ -38,15 +39,31 @@ pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 for i in $(seq 1 "$count"); do
   synthetic=1
-  if [ "$real" = 1 ] && [ "$i" = 1 ]; then synthetic=0; fi
+  autojoin=1
+  muted=0
+  data="$i"
+  if [ "$real" = 1 ]; then
+    # Separate settings, so "muted" is not carried over to the synthetic-only demo.
+    data="real-$i"
+    if [ "$i" = 1 ]; then
+      synthetic=0
+      autojoin=prejoin
+    else
+      muted=1
+    fi
+  fi
   VIETMEET_API_URL="$api" \
-  VIETMEET_DATA_DIR="$PWD/target/poc-demo/$i" \
+  VIETMEET_DATA_DIR="$PWD/target/poc-demo/$data" \
   VIETMEET_NAME="${names[$(((i - 1) % ${#names[@]}))]}" \
   VIETMEET_ROOM="$code" \
-  VIETMEET_AUTOJOIN=1 \
+  VIETMEET_AUTOJOIN="$autojoin" \
+  VIETMEET_MIC_OFF="$muted" \
   VIETMEET_SYNTHETIC_MEDIA="$synthetic" \
     target/release/desktop &
   pids+=("$!")
 done
 echo "Mã phòng: $code — đã mở $count cửa sổ. Nhấn Ctrl+C để đóng."
+if [ "$real" = 1 ]; then
+  echo "Cửa sổ đầu tiên đang chờ ở màn hình chuẩn bị: chọn camera, mic rồi bấm Tham gia."
+fi
 wait

@@ -11,7 +11,7 @@ use vietmeet_client::{
 };
 
 use crate::chat::{ChatSession, ImeGuard};
-use crate::config::{Config, Settings};
+use crate::config::{AutoJoin, Config, Settings};
 use crate::media::{
     screen::{self, ShareTarget, Source},
     session::{Audio, Command, Repaint, Session, Setup, Status},
@@ -91,7 +91,7 @@ pub struct App {
     /// Share picker: `None` closed, `Some(None)` still listing.
     pub picker: Option<Option<Vec<Source>>>,
     pub textures: Textures,
-    autojoin: bool,
+    autojoin: AutoJoin,
 }
 
 impl App {
@@ -115,6 +115,9 @@ impl App {
         let saved = settings.clone();
         if let Some(name) = &config.name {
             settings.name = name.clone();
+        }
+        if config.mic_off {
+            settings.mic_off = true;
         }
         fonts::install(ctx);
         let dark = config
@@ -472,20 +475,22 @@ impl App {
     }
 
     fn drive_autojoin(&mut self) {
-        if !self.autojoin {
+        if self.autojoin == AutoJoin::Off {
             return;
         }
         match self.screen {
             Screen::Start if !self.busy => {
                 if self.start_error.is_some() || self.code_error.is_some() {
-                    self.autojoin = false;
+                    self.autojoin = AutoJoin::Off;
                 } else {
                     self.find_room();
                 }
             }
             Screen::PreJoin if !self.loading_devices => {
-                self.autojoin = false;
-                self.join();
+                let wanted = std::mem::take(&mut self.autojoin);
+                if wanted == AutoJoin::Join {
+                    self.join();
+                }
             }
             _ => {}
         }

@@ -13,12 +13,36 @@ pub struct Config {
     pub synthetic: bool,
     /// Screen development without a server (`VIETMEET_FAKE=1`).
     pub fake: bool,
-    /// Prefill and test automation: `VIETMEET_NAME`, `VIETMEET_ROOM`, `VIETMEET_AUTOJOIN=1`.
+    /// Prefill and test automation: `VIETMEET_NAME`, `VIETMEET_ROOM`, `VIETMEET_AUTOJOIN`.
     pub name: Option<String>,
     pub room: Option<String>,
-    pub autojoin: bool,
+    pub autojoin: AutoJoin,
+    /// `VIETMEET_MIC_OFF=1`: start with the microphone muted.
+    pub mic_off: bool,
     /// `VIETMEET_THEME=light|dark`
     pub dark: Option<bool>,
+}
+
+/// How far to go on start-up with the prefilled name and room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoJoin {
+    /// Wait on the start screen.
+    #[default]
+    Off,
+    /// `prejoin`: stop at pre-join so the user checks the preview and devices.
+    PreJoin,
+    /// `1`: join at once.
+    Join,
+}
+
+impl AutoJoin {
+    fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("prejoin") => Self::PreJoin,
+            Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Self::Join,
+            _ => Self::Off,
+        }
+    }
 }
 
 fn var(name: &str) -> Option<String> {
@@ -55,7 +79,8 @@ impl Config {
             fake: flag("VIETMEET_FAKE"),
             name: var("VIETMEET_NAME"),
             room: var("VIETMEET_ROOM"),
-            autojoin: flag("VIETMEET_AUTOJOIN"),
+            autojoin: AutoJoin::parse(var("VIETMEET_AUTOJOIN").as_deref()),
+            mic_off: flag("VIETMEET_MIC_OFF"),
             dark: var("VIETMEET_THEME").map(|v| v == "dark"),
         }
     }
@@ -109,6 +134,14 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autojoin_values() {
+        assert_eq!(AutoJoin::parse(Some("1")), AutoJoin::Join);
+        assert_eq!(AutoJoin::parse(Some("prejoin")), AutoJoin::PreJoin);
+        assert_eq!(AutoJoin::parse(Some("0")), AutoJoin::Off);
+        assert_eq!(AutoJoin::parse(None), AutoJoin::Off);
+    }
 
     #[test]
     fn settings_round_trip() {
