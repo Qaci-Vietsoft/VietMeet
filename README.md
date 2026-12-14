@@ -19,7 +19,7 @@ _VietMeet is the desktop meeting and team collaboration app for the VietSoft / V
 ## Trạng thái dự án
 
 - **Đặc tả:** hai change OpenSpec đang mở, chưa archive: [`add-vietmeet-poc`](openspec/changes/add-vietmeet-poc/proposal.md) (1 capability, 4 requirement, 8 scenario, xong 6/9 việc; còn 3 việc kiểm thử) và [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) (12 capability, 43 requirement, 45 scenario, chưa triển khai).
-- **Phát triển:** PoC tạo/vào phòng, họp có hình và tiếng, tắt mic/camera, chia sẻ màn hình/cửa sổ, chat lưu trong PostgreSQL và tự kết nối lại. Có 15 test: 13 chạy trong CI (ghép chữ IME, thứ tự và chống trùng tin nhắn, lưới ô hình, màu tương phản, lưu cài đặt, hình giả lập, client giả) và 2 test tích hợp chạy tay với stack Compose (gửi đồng thời, kết nối lại không trùng tin). CI xanh trên Ubuntu, Windows (build, test) và macOS (chỉ build).
+- **Phát triển:** PoC tạo/vào phòng, họp có hình và tiếng, tắt mic/camera, chia sẻ màn hình/cửa sổ, chat lưu trong PostgreSQL và tự kết nối lại. Có 20 test: 18 chạy trong CI (bố cục cửa sổ nhỏ, ghép chữ IME, thứ tự và chống trùng tin nhắn, lưới ô hình, màu tương phản, lưu cài đặt, hình giả lập, client giả) và 2 test tích hợp chạy tay với stack Compose (gửi đồng thời, kết nối lại không trùng tin). CI xanh trên Ubuntu, Windows (build, test) và macOS (chỉ build).
 - **Tiếp theo:** thử với camera, mic, loa và IME thật trên Windows, macOS, Linux; sau đó làm MVP theo [kế hoạch v1](openspec/changes/add-vietmeet-v1/tasks.md).
 
 ## Chạy thử

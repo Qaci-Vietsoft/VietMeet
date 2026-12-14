@@ -4,6 +4,7 @@ pub mod session;
 pub mod video;
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use livekit::webrtc::{
     native::yuv_helper,
@@ -21,17 +22,32 @@ pub struct Frame {
 struct Latest {
     seq: u64,
     frame: Option<Arc<Frame>>,
+    /// The current frame has not been painted yet.
+    unread: bool,
+    put_at: Option<Instant>,
 }
+
+/// How often a picture nobody paints is still refreshed, so that it resumes.
+const HIDDEN_REFRESH: Duration = Duration::from_secs(1);
 
 /// Latest-frame-only mailbox: slow consumers drop frames instead of queueing them.
 #[derive(Clone, Default)]
 pub struct FrameSlot(Arc<Mutex<Latest>>);
+
+/// Two handles are equal when they are the same mailbox.
+impl PartialEq for FrameSlot {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 impl FrameSlot {
     pub fn put(&self, frame: Frame) {
         let mut latest = self.0.lock().unwrap();
         latest.seq += 1;
         latest.frame = Some(Arc::new(frame));
+        latest.unread = true;
+        latest.put_at = Some(Instant::now());
     }
 
     pub fn clear(&self) {
@@ -45,8 +61,19 @@ impl FrameSlot {
         self.0.lock().unwrap().seq
     }
 
-    pub fn latest(&self) -> Option<(u64, Arc<Frame>)> {
+    /// False while the last picture still waits to be painted (hidden tile,
+    /// minimized window, slow renderer): converting another would be wasted.
+    pub fn wants_frame(&self) -> bool {
         let latest = self.0.lock().unwrap();
+        !latest.unread
+            || latest
+                .put_at
+                .is_none_or(|at| at.elapsed() >= HIDDEN_REFRESH)
+    }
+
+    pub fn latest(&self) -> Option<(u64, Arc<Frame>)> {
+        let mut latest = self.0.lock().unwrap();
+        latest.unread = false;
         latest.frame.clone().map(|f| (latest.seq, f))
     }
 }
@@ -137,5 +164,19 @@ mod tests {
         assert_eq!((seq, frame.width), (2, 2));
         slot.clear();
         assert!(slot.latest().is_none());
+    }
+
+    #[test]
+    fn unpainted_frames_are_not_replaced_until_read() {
+        let slot = FrameSlot::default();
+        assert!(slot.wants_frame());
+        slot.put(Frame {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        assert!(!slot.wants_frame());
+        slot.latest();
+        assert!(slot.wants_frame());
     }
 }

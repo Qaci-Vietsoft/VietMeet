@@ -42,7 +42,7 @@ pub enum Status {
     Closed,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Peer {
     pub id: String,
     pub name: String,
@@ -52,14 +52,14 @@ pub struct Peer {
     pub video: Option<FrameSlot>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Share {
     pub owner: String,
     pub mine: bool,
     pub video: FrameSlot,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct View {
     pub status: Status,
     /// Remote participants, ordered by identity so tiles do not jump around.
@@ -258,7 +258,12 @@ async fn stop_share(room: &Room, local: &mut Local) {
     }
 }
 
-async fn start_share(room: &Room, local: &mut Local, target: ShareTarget) -> Result<(), String> {
+async fn start_share(
+    room: &Room,
+    local: &mut Local,
+    target: ShareTarget,
+    repaint: Repaint,
+) -> Result<(), String> {
     stop_share(room, local).await;
     let source = NativeVideoSource::new(
         VideoResolution {
@@ -275,7 +280,7 @@ async fn start_share(room: &Room, local: &mut Local, target: ShareTarget) -> Res
         .publish_track(LocalTrack::Video(track), publish)
         .await
         .map_err(|e| e.to_string())?;
-    local.screen = Some(ScreenCapture::start(target, source));
+    local.screen = Some(ScreenCapture::start(target, source, repaint));
     Ok(())
 }
 
@@ -313,13 +318,16 @@ fn video_reader(
         let mut stream = NativeVideoStream::new(track);
         let mut frames = 0u64;
         while let Some(frame) = stream.next().await {
+            frames += 1;
+            if !slot.wants_frame() {
+                continue;
+            }
             let mut buffer = frame.buffer.to_i420();
             if buffer.width() > 1920 {
                 let height = buffer.height() * 1920 / buffer.width();
                 buffer = buffer.scale(1920, height as i32 & !1);
             }
             slot.put(i420_to_frame(&buffer));
-            frames += 1;
             if frames == 1 || frames.is_multiple_of(150) {
                 log::info!(
                     "video from {from}: {frames} frames, {}x{}",
@@ -470,7 +478,7 @@ async fn run(
             .camera
             .clone()
             .filter(|_| setup.cam_on)
-            .map(VideoCapture::start),
+            .map(|choice| VideoCapture::start(choice, repaint.clone())),
         setup_camera: setup.camera,
         camera_source: None,
         screen: None,
@@ -497,6 +505,7 @@ async fn run(
     repaint();
     log::info!("joined room {}", room.name());
 
+    let mut shown = view.lock().unwrap().clone();
     let mut tick = tokio::time::interval(Duration::from_millis(300));
     let mut lost = false;
     loop {
@@ -547,7 +556,7 @@ async fn run(
                         if local.capture.is_none()
                             && let Some(choice) = local.setup_camera.clone()
                         {
-                            let capture = VideoCapture::start(choice);
+                            let capture = VideoCapture::start(choice, repaint.clone());
                             capture.publish_to(local.camera_source.clone());
                             local.capture = Some(capture);
                         }
@@ -562,7 +571,7 @@ async fn run(
                     }
                 }
                 Some(Command::Share(target)) => {
-                    if let Err(e) = start_share(&room, &mut local, target).await {
+                    if let Err(e) = start_share(&room, &mut local, target, repaint.clone()).await {
                         log::warn!("could not share: {e}");
                         notice(&view, "Không chia sẻ được màn hình.");
                     }
@@ -583,7 +592,12 @@ async fn run(
             }
         }
         refresh(&view, &room, &local, &slots);
-        repaint();
+        // Most ticks change nothing; do not paint for those.
+        let now = view.lock().unwrap().clone();
+        if now != shown {
+            shown = now;
+            repaint();
+        }
     }
 
     // Release devices before the (slower) network teardown.

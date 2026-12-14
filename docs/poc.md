@@ -52,7 +52,7 @@ Chỉ tên hiển thị, giao diện và lựa chọn thiết bị được lưu
 ## Đã thử đến đâu
 
 Đã chạy thật trên Linux (X11, màn hình ảo Xvfb, dựng hình bằng phần mềm) với stack Compose và
-media giả lập (13 unit test trong CI, 2 test tích hợp chạy tay): 2–4 ứng dụng cùng phòng thấy hình và nhận tiếng của nhau; tắt mic/camera; chia
+media giả lập (18 test trong CI, 2 test tích hợp chạy tay): 2–4 ứng dụng cùng phòng thấy hình và nhận tiếng của nhau; tắt mic/camera; chia
 sẻ một cửa sổ X11; chat tiếng Việt đúng thứ tự; rời phòng và đóng cửa sổ; khởi động lại API và
 LiveKit để thấy trạng thái kết nối lại; không kết nối được SFU; mã phòng sai; không mở được
 camera và không có mic.

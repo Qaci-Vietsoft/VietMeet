@@ -1,6 +1,6 @@
 //! Screen state and the transitions between start, pre-join and meeting.
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use livekit::{PlatformAudio, RecordingDeviceId};
@@ -26,6 +26,10 @@ pub enum Screen {
     PreJoin,
     Meeting,
 }
+
+/// Shortest time between two painted frames (about 30 per second), whatever asks
+/// for them: video streams, pointer movement or chat.
+const FRAME_TIME: Duration = Duration::from_millis(33);
 
 /// Results of work done off the UI thread.
 enum Msg {
@@ -92,6 +96,9 @@ pub struct App {
     pub picker: Option<Option<Vec<Source>>>,
     pub textures: Textures,
     autojoin: AutoJoin,
+    last_paint: Instant,
+    /// Painted frames since the instant, logged at debug level to check CPU use.
+    painted: (u32, Instant),
 }
 
 impl App {
@@ -162,6 +169,8 @@ impl App {
             ime: ImeGuard::default(),
             picker: None,
             textures: Textures::default(),
+            painted: (0, Instant::now()),
+            last_paint: Instant::now(),
         })
     }
 
@@ -288,7 +297,10 @@ impl App {
     pub fn update_preview(&mut self) {
         self.preview = None;
         if self.screen == Screen::PreJoin && !self.settings.camera_off {
-            self.preview = self.camera_choice().map(VideoCapture::start);
+            let repaint = self.repaint.clone();
+            self.preview = self
+                .camera_choice()
+                .map(|choice| VideoCapture::start(choice, repaint));
         }
     }
 
@@ -498,7 +510,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    // Nothing here schedules frames on a timer: capture threads, the session and
+    // chat ask for a repaint when what is on screen changes.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
         self.follow_session();
         self.drive_autojoin();
@@ -506,13 +520,19 @@ impl eframe::App for App {
             self.saved = self.settings.clone();
             self.settings.save(&self.config.data_dir);
         }
-        // Local pictures and connection state change without input events.
-        if self.preview.is_some() || self.session.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(66));
-        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(wait) = FRAME_TIME.checked_sub(self.last_paint.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        self.last_paint = Instant::now();
+        self.painted.0 += 1;
+        if self.painted.1.elapsed() >= Duration::from_secs(10) {
+            let seconds = self.painted.1.elapsed().as_secs_f32();
+            log::debug!("painted {:.1} frames/s", self.painted.0 as f32 / seconds);
+            self.painted = (0, Instant::now());
+        }
         match self.screen {
             Screen::Start => self.start_screen(ui),
             Screen::PreJoin => self.prejoin_screen(ui),

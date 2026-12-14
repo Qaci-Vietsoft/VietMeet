@@ -8,6 +8,8 @@ Backend owns apps/api-rs, crates/vietmeet-core (Serde wire types), crates/vietme
 2. Pre-join shows the code, local preview, microphone and camera selectors and independent mute switches. A missing camera shows initials and “Không tìm thấy camera”. “Tham gia” obtains credentials then connects media. Offer “Thử lại” on connection failure.
 3. The room shows the code, remote video in a responsive grid, and a toolbar with “Mic”, “Camera”, “Chia sẻ”, “Trò chuyện”, “Rời phòng”. Select a screen or window before publishing. Open chat in a side panel. Leaving stops capture, drops media and closes the socket before returning to start.
 
+The window is at least 640x480 (logical points). Small windows drop header items from the least important (app name, test badge, “Mã phòng” label, people count), shorten the reconnecting notice, show the toolbar as icons with tooltips, narrow the chat panel and move the people strip under a shared screen; room code and “Rời phòng” always stay. The app paints only when something on screen changed, at most about 30 frames per second, and skips converting video frames that would not be painted.
+
 Use VietCalendar’s VietSoft theme spacing (32/16 px, compact 20/10), 12 px corners, 44 px targets and Be Vietnam Pro with its license. Use original VietMeet assets. Keep composer preedit separate from committed text so IME confirmation cannot send prematurely.
 
 ## Connection lifecycle

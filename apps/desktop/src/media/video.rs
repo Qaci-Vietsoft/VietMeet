@@ -15,7 +15,7 @@ use nokhwa::{
     },
 };
 
-use super::{Frame, FrameSlot, push_frame};
+use super::{Frame, FrameSlot, push_frame, session::Repaint};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CameraChoice {
@@ -50,7 +50,7 @@ pub struct VideoCapture {
 }
 
 impl VideoCapture {
-    pub fn start(choice: CameraChoice) -> Self {
+    pub fn start(choice: CameraChoice, repaint: Repaint) -> Self {
         let this = Self {
             slot: FrameSlot::default(),
             sink: Arc::default(),
@@ -64,12 +64,14 @@ impl VideoCapture {
             this.stop.clone(),
         );
         std::thread::spawn(move || {
-            let deliver = |frame: Frame| {
+            let (on_frame, done) = (repaint.clone(), slot.clone());
+            let deliver = move |frame: Frame| {
                 if let Some(source) = sink.lock().unwrap().as_ref() {
                     let (w, h) = (frame.width as u32, frame.height as u32);
                     push_frame(source, &frame.rgba, w * 4, w, h, false, 1280);
                 }
                 slot.put(frame);
+                on_frame();
             };
             match choice {
                 CameraChoice::Synthetic(seed) => synthetic(seed, &stop, deliver),
@@ -78,11 +80,12 @@ impl VideoCapture {
                     if let Err(e) = camera(index, &stop, deliver) {
                         log::warn!("camera failed: {e}");
                         *error.lock().unwrap() = Some(e);
+                        repaint();
                     }
                     log::info!("camera released");
                 }
             }
-            slot.clear();
+            done.clear();
         });
         this
     }

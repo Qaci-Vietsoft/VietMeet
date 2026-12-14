@@ -12,7 +12,7 @@ use livekit::webrtc::{
     video_source::native::NativeVideoSource,
 };
 
-use super::{Frame, FrameSlot, push_frame};
+use super::{Frame, FrameSlot, push_frame, session::Repaint};
 
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -103,7 +103,7 @@ pub struct ScreenCapture {
 }
 
 impl ScreenCapture {
-    pub fn start(target: ShareTarget, sink: NativeVideoSource) -> Self {
+    pub fn start(target: ShareTarget, sink: NativeVideoSource, repaint: Repaint) -> Self {
         let this = Self {
             stop: Arc::default(),
             ended: Arc::default(),
@@ -111,7 +111,7 @@ impl ScreenCapture {
         };
         let (stop, ended, preview) = (this.stop.clone(), this.ended.clone(), this.preview.clone());
         std::thread::spawn(move || {
-            run(target, sink, &stop, &ended, preview);
+            run(target, sink, &stop, &ended, preview, repaint);
             log::info!("screen capture stopped");
         });
         this
@@ -135,6 +135,7 @@ fn run(
     stop: &AtomicBool,
     ended: &Arc<AtomicBool>,
     preview: FrameSlot,
+    repaint: Repaint,
 ) {
     let window = matches!(&target, ShareTarget::Source(s) if s.window);
     let Some(mut capturer) = capturer(window) else {
@@ -162,6 +163,10 @@ fn run(
             let stride = frame.stride();
             let data = frame.data();
             push_frame(&sink, data, stride, w, h, true, 1920);
+            // The preview is only for this window: skip it while nothing paints it.
+            if !preview.wants_frame() {
+                return;
+            }
             preview.put(Frame {
                 width: w as usize,
                 height: h as usize,
@@ -172,6 +177,7 @@ fn run(
                     .flat_map(|p| [p[2], p[1], p[0], 255])
                     .collect(),
             });
+            repaint();
         }
         Err(CaptureError::Permanent) => failed.store(true, Ordering::Relaxed),
         Err(CaptureError::Temporary) => {}
