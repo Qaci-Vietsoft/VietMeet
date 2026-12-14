@@ -64,7 +64,12 @@ jobs:
           echo 'CXX=clang++-21' >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
-      - run: cargo build --locked -p desktop
+      - if: runner.os != 'Windows'
+        run: cargo build --locked -p desktop
+      - if: runner.os == 'Windows'
+        run: cargo build --locked -p desktop --target x86_64-pc-windows-msvc
+      - if: runner.os == 'Windows'
+        run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
       - if: runner.os == 'Linux'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: runner.os == 'Linux'
