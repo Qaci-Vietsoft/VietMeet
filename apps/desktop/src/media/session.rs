@@ -1,0 +1,605 @@
+//! One LiveKit meeting: publishes local media, subscribes to the others and
+//! mirrors the room into a [`View`] the UI reads every frame.
+use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc as std_mpsc,
+};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use livekit::{
+    PlatformAudio, RecordingDeviceId, Room, RoomEvent, RoomOptions,
+    options::TrackPublishOptions,
+    participant::Participant,
+    track::{LocalAudioTrack, LocalTrack, LocalVideoTrack, RemoteTrack, TrackSource},
+    webrtc::{
+        audio_frame::AudioFrame,
+        audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
+        audio_stream::native::NativeAudioStream,
+        video_frame::VideoBuffer,
+        video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
+        video_stream::native::NativeVideoStream,
+    },
+};
+use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
+
+use super::{
+    FrameSlot, i420_to_frame,
+    screen::{ScreenCapture, ShareTarget},
+    video::{CameraChoice, VideoCapture},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Status {
+    #[default]
+    Connecting,
+    Connected,
+    Reconnecting,
+    /// Could not connect, or the connection was lost for good.
+    Failed,
+    Closed,
+}
+
+#[derive(Clone)]
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub mic_on: bool,
+    pub cam_on: bool,
+    pub speaking: bool,
+    pub video: Option<FrameSlot>,
+}
+
+#[derive(Clone)]
+pub struct Share {
+    pub owner: String,
+    pub mine: bool,
+    pub video: FrameSlot,
+}
+
+#[derive(Clone, Default)]
+pub struct View {
+    pub status: Status,
+    /// Remote participants, ordered by identity so tiles do not jump around.
+    pub peers: Vec<Peer>,
+    pub mic_on: bool,
+    pub cam_on: bool,
+    pub mic_available: bool,
+    pub camera_available: bool,
+    pub local_video: Option<FrameSlot>,
+    pub share: Option<Share>,
+    pub sharing: bool,
+    pub notice: Option<String>,
+}
+
+pub enum Audio {
+    /// Test option: a tone is sent, received audio is only measured, no device is opened.
+    Synthetic(u32),
+    Platform {
+        audio: PlatformAudio,
+        microphone: Option<RecordingDeviceId>,
+    },
+    None,
+}
+
+pub struct Setup {
+    pub url: String,
+    pub token: String,
+    pub mic_on: bool,
+    pub cam_on: bool,
+    pub camera: Option<CameraChoice>,
+    pub audio: Audio,
+}
+
+pub enum Command {
+    Mic(bool),
+    Camera(bool),
+    Share(ShareTarget),
+    StopShare,
+    Leave,
+}
+
+pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+pub struct Session {
+    view: Arc<Mutex<View>>,
+    commands: mpsc::UnboundedSender<Command>,
+    done: std_mpsc::Receiver<()>,
+}
+
+impl Session {
+    pub fn start(runtime: &Handle, setup: Setup, repaint: Repaint) -> Self {
+        let view = Arc::new(Mutex::new(View {
+            mic_on: setup.mic_on,
+            cam_on: setup.cam_on,
+            ..Default::default()
+        }));
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let (done_tx, done) = std_mpsc::channel();
+        let shared = view.clone();
+        runtime.spawn(async move {
+            run(setup, shared, receiver, repaint.clone()).await;
+            let _ = done_tx.send(());
+            repaint();
+        });
+        Self {
+            view,
+            commands,
+            done,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        self.view.lock().unwrap().clone()
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    /// Leave and wait for the room to close (used when the window is closing).
+    pub fn leave_and_wait(&self) {
+        self.send(Command::Leave);
+        let _ = self.done.recv_timeout(Duration::from_secs(3));
+    }
+}
+
+/// A task that is aborted when its handle is dropped.
+struct Task(JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct Local {
+    setup_camera: Option<CameraChoice>,
+    capture: Option<VideoCapture>,
+    camera_source: Option<NativeVideoSource>,
+    screen: Option<ScreenCapture>,
+    mic_on: bool,
+    cam_on: bool,
+    mic_published: bool,
+    audio: Audio,
+    _tone: Option<Task>,
+}
+
+fn options(source: TrackSource) -> TrackPublishOptions {
+    TrackPublishOptions {
+        source,
+        ..Default::default()
+    }
+}
+
+async fn publish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
+    let source = match &local.audio {
+        Audio::None => return Ok(()),
+        Audio::Platform { audio, microphone } => {
+            if let Some(id) = microphone
+                && let Err(e) = audio.set_recording_device(id)
+            {
+                log::warn!("could not select the microphone: {e}");
+            }
+            audio.rtc_source()
+        }
+        Audio::Synthetic(seed) => {
+            let native = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 100);
+            local._tone = Some(Task(tokio::spawn(tone(native.clone(), *seed))));
+            RtcAudioSource::Native(native)
+        }
+    };
+    let track = LocalAudioTrack::create_audio_track("microphone", source);
+    if !local.mic_on {
+        track.mute();
+    }
+    room.local_participant()
+        .publish_track(LocalTrack::Audio(track), options(TrackSource::Microphone))
+        .await
+        .map_err(|e| e.to_string())?;
+    local.mic_published = true;
+    Ok(())
+}
+
+async fn publish_camera(room: &Room, local: &mut Local) -> Result<(), String> {
+    if local.camera_source.is_some() || local.setup_camera.is_none() {
+        return Ok(());
+    }
+    let source = NativeVideoSource::new(
+        VideoResolution {
+            width: 1280,
+            height: 720,
+        },
+        false,
+    );
+    let track =
+        LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
+    if !local.cam_on {
+        track.mute();
+    }
+    room.local_participant()
+        .publish_track(LocalTrack::Video(track), options(TrackSource::Camera))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(capture) = &local.capture {
+        capture.publish_to(Some(source.clone()));
+    }
+    local.camera_source = Some(source);
+    Ok(())
+}
+
+fn set_muted(room: &Room, source: TrackSource, muted: bool) {
+    for publication in room.local_participant().track_publications().values() {
+        if publication.source() == source {
+            if muted {
+                publication.mute();
+            } else {
+                publication.unmute();
+            }
+        }
+    }
+}
+
+async fn stop_share(room: &Room, local: &mut Local) {
+    if local.screen.take().is_none() {
+        return;
+    }
+    for publication in room.local_participant().track_publications().values() {
+        if publication.source() == TrackSource::Screenshare
+            && let Err(e) = room
+                .local_participant()
+                .unpublish_track(&publication.sid())
+                .await
+        {
+            log::warn!("could not unpublish the screen: {e}");
+        }
+    }
+}
+
+async fn start_share(room: &Room, local: &mut Local, target: ShareTarget) -> Result<(), String> {
+    stop_share(room, local).await;
+    let source = NativeVideoSource::new(
+        VideoResolution {
+            width: 1920,
+            height: 1080,
+        },
+        true,
+    );
+    let track =
+        LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
+    let mut publish = options(TrackSource::Screenshare);
+    publish.simulcast = false;
+    room.local_participant()
+        .publish_track(LocalTrack::Video(track), publish)
+        .await
+        .map_err(|e| e.to_string())?;
+    local.screen = Some(ScreenCapture::start(target, source));
+    Ok(())
+}
+
+async fn tone(source: NativeAudioSource, seed: u32) {
+    let step = std::f32::consts::TAU * (330.0 + 110.0 * (seed % 6) as f32) / 48_000.0;
+    let mut phase = 0.0f32;
+    let mut interval = tokio::time::interval(Duration::from_millis(10));
+    loop {
+        interval.tick().await;
+        let samples: Vec<i16> = (0..480)
+            .map(|_| {
+                phase = (phase + step) % std::f32::consts::TAU;
+                (phase.sin() * 3000.0) as i16
+            })
+            .collect();
+        let frame = AudioFrame {
+            data: samples.into(),
+            sample_rate: 48_000,
+            num_channels: 1,
+            samples_per_channel: 480,
+        };
+        if source.capture_frame(&frame).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn video_reader(
+    track: livekit::webrtc::video_track::RtcVideoTrack,
+    slot: FrameSlot,
+    from: String,
+    repaint: Repaint,
+) -> Task {
+    Task(tokio::spawn(async move {
+        let mut stream = NativeVideoStream::new(track);
+        let mut frames = 0u64;
+        while let Some(frame) = stream.next().await {
+            let mut buffer = frame.buffer.to_i420();
+            if buffer.width() > 1920 {
+                let height = buffer.height() * 1920 / buffer.width();
+                buffer = buffer.scale(1920, height as i32 & !1);
+            }
+            slot.put(i420_to_frame(&buffer));
+            frames += 1;
+            if frames == 1 || frames.is_multiple_of(150) {
+                log::info!(
+                    "video from {from}: {frames} frames, {}x{}",
+                    buffer.width(),
+                    buffer.height()
+                );
+            }
+            repaint();
+        }
+    }))
+}
+
+/// Without a playout device nothing consumes remote audio; measure it so that a
+/// test run can tell that sound actually arrives.
+fn audio_meter(track: livekit::webrtc::audio_track::RtcAudioTrack, from: String) -> Task {
+    Task(tokio::spawn(async move {
+        let mut stream = NativeAudioStream::new(track, 48_000, 1);
+        while let Some(frame) = stream.next().await {
+            if frame.data.iter().any(|s| s.unsigned_abs() > 500) {
+                log::info!("audio from {from}: receiving sound");
+                break;
+            }
+        }
+        while stream.next().await.is_some() {}
+    }))
+}
+
+fn display_name(name: String, identity: &str) -> String {
+    if name.trim().is_empty() {
+        identity.to_owned()
+    } else {
+        name
+    }
+}
+
+fn refresh(
+    view: &Mutex<View>,
+    room: &Room,
+    local: &Local,
+    slots: &HashMap<String, (FrameSlot, Task)>,
+) {
+    let mut peers = Vec::new();
+    let mut share = None;
+    for participant in room.remote_participants().into_values() {
+        let id = participant.identity().as_str().to_owned();
+        let name = display_name(participant.name(), &id);
+        let mut peer = Peer {
+            id,
+            name: name.clone(),
+            mic_on: false,
+            cam_on: false,
+            speaking: Participant::Remote(participant.clone()).is_speaking(),
+            video: None,
+        };
+        for publication in participant.track_publications().into_values() {
+            let slot = slots
+                .get(publication.sid().as_str())
+                .map(|(slot, _)| slot.clone());
+            match publication.source() {
+                TrackSource::Microphone => peer.mic_on = !publication.is_muted(),
+                TrackSource::Camera => {
+                    peer.cam_on = !publication.is_muted();
+                    peer.video = slot.filter(|_| peer.cam_on);
+                }
+                TrackSource::Screenshare => {
+                    if let Some(video) = slot {
+                        share = Some(Share {
+                            owner: name.clone(),
+                            mine: false,
+                            video,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        peers.push(peer);
+    }
+    peers.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let sharing = local.screen.is_some();
+    if let Some(screen) = &local.screen {
+        share = Some(Share {
+            owner: "Bạn".into(),
+            mine: true,
+            video: screen.preview.clone(),
+        });
+    }
+    let mut view = view.lock().unwrap();
+    view.peers = peers;
+    view.share = share;
+    view.sharing = sharing;
+    view.mic_on = local.mic_on && local.mic_published;
+    view.cam_on = local.cam_on && local.capture.is_some();
+    view.mic_available = local.mic_published;
+    view.camera_available = local.setup_camera.is_some();
+    view.local_video = local.capture.as_ref().map(|c| c.slot.clone());
+}
+
+fn set_status(view: &Mutex<View>, status: Status) {
+    view.lock().unwrap().status = status;
+}
+
+fn notice(view: &Mutex<View>, text: impl Into<String>) {
+    view.lock().unwrap().notice = Some(text.into());
+}
+
+async fn run(
+    setup: Setup,
+    view: Arc<Mutex<View>>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    repaint: Repaint,
+) {
+    let mut options = RoomOptions::default();
+    options.join_retries = 1;
+    options.connect_timeout = Duration::from_secs(10);
+    let cancelled = AtomicBool::new(false);
+    let connect = Room::connect(&setup.url, &setup.token, options);
+    tokio::pin!(connect);
+    let connected = loop {
+        tokio::select! {
+            result = &mut connect => break result,
+            command = commands.recv() => {
+                if matches!(command, Some(Command::Leave) | None) {
+                    // Let the attempt finish so the room can be closed cleanly.
+                    cancelled.store(true, Ordering::Relaxed);
+                    break connect.await;
+                }
+            }
+        }
+    };
+    let (room, mut events) = match connected {
+        Ok(pair) => pair,
+        Err(e) => {
+            log::warn!("media connection failed: {e}");
+            set_status(&view, Status::Failed);
+            return;
+        }
+    };
+    if cancelled.load(Ordering::Relaxed) {
+        let _ = room.close().await;
+        set_status(&view, Status::Closed);
+        return;
+    }
+
+    let mut local = Local {
+        capture: setup
+            .camera
+            .clone()
+            .filter(|_| setup.cam_on)
+            .map(VideoCapture::start),
+        setup_camera: setup.camera,
+        camera_source: None,
+        screen: None,
+        mic_on: setup.mic_on,
+        cam_on: setup.cam_on,
+        mic_published: false,
+        audio: setup.audio,
+        _tone: None,
+    };
+    if let Err(e) = publish_mic(&room, &mut local).await {
+        log::warn!("could not publish the microphone: {e}");
+        notice(&view, "Không gửi được âm thanh từ micrô.");
+    }
+    if let Err(e) = publish_camera(&room, &mut local).await {
+        log::warn!("could not publish the camera: {e}");
+        notice(&view, "Không gửi được hình từ máy ảnh.");
+    }
+
+    // Keyed by track sid; dropping an entry stops its reader.
+    let mut slots: HashMap<String, (FrameSlot, Task)> = HashMap::new();
+    let mut meters: HashMap<String, Task> = HashMap::new();
+    refresh(&view, &room, &local, &slots);
+    set_status(&view, Status::Connected);
+    repaint();
+    log::info!("joined room {}", room.name());
+
+    let mut tick = tokio::time::interval(Duration::from_millis(300));
+    let mut lost = false;
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                None => { lost = true; break; }
+                Some(RoomEvent::Disconnected { reason }) => {
+                    log::warn!("disconnected: {reason:?}");
+                    lost = true;
+                    break;
+                }
+                Some(RoomEvent::Reconnecting) => set_status(&view, Status::Reconnecting),
+                Some(RoomEvent::Reconnected) => set_status(&view, Status::Connected),
+                Some(RoomEvent::TrackSubscribed { track, participant, .. }) => {
+                    let from = display_name(participant.name(), participant.identity().as_str());
+                    match track {
+                        RemoteTrack::Video(video) => {
+                            let slot = FrameSlot::default();
+                            let reader = video_reader(video.rtc_track(), slot.clone(), from, repaint.clone());
+                            slots.insert(video.sid().as_str().to_owned(), (slot, reader));
+                        }
+                        RemoteTrack::Audio(audio) => {
+                            if matches!(local.audio, Audio::Synthetic(_)) {
+                                meters.insert(audio.sid().as_str().to_owned(), audio_meter(audio.rtc_track(), from));
+                            }
+                        }
+                    }
+                }
+                Some(RoomEvent::TrackUnsubscribed { track, participant, .. }) => {
+                    let sid = track.sid();
+                    log::info!("released a track of {}", participant.name());
+                    slots.remove(sid.as_str());
+                    meters.remove(sid.as_str());
+                }
+                Some(RoomEvent::ParticipantConnected(p)) => log::info!("{} joined", p.name()),
+                Some(RoomEvent::ParticipantDisconnected(p)) => log::info!("{} left", p.name()),
+                Some(_) => {}
+            },
+            command = commands.recv() => match command {
+                None | Some(Command::Leave) => break,
+                Some(Command::Mic(on)) => {
+                    local.mic_on = on;
+                    set_muted(&room, TrackSource::Microphone, !on);
+                }
+                Some(Command::Camera(on)) => {
+                    local.cam_on = on;
+                    if on {
+                        if local.capture.is_none()
+                            && let Some(choice) = local.setup_camera.clone()
+                        {
+                            let capture = VideoCapture::start(choice);
+                            capture.publish_to(local.camera_source.clone());
+                            local.capture = Some(capture);
+                        }
+                        if let Err(e) = publish_camera(&room, &mut local).await {
+                            log::warn!("could not publish the camera: {e}");
+                            notice(&view, "Không gửi được hình từ máy ảnh.");
+                        }
+                        set_muted(&room, TrackSource::Camera, false);
+                    } else {
+                        set_muted(&room, TrackSource::Camera, true);
+                        local.capture = None;
+                    }
+                }
+                Some(Command::Share(target)) => {
+                    if let Err(e) = start_share(&room, &mut local, target).await {
+                        log::warn!("could not share: {e}");
+                        notice(&view, "Không chia sẻ được màn hình.");
+                    }
+                }
+                Some(Command::StopShare) => stop_share(&room, &mut local).await,
+            },
+            _ = tick.tick() => {
+                if local.screen.as_ref().is_some_and(ScreenCapture::ended) {
+                    stop_share(&room, &mut local).await;
+                    notice(&view, "Đã dừng chia sẻ vì không còn ghi được cửa sổ đó.");
+                }
+                if local.capture.as_ref().and_then(VideoCapture::error).is_some() {
+                    local.capture = None;
+                    local.cam_on = false;
+                    set_muted(&room, TrackSource::Camera, true);
+                    notice(&view, "Máy ảnh ngừng hoạt động.");
+                }
+            }
+        }
+        refresh(&view, &room, &local, &slots);
+        repaint();
+    }
+
+    // Release devices before the (slower) network teardown.
+    drop(local);
+    slots.clear();
+    meters.clear();
+    if let Err(e) = room.close().await {
+        log::debug!("closing the room: {e}");
+    }
+    {
+        let mut view = view.lock().unwrap();
+        view.peers.clear();
+        view.share = None;
+        view.sharing = false;
+        view.local_video = None;
+        view.status = if lost { Status::Failed } else { Status::Closed };
+    }
+    log::info!("left the room; capture devices released");
+}

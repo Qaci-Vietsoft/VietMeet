@@ -1,0 +1,274 @@
+//! Code, camera preview, device selection and mute switches.
+use eframe::egui::{self, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
+
+use crate::app::{App, Screen};
+use crate::fonts::{font_bold, font_medium};
+use crate::icons::Icon;
+use crate::theme::{Tokens, ds};
+use crate::widgets::{
+    TOOL_SIZE, Tone, ToolStyle, banner, card, icon_button, paint_cover, paint_initials,
+    primary_button, secondary_button, tool_button,
+};
+
+const PANEL: f32 = 340.0;
+
+impl App {
+    pub(crate) fn prejoin_screen(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        egui::Panel::top("prejoin_header")
+            .exact_size(ds::TOPBAR_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(t.card)
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    self.brand(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.theme_toggle(ui);
+                    });
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.bg).inner_margin(ds::GAP))
+            .show(ui, |ui| {
+                let area = ui.available_rect_before_wrap();
+                let side = PANEL + 2.0 * ds::PAD_COMPACT;
+                let preview_width = (area.width() - side - ds::GAP)
+                    .min((area.height() - TOOL_SIZE.y - ds::GAP) * 16.0 / 9.0)
+                    .clamp(320.0, 720.0);
+                let preview_height = preview_width * 9.0 / 16.0;
+                let total = preview_width + ds::GAP + side;
+                let left = area.left() + ((area.width() - total) / 2.0).max(0.0);
+                let top = area.top()
+                    + ((area.height() - preview_height - TOOL_SIZE.y - ds::GAP) / 3.0).max(0.0);
+
+                let preview =
+                    Rect::from_min_size(pos2(left, top), vec2(preview_width, preview_height));
+                self.preview_tile(ui, preview);
+                let switches = Rect::from_center_size(
+                    pos2(
+                        preview.center().x,
+                        preview.bottom() + ds::GAP + TOOL_SIZE.y / 2.0,
+                    ),
+                    vec2(2.0 * TOOL_SIZE.x + 8.0, TOOL_SIZE.y),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(switches), |ui| {
+                    ui.horizontal(|ui| self.device_switches(ui));
+                });
+
+                let panel = Rect::from_min_max(
+                    pos2(preview.right() + ds::GAP, top),
+                    pos2(preview.right() + ds::GAP + side, area.bottom()),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        card()(&t).show(ui, |ui| {
+                            ui.set_width(PANEL);
+                            self.prejoin_panel(ui);
+                        });
+                    });
+                });
+            });
+    }
+
+    fn preview_tile(&mut self, ui: &mut Ui, rect: Rect) {
+        let t = Tokens::of(ui);
+        ui.allocate_rect(rect, Sense::hover());
+        ui.painter().rect_filled(rect, ds::RADIUS, t.muted_bg);
+        let texture = self
+            .preview
+            .as_ref()
+            .and_then(|p| self.textures.update(ui.ctx(), "preview", &p.slot));
+        match texture {
+            Some(texture) => paint_cover(ui, rect, &texture),
+            None => {
+                paint_initials(ui, rect, &self.settings.name);
+                let failed = self.preview.as_ref().and_then(|p| p.error()).is_some();
+                let text = if self.loading_devices {
+                    "Đang tìm thiết bị…"
+                } else if !self.has_camera() {
+                    "Không tìm thấy camera"
+                } else if failed {
+                    "Không mở được máy ảnh"
+                } else if self.settings.camera_off {
+                    "Máy ảnh đang tắt"
+                } else {
+                    "Đang mở máy ảnh…"
+                };
+                ui.painter().text(
+                    pos2(rect.center().x, rect.bottom() - 24.0),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    font_medium(ds::TEXT_SMALL),
+                    t.muted_fg,
+                );
+            }
+        }
+    }
+
+    fn device_switches(&mut self, ui: &mut Ui) {
+        let mic = self.has_microphone() && !self.settings.mic_off;
+        ui.add_enabled_ui(self.has_microphone(), |ui| {
+            let (icon, hint, style) = if mic {
+                (Icon::Mic, "Tắt micrô", ToolStyle::Normal)
+            } else {
+                (Icon::MicOff, "Bật micrô", ToolStyle::Off)
+            };
+            if tool_button(ui, icon, "Mic", hint, style).clicked() {
+                self.settings.mic_off = mic;
+            }
+        });
+        let cam = self.has_camera() && !self.settings.camera_off;
+        ui.add_enabled_ui(self.has_camera(), |ui| {
+            let (icon, hint, style) = if cam {
+                (Icon::Camera, "Tắt máy ảnh", ToolStyle::Normal)
+            } else {
+                (Icon::CameraOff, "Bật máy ảnh", ToolStyle::Off)
+            };
+            if tool_button(ui, icon, "Camera", hint, style).clicked() {
+                self.settings.camera_off = cam;
+                self.update_preview();
+            }
+        });
+    }
+
+    fn prejoin_panel(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        ui.label(
+            RichText::new("Sẵn sàng tham gia")
+                .font(font_bold(ds::TEXT_H2))
+                .color(t.heading),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Mã phòng");
+            ui.label(
+                RichText::new(&self.code)
+                    .font(font_bold(ds::TEXT_H3))
+                    .color(t.heading),
+            );
+            if icon_button(ui, Icon::Copy, "Sao chép mã phòng").clicked() {
+                ui.ctx().copy_text(self.code.clone());
+            }
+        });
+
+        ui.add_enabled_ui(!self.joining, |ui| {
+            let synthetic = self.config.synthetic || self.config.fake;
+            let names: Vec<String> = self
+                .devices
+                .microphones
+                .iter()
+                .map(|d| d.0.clone())
+                .collect();
+            if let Some(index) = device_picker(
+                ui,
+                "Micrô",
+                &names,
+                self.microphone,
+                synthetic.then_some("Âm thử (giả lập)"),
+                "Không tìm thấy micrô",
+            ) {
+                self.microphone = index;
+                self.settings.microphone = Some(names[index].clone());
+            }
+            let names: Vec<String> = self.devices.cameras.iter().map(|d| d.0.clone()).collect();
+            if let Some(index) = device_picker(
+                ui,
+                "Máy ảnh",
+                &names,
+                self.camera,
+                synthetic.then_some("Hình thử (giả lập)"),
+                "Không tìm thấy camera",
+            ) {
+                self.camera = index;
+                self.settings.camera = Some(names[index].clone());
+                self.update_preview();
+            }
+        });
+
+        let preview_failed = self.preview.as_ref().and_then(|p| p.error()).is_some();
+        if !self.loading_devices && (preview_failed || !self.has_camera() || !self.has_microphone())
+        {
+            banner(
+                ui,
+                Tone::Warn,
+                "Bạn vẫn có thể tham gia. Cắm thiết bị hoặc cấp quyền rồi thử lại.",
+            );
+            ui.add_enabled_ui(!self.joining, |ui| {
+                if secondary_button(ui, "Thử lại thiết bị", PANEL).clicked() {
+                    self.load_devices();
+                }
+            });
+        }
+        if let Some(error) = self.join_error {
+            banner(ui, Tone::Error, error);
+        }
+        ui.add_space(4.0);
+        if self.joining {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Đang kết nối…");
+            });
+        } else {
+            let label = if self.join_error.is_some() {
+                "Thử lại"
+            } else {
+                "Tham gia"
+            };
+            ui.add_enabled_ui(!self.loading_devices, |ui| {
+                if primary_button(ui, label, PANEL).clicked() {
+                    self.join();
+                }
+            });
+        }
+        if secondary_button(ui, "Quay lại", PANEL).clicked() {
+            self.leave();
+        }
+        if self.config.synthetic && self.screen == Screen::PreJoin {
+            banner(
+                ui,
+                Tone::Warn,
+                "Chế độ thử: không mở camera hay micrô thật.",
+            );
+        }
+    }
+}
+
+/// Labelled drop-down; long device names are cut with "…".
+fn device_picker(
+    ui: &mut Ui,
+    label: &str,
+    names: &[String],
+    selected: usize,
+    synthetic: Option<&str>,
+    missing: &str,
+) -> Option<usize> {
+    let t = Tokens::of(ui);
+    let title = ui.label(
+        RichText::new(label)
+            .font(font_medium(ds::TEXT_SMALL))
+            .color(t.heading),
+    );
+    let current = synthetic
+        .or_else(|| names.get(selected).map(String::as_str))
+        .unwrap_or(missing);
+    let mut chosen = None;
+    ui.add_enabled_ui(synthetic.is_none() && !names.is_empty(), |ui| {
+        ui.spacing_mut().interact_size.y = ds::TAP_TARGET;
+        egui::ComboBox::from_id_salt(label)
+            .width(PANEL)
+            .truncate()
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (index, name) in names.iter().enumerate() {
+                    if ui.selectable_label(index == selected, name).clicked() {
+                        chosen = Some(index);
+                    }
+                }
+            })
+            .response
+            .labelled_by(title.id);
+    });
+    chosen
+}
