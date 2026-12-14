@@ -124,9 +124,9 @@ impl App {
             ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
             ui.add_enabled_ui(connected && view.mic_available, |ui| {
                 let (icon, hint, style) = if view.mic_on {
-                    (Icon::Mic, "Tắt micrô", ToolStyle::Normal)
+                    (Icon::Mic, "Tắt mic", ToolStyle::Normal)
                 } else {
-                    (Icon::MicOff, "Bật micrô", ToolStyle::Off)
+                    (Icon::MicOff, "Bật mic", ToolStyle::Off)
                 };
                 if tool_button(ui, icon, "Mic", hint, style).clicked() {
                     self.settings.mic_off = view.mic_on;
@@ -135,9 +135,9 @@ impl App {
             });
             ui.add_enabled_ui(connected && view.camera_available, |ui| {
                 let (icon, hint, style) = if view.cam_on {
-                    (Icon::Camera, "Tắt máy ảnh", ToolStyle::Normal)
+                    (Icon::Camera, "Tắt camera", ToolStyle::Normal)
                 } else {
-                    (Icon::CameraOff, "Bật máy ảnh", ToolStyle::Off)
+                    (Icon::CameraOff, "Bật camera", ToolStyle::Off)
                 };
                 if tool_button(ui, icon, "Camera", hint, style).clicked() {
                     self.settings.camera_off = view.cam_on;

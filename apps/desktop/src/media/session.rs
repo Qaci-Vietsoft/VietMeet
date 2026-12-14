@@ -482,11 +482,11 @@ async fn run(
     };
     if let Err(e) = publish_mic(&room, &mut local).await {
         log::warn!("could not publish the microphone: {e}");
-        notice(&view, "Không gửi được âm thanh từ micrô.");
+        notice(&view, "Không gửi được âm thanh từ mic.");
     }
     if let Err(e) = publish_camera(&room, &mut local).await {
         log::warn!("could not publish the camera: {e}");
-        notice(&view, "Không gửi được hình từ máy ảnh.");
+        notice(&view, "Không gửi được hình từ camera.");
     }
 
     // Keyed by track sid; dropping an entry stops its reader.
@@ -553,7 +553,7 @@ async fn run(
                         }
                         if let Err(e) = publish_camera(&room, &mut local).await {
                             log::warn!("could not publish the camera: {e}");
-                            notice(&view, "Không gửi được hình từ máy ảnh.");
+                            notice(&view, "Không gửi được hình từ camera.");
                         }
                         set_muted(&room, TrackSource::Camera, false);
                     } else {
@@ -578,7 +578,7 @@ async fn run(
                     local.capture = None;
                     local.cam_on = false;
                     set_muted(&room, TrackSource::Camera, true);
-                    notice(&view, "Máy ảnh ngừng hoạt động.");
+                    notice(&view, "Camera ngừng hoạt động.");
                 }
             }
         }

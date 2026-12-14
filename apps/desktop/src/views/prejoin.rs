@@ -91,11 +91,11 @@ impl App {
                 } else if !self.has_camera() {
                     "Không tìm thấy camera"
                 } else if failed {
-                    "Không mở được máy ảnh"
+                    "Không mở được camera"
                 } else if self.settings.camera_off {
-                    "Máy ảnh đang tắt"
+                    "Camera đang tắt"
                 } else {
-                    "Đang mở máy ảnh…"
+                    "Đang mở camera…"
                 };
                 ui.painter().text(
                     pos2(rect.center().x, rect.bottom() - 24.0),
@@ -112,9 +112,9 @@ impl App {
         let mic = self.has_microphone() && !self.settings.mic_off;
         ui.add_enabled_ui(self.has_microphone(), |ui| {
             let (icon, hint, style) = if mic {
-                (Icon::Mic, "Tắt micrô", ToolStyle::Normal)
+                (Icon::Mic, "Tắt mic", ToolStyle::Normal)
             } else {
-                (Icon::MicOff, "Bật micrô", ToolStyle::Off)
+                (Icon::MicOff, "Bật mic", ToolStyle::Off)
             };
             if tool_button(ui, icon, "Mic", hint, style).clicked() {
                 self.settings.mic_off = mic;
@@ -123,9 +123,9 @@ impl App {
         let cam = self.camera_usable() && !self.settings.camera_off;
         ui.add_enabled_ui(self.camera_usable(), |ui| {
             let (icon, hint, style) = if cam {
-                (Icon::Camera, "Tắt máy ảnh", ToolStyle::Normal)
+                (Icon::Camera, "Tắt camera", ToolStyle::Normal)
             } else {
-                (Icon::CameraOff, "Bật máy ảnh", ToolStyle::Off)
+                (Icon::CameraOff, "Bật camera", ToolStyle::Off)
             };
             if tool_button(ui, icon, "Camera", hint, style).clicked() {
                 self.settings.camera_off = cam;
@@ -163,11 +163,11 @@ impl App {
                 .collect();
             if let Some(index) = device_picker(
                 ui,
-                "Micrô",
+                "Mic",
                 &names,
                 self.microphone,
                 synthetic.then_some("Âm thử (giả lập)"),
-                "Không tìm thấy micrô",
+                "Không tìm thấy mic",
             ) {
                 self.microphone = index;
                 self.settings.microphone = Some(names[index].clone());
@@ -175,7 +175,7 @@ impl App {
             let names: Vec<String> = self.devices.cameras.iter().map(|d| d.0.clone()).collect();
             if let Some(index) = device_picker(
                 ui,
-                "Máy ảnh",
+                "Camera",
                 &names,
                 self.camera,
                 synthetic.then_some("Hình thử (giả lập)"),
@@ -226,11 +226,7 @@ impl App {
             self.leave();
         }
         if self.config.synthetic && self.screen == Screen::PreJoin {
-            banner(
-                ui,
-                Tone::Warn,
-                "Chế độ thử: không mở camera hay micrô thật.",
-            );
+            banner(ui, Tone::Warn, "Chế độ thử: không mở camera hay mic thật.");
         }
     }
 }
