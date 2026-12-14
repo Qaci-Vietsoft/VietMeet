@@ -6,4 +6,9 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.8"
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
+serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+uuid = { version = "1", features = ["v4"] }
+vietmeet-core.workspace = true

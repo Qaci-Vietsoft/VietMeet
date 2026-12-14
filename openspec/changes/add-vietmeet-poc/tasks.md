@@ -1,6 +1,6 @@
 ## Backend
 
-- [ ] B1 Implement create, get, join, room-scoped tokens and error responses.
+- [x] B1 Implement create, get, join, room-scoped tokens and error responses.
 - [ ] B2 Persist ordered chat and implement authenticated history, replay and idempotent sends.
 - [ ] B3 Implement MeetingClient HTTP and WebSocket transport and exercise the Compose stack.
 

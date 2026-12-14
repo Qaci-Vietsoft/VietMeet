@@ -1,5 +1,8 @@
 //! Run network futures off the egui thread. Dropping a chat closes the session.
+mod http;
+
 use async_trait::async_trait;
+pub use http::HttpMeetingClient;
 use tokio::sync::mpsc;
 pub use vietmeet_core::*;
 

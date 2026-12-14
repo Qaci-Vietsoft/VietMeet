@@ -30,6 +30,15 @@ _VietMeet is the desktop online meeting and team collaboration application for t
   - Kế hoạch triển khai (PoC → MVP → Beta → GA): [openspec/changes/add-vietmeet-v1/tasks.md](openspec/changes/add-vietmeet-v1/tasks.md)
   - Các đặc tả capability (12 nhóm): [openspec/changes/add-vietmeet-v1/specs/](openspec/changes/add-vietmeet-v1/specs/)
 
+## Chạy PoC trên máy phát triển
+
+```sh
+docker compose -f infra/docker-compose.yml up -d --build
+```
+
+Compose dùng project `vietmeet-poc`. API mặc định ở `http://127.0.0.1:18080`
+và LiveKit ở `ws://127.0.0.1:17880`. Tin nhắn được lưu trong volume PostgreSQL.
+
 ## Kiểm tra đặc tả
 
 Repo sử dụng **OpenSpec `2.4.1`** (`@fission-ai/openspec@2.4.1`, yêu cầu Node.js `>= 22.20.0`).

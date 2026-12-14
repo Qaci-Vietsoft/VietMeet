@@ -7,6 +7,8 @@ publish.workspace = true
 [dependencies]
 vietmeet-core.workspace = true
 async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = "1"
 tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
