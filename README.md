@@ -1,12 +1,12 @@
 # VietMeet
 
-Ứng dụng họp trực tuyến và cộng tác nhóm trên máy tính (**desktop**) cho hệ sinh thái **VietSoft / F-Eco**. Mục tiêu dài hạn là tương đương **Microsoft Teams** (Hoạt động, Trò chuyện, Nhóm & Kênh, Cuộc họp & Cuộc gọi, Tệp, Thông báo, tích hợp **VietCalendar**).
+Ứng dụng họp trực tuyến và cộng tác nhóm trên máy tính (**desktop**) cho hệ sinh thái **VietSoft / V-Eco**. Mục tiêu dài hạn là tương đương **Microsoft Teams** (Hoạt động, Trò chuyện, Nhóm & Kênh, Cuộc họp & Cuộc gọi, Tệp, Thông báo, tích hợp **VietCalendar**).
 
 Hiện repo có **bản thử nghiệm kỹ thuật (PoC, Milestone 0)**: tạo hoặc vào phòng bằng mã với tên hiển thị, họp 2–4 người có hình, tiếng, chia sẻ màn hình/cửa sổ và trò chuyện tiếng Việt, chạy với máy chủ cục bộ. PoC **chưa** được kiểm chứng với camera/mic thật, bộ gõ tiếng Việt (IME) thật, và chưa được chạy thử trên Windows hay macOS. Đây chưa phải sản phẩm để sử dụng: chưa có đăng nhập, gói cài đặt hay máy chủ triển khai.
 
 Repo này tuân theo quy trình phát triển phần mềm VietSoft (SDD với OpenSpec) tại [docs/quy-trinh/](docs/quy-trinh/).
 
-_VietMeet is the desktop meeting and team collaboration app for the VietSoft / F-Eco ecosystem, aiming at parity with Microsoft Teams. **Status: Milestone 0 proof of concept** — not yet verified with real cameras/microphones, a real Vietnamese IME, or running on Windows/macOS._
+_VietMeet is the desktop meeting and team collaboration app for the VietSoft / V-Eco ecosystem, aiming at parity with Microsoft Teams. **Status: Milestone 0 proof of concept** — not yet verified with real cameras/microphones, a real Vietnamese IME, or running on Windows/macOS._
 
 | Phòng họp | Chia sẻ cửa sổ và trò chuyện |
 |---|---|
@@ -40,9 +40,9 @@ cargo test --locked -p vietmeet-client --test compose -- --ignored
 
 ## Kiến trúc đề xuất (tóm tắt)
 
-Đây là kiến trúc đích. PoC mới có: ứng dụng egui/wgpu, LiveKit, API Axum + PostgreSQL + WebSocket (Redis và MinIO được bật trong Compose nhưng API chưa dùng). SSO, keychain, SQLite ngoại tuyến, TURN/TLS, cập nhật qua F-Launcher và liên kết sâu **chưa làm**.
+Đây là kiến trúc đích. PoC mới có: ứng dụng egui/wgpu, LiveKit, API Axum + PostgreSQL + WebSocket (Redis và MinIO được bật trong Compose nhưng API chưa dùng). SSO, keychain, SQLite ngoại tuyến, TURN/TLS, cập nhật qua V-Launcher và liên kết sâu **chưa làm**.
 
-- **Ứng dụng desktop (`apps/desktop`):** Rust + `egui`/`eframe` (`wgpu`) cho Windows và macOS (Linux hỗ trợ bổ sung), đồng bộ kiến trúc với **VietCalendar** và **F-Launcher**; tích hợp **F-SDK** (SSO), OS keychain, SQLite ngoại tuyến + lịch sử phiên bản cục bộ trong `FECO_APP_DATA_DIR`, cập nhật duy nhất qua **F-Launcher TUF**.
+- **Ứng dụng desktop (`apps/desktop`):** Rust + `egui`/`eframe` (`wgpu`) cho Windows và macOS (Linux hỗ trợ bổ sung), đồng bộ kiến trúc với **VietCalendar** và **V-Launcher**; tích hợp **F-SDK** (SSO), OS keychain, SQLite ngoại tuyến + lịch sử phiên bản cục bộ trong `FECO_APP_DATA_DIR`, cập nhật duy nhất qua **V-Launcher TUF**.
 - **Hạ tầng truyền thông thời gian thực:** **LiveKit SFU** tự vận hành đặt trong nước (Apache-2.0) + TURN/TLS, kết nối từ desktop bằng `livekit` Rust SDK (`wgpu` video textures, `desktop_capturer`, tùy chọn E2EE Frame Cryptor ở Beta/GA).
 - **Máy chủ nghiệp vụ (`apps/api-rs`):** Rust Axum + PostgreSQL + WebSocket, Redis và kho đối tượng S3/MinIO (tệp S0/S1 ở MVP, liên kết S3 ở Beta).
 - **Tích hợp:** VietMeet không có tính năng AI; không chạy mã bên thứ ba trong MVP; tích hợp gắn phòng họp cho **VietCalendar** qua API + liên kết sâu `vietmeet://join/{code}`.
