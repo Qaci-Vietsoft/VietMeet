@@ -1,18 +1,46 @@
 # VietMeet
 
-Ứng dụng họp trực tuyến và cộng tác nhóm trên máy tính (**desktop**) cho hệ sinh thái **VietSoft / F-Eco** — bản tương đương 1:1 với **Microsoft Teams** (Hoạt động, Trò chuyện, Nhóm & Kênh, Cuộc họp & Cuộc gọi, Tệp, Thông báo và tích hợp **VietCalendar**).
+Ứng dụng họp trực tuyến và cộng tác nhóm trên máy tính (**desktop**) cho hệ sinh thái **VietSoft / F-Eco**. Mục tiêu dài hạn là tương đương **Microsoft Teams** (Hoạt động, Trò chuyện, Nhóm & Kênh, Cuộc họp & Cuộc gọi, Tệp, Thông báo, tích hợp **VietCalendar**).
+
+Hiện repo có **bản thử nghiệm kỹ thuật (PoC, Milestone 0)**: tạo hoặc vào phòng bằng mã với tên hiển thị, họp 2–4 người có hình, tiếng, chia sẻ màn hình/cửa sổ và trò chuyện tiếng Việt, chạy với máy chủ cục bộ. PoC **chưa** được kiểm chứng với camera/mic thật, bộ gõ tiếng Việt (IME) thật, và chưa được chạy thử trên Windows hay macOS. Đây chưa phải sản phẩm để sử dụng: chưa có đăng nhập, gói cài đặt hay máy chủ triển khai.
 
 Repo này tuân theo quy trình phát triển phần mềm VietSoft (SDD với OpenSpec) tại [docs/quy-trinh/](docs/quy-trinh/).
 
-_VietMeet is the desktop online meeting and team collaboration application for the VietSoft / F-Eco ecosystem, designed as a 1:1 desktop counterpart to Microsoft Teams. **Current status: Milestone 0 PoC scaffold.**_
+_VietMeet is the desktop meeting and team collaboration app for the VietSoft / F-Eco ecosystem, aiming at parity with Microsoft Teams. **Status: Milestone 0 proof of concept** — not yet verified with real cameras/microphones, a real Vietnamese IME, or running on Windows/macOS._
+
+| Phòng họp | Chia sẻ cửa sổ và trò chuyện |
+|---|---|
+| ![Lưới ba người trong phòng họp](docs/images/poc-meeting.png) | ![Một người chia sẻ cửa sổ, khung trò chuyện bên phải](docs/images/poc-sharing-chat.png) |
+
+![Màn hình bắt đầu: tên hiển thị, tạo phòng, vào phòng bằng mã](docs/images/poc-start.png)
+
+<sub>Ảnh chụp trên Linux (màn hình ảo) với hình giả lập và tên hư cấu.</sub>
 
 ## Trạng thái dự án
 
-- **Đặc tả:** Đã soạn change OpenSpec đang mở [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) (12 nhóm capability), quyết định kiến trúc [ADR 0001](docs/adr/0001-vietmeet-architecture.md) và bảng đối chiếu [Microsoft Teams ↔ VietMeet](docs/teams-parity.md).
-- **Phát triển:** Đã có workspace và hợp đồng API cho [PoC](openspec/changes/add-vietmeet-poc/design.md).
-- **Tiếp theo:** Thực hiện các nhóm việc WBS `9.x` (`9.1` Review Spec → `9.2`–`9.12` các phân hệ chức năng → `9.13` Kiểm thử & sửa lỗi → `9.14` Đóng gói & phát hành), hướng tới mốc **M3 (15/01/2027)**.
+- **Đặc tả:** hai change OpenSpec đang mở, chưa archive: [`add-vietmeet-poc`](openspec/changes/add-vietmeet-poc/proposal.md) (1 capability, 4 requirement, 8 scenario, xong 6/9 việc; còn 3 việc kiểm thử) và [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) (12 capability, 43 requirement, 45 scenario, chưa triển khai).
+- **Phát triển:** PoC tạo/vào phòng, họp có hình và tiếng, tắt mic/camera, chia sẻ màn hình/cửa sổ, chat lưu trong PostgreSQL và tự kết nối lại. Có 15 test: 13 chạy trong CI (ghép chữ IME, thứ tự và chống trùng tin nhắn, lưới ô hình, màu tương phản, lưu cài đặt, hình giả lập, client giả) và 2 test tích hợp chạy tay với stack Compose (gửi đồng thời, kết nối lại không trùng tin). CI xanh trên Ubuntu, Windows (build, test) và macOS (chỉ build).
+- **Tiếp theo:** thử với camera, mic, loa và IME thật trên Windows, macOS, Linux; sau đó làm MVP theo [kế hoạch v1](openspec/changes/add-vietmeet-v1/tasks.md).
+
+## Chạy thử
+
+Cần Docker, Rust stable và `curl` (Linux cần thêm Clang 21+ và GLib). Script bật stack và mở 3 ứng dụng với hình, tiếng giả lập:
+
+```sh
+scripts/poc-demo.sh
+```
+
+Dùng thiết bị thật, biến môi trường và giới hạn đã biết: [docs/poc.md](docs/poc.md).
+
+Compose dùng project `vietmeet-poc`; API ở `http://127.0.0.1:18080`, LiveKit ở `ws://127.0.0.1:17880`. Khi stack đang chạy, chạy test tích hợp:
+
+```sh
+cargo test --locked -p vietmeet-client --test compose -- --ignored
+```
 
 ## Kiến trúc đề xuất (tóm tắt)
+
+Đây là kiến trúc đích. PoC mới có: ứng dụng egui/wgpu, LiveKit, API Axum + PostgreSQL + WebSocket (Redis và MinIO được bật trong Compose nhưng API chưa dùng). SSO, keychain, SQLite ngoại tuyến, TURN/TLS, cập nhật qua F-Launcher và liên kết sâu **chưa làm**.
 
 - **Ứng dụng desktop (`apps/desktop`):** Rust + `egui`/`eframe` (`wgpu`) cho Windows và macOS (Linux hỗ trợ bổ sung), đồng bộ kiến trúc với **VietCalendar** và **F-Launcher**; tích hợp **F-SDK** (SSO), OS keychain, SQLite ngoại tuyến + lịch sử phiên bản cục bộ trong `FECO_APP_DATA_DIR`, cập nhật duy nhất qua **F-Launcher TUF**.
 - **Hạ tầng truyền thông thời gian thực:** **LiveKit SFU** tự vận hành đặt trong nước (Apache-2.0) + TURN/TLS, kết nối từ desktop bằng `livekit` Rust SDK (`wgpu` video textures, `desktop_capturer`, tùy chọn E2EE Frame Cryptor ở Beta/GA).
@@ -24,31 +52,18 @@ _VietMeet is the desktop online meeting and team collaboration application for t
 - **Quy trình phát triển VietSoft (ECO-QT-01 v1.3):** [docs/quy-trinh/README.md](docs/quy-trinh/README.md)
 - **Quyết định kiến trúc (ADR):** [docs/adr/0001-vietmeet-architecture.md](docs/adr/0001-vietmeet-architecture.md)
 - **Bảng đối chiếu Microsoft Teams ↔ VietMeet:** [docs/teams-parity.md](docs/teams-parity.md)
+- **Hợp đồng API của PoC:** [docs/api-contract.yaml](docs/api-contract.yaml)
+- **Change PoC (`add-vietmeet-poc`):** [đề xuất](openspec/changes/add-vietmeet-poc/proposal.md), [thiết kế](openspec/changes/add-vietmeet-poc/design.md), [việc](openspec/changes/add-vietmeet-poc/tasks.md), [đặc tả](openspec/changes/add-vietmeet-poc/specs/poc-meeting/spec.md)
 - **Đặc tả OpenSpec (`add-vietmeet-v1`):**
   - Đề xuất thay đổi: [openspec/changes/add-vietmeet-v1/proposal.md](openspec/changes/add-vietmeet-v1/proposal.md)
   - Thiết kế kỹ thuật: [openspec/changes/add-vietmeet-v1/design.md](openspec/changes/add-vietmeet-v1/design.md)
   - Kế hoạch triển khai (PoC → MVP → Beta → GA): [openspec/changes/add-vietmeet-v1/tasks.md](openspec/changes/add-vietmeet-v1/tasks.md)
   - Các đặc tả capability (12 nhóm): [openspec/changes/add-vietmeet-v1/specs/](openspec/changes/add-vietmeet-v1/specs/)
 
-## Chạy PoC trên máy phát triển
-
-```sh
-docker compose -f infra/docker-compose.yml up -d --build
-```
-
-Compose dùng project `vietmeet-poc`. API mặc định ở `http://127.0.0.1:18080`
-và LiveKit ở `ws://127.0.0.1:17880`. Tin nhắn được lưu trong volume PostgreSQL.
-
-Sau khi stack chạy, kiểm tra lịch sử, gửi đồng thời và kết nối lại:
-
-```sh
-cargo test --locked -p vietmeet-client --test compose -- --ignored
-```
-
 ## Kiểm tra đặc tả
 
 Repo sử dụng **OpenSpec `2.4.1`** (`@fission-ai/openspec@2.4.1`, yêu cầu Node.js `>= 22.20.0`).
 
 ```sh
-openspec validate --all --strict
+npx --yes @fission-ai/openspec@2.4.1 validate --all --strict
 ```
