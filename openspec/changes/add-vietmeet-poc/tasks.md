@@ -6,9 +6,9 @@
 
 ## Frontend
 
-- [ ] F1 Implement Vietnamese start and pre-join screens, preview, device selection and recovery.
-- [ ] F2 Connect LiveKit, publish camera/mic, render remote tiles and release devices on leave.
-- [ ] F3 Implement desktop/window sharing, IME-aware chat composer and reconnect state.
+- [x] F1 Implement Vietnamese start and pre-join screens, preview, device selection and recovery.
+- [x] F2 Connect LiveKit, publish camera/mic, render remote tiles and release devices on leave.
+- [x] F3 Implement desktop/window sharing, IME-aware chat composer and reconnect state.
 
 ## QA
 
