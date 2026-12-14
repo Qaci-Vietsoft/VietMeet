@@ -2,6 +2,7 @@
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
+use crate::chat::ChatView;
 use crate::fonts::{font_bold, font_medium};
 use crate::icons::{self, Icon};
 use crate::media::{
@@ -11,8 +12,8 @@ use crate::media::{
 };
 use crate::theme::{Tokens, ds};
 use crate::widgets::{
-    TOOL_SIZE, Tone, ToolStyle, banner, elided, icon_button, paint_contain, paint_cover,
-    paint_initials, primary_button, secondary_button, tool_button,
+    Tone, ToolStyle, banner, elided, icon_button, paint_contain, paint_cover, paint_initials,
+    primary_button, secondary_button, tool_button, tool_size,
 };
 
 struct Tile {
@@ -24,6 +25,23 @@ struct Tile {
 }
 
 const GAP: f32 = 12.0;
+/// Below this stage width the people strip moves under the shared screen.
+const NARROW_STAGE: f32 = 480.0;
+
+/// Small windows get an icon-only toolbar.
+fn compact(ctx: &egui::Context) -> bool {
+    let size = ctx.content_rect().size();
+    size.x < 720.0 || size.y < 540.0
+}
+
+/// Which optional header items fit in `space`. `widths` is ordered from most to
+/// least important: once one does not fit, everything after it is hidden too.
+fn fit<const N: usize>(mut space: f32, widths: [f32; N]) -> [bool; N] {
+    widths.map(|width| {
+        space -= width;
+        space >= 0.0
+    })
+}
 
 /// Columns and tile width giving the largest 16:9 tiles for `count` people.
 pub(crate) fn grid(count: usize, width: f32, height: f32) -> (usize, f32) {
@@ -40,12 +58,17 @@ pub(crate) fn grid(count: usize, width: f32, height: f32) -> (usize, f32) {
 
 impl App {
     pub(crate) fn meeting_screen(&mut self, ui: &mut Ui) {
-        let t = Tokens::of(ui);
         let Some(view) = self.session.as_ref().map(|s| s.view()) else {
             self.leave();
             return;
         };
         let chat = self.chat.as_ref().map(|c| c.view()).unwrap_or_default();
+        self.meeting_layout(ui, &view, &chat);
+    }
+
+    fn meeting_layout(&mut self, ui: &mut Ui, view: &View, chat: &ChatView) {
+        let t = Tokens::of(ui);
+        let compact = compact(ui.ctx());
         if self.show_chat {
             self.read_messages = chat.messages.len();
         }
@@ -57,20 +80,21 @@ impl App {
                     .fill(t.card)
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
-            .show(ui, |ui| self.header(ui, &view, chat.online));
+            .show(ui, |ui| self.header(ui, view, chat.online));
         egui::Panel::bottom("meeting_toolbar")
-            .exact_size(TOOL_SIZE.y + 24.0)
+            .exact_size(tool_size(compact).y + 24.0)
             .frame(egui::Frame::new().fill(t.card).inner_margin(12))
             .show(ui, |ui| {
                 let unread = chat.messages.len().saturating_sub(self.read_messages);
-                self.toolbar(ui, &view, unread);
+                self.toolbar(ui, view, unread, compact);
             });
         if self.show_chat {
+            let width = (ui.ctx().content_rect().width() * 0.42).clamp(260.0, 340.0);
             egui::Panel::right("chat_panel")
-                .exact_size(340.0)
+                .exact_size(width)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(t.card).inner_margin(12))
-                .show(ui, |ui| self.chat_panel(ui, &chat));
+                .show(ui, |ui| self.chat_panel(ui, chat));
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(GAP))
@@ -82,45 +106,96 @@ impl App {
                 if let Some(notice) = &view.notice {
                     banner(ui, Tone::Warn, notice);
                 }
-                self.stage(ui, &view);
+                self.stage(ui, view);
             });
         self.share_picker(ui);
     }
 
     fn header(&mut self, ui: &mut Ui, view: &View, chat_online: bool) {
         let t = Tokens::of(ui);
+        let text = |ui: &Ui, text: &str, font: egui::FontId| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                .size()
+                .x
+        };
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let space = ui.spacing().item_spacing.x;
+        let item = |width: f32| width + space;
+        let pill_width =
+            |ui: &Ui, label: &str| item(text(ui, label, font_medium(ds::TEXT_BADGE)) + 20.0);
+        let code = elided(ui, &self.code, font_bold(ds::TEXT_LABEL), t.heading, 160.0);
+        let count = format!("{} người", view.peers.len() + 1);
+        // Logo, separator, room code, copy and theme buttons are always shown.
+        let mut left = ui.available_width()
+            - (item(32.0) + item(6.0) + item(code.size().x) + 2.0 * item(ds::TAP_TARGET));
+        let mut status = if view.status == Status::Reconnecting {
+            Some("Đang kết nối lại…")
+        } else if !chat_online {
+            Some("Đang kết nối lại trò chuyện…")
+        } else {
+            None
+        };
+        if let Some(label) = status {
+            if pill_width(ui, label) > left {
+                status = Some("Đang nối lại…");
+            }
+            left -= pill_width(ui, status.unwrap_or_default());
+        }
+        let synthetic = if self.config.synthetic {
+            pill_width(ui, "Chế độ thử")
+        } else {
+            0.0
+        };
+        let [show_count, show_code_label, show_synthetic, show_brand] = fit(
+            left,
+            [
+                item(text(ui, &count, body.clone())),
+                item(text(ui, "Mã phòng", body)),
+                synthetic,
+                item(text(ui, "VietMeet", font_bold(ds::TEXT_H3))),
+            ],
+        );
+
         ui.horizontal_centered(|ui| {
-            self.brand(ui);
+            if show_brand {
+                self.brand(ui);
+            } else {
+                let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                icons::paint_logo(ui.painter(), rect);
+            }
             ui.separator();
-            ui.label("Mã phòng");
-            ui.label(
-                RichText::new(&self.code)
-                    .font(font_bold(ds::TEXT_LABEL))
-                    .color(t.heading),
-            );
+            if show_code_label {
+                ui.label("Mã phòng");
+            }
+            ui.add(egui::Label::new(code));
             if icon_button(ui, Icon::Copy, "Sao chép mã phòng").clicked() {
                 ui.ctx().copy_text(self.code.clone());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.theme_toggle(ui);
-                ui.label(format!("{} người", view.peers.len() + 1));
-                if view.status == Status::Reconnecting {
-                    pill(ui, t.wait_bg, t.wait_fg, "Đang kết nối lại…");
-                } else if !chat_online {
-                    pill(ui, t.wait_bg, t.wait_fg, "Đang kết nối lại trò chuyện…");
+                if show_count {
+                    ui.label(count);
                 }
-                if self.config.synthetic {
+                if let Some(label) = status {
+                    pill(ui, t.wait_bg, t.wait_fg, label);
+                }
+                if self.config.synthetic && show_synthetic {
                     pill(ui, t.info_bg, t.info_fg, "Chế độ thử");
                 }
             });
         });
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize) {
+    fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
-        let width = 5.0 * TOOL_SIZE.x + 4.0 * GAP;
+        let gap = if compact { 8.0 } else { GAP };
+        let width = 5.0 * tool_size(compact).x + 4.0 * gap;
+        let button = |ui: &mut Ui, icon, label, hint, style| {
+            tool_button(ui, icon, label, hint, style, compact)
+        };
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
+            ui.spacing_mut().item_spacing.x = gap;
             ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
             ui.add_enabled_ui(connected && view.mic_available, |ui| {
                 let (icon, hint, style) = if view.mic_on {
@@ -128,7 +203,7 @@ impl App {
                 } else {
                     (Icon::MicOff, "Bật mic", ToolStyle::Off)
                 };
-                if tool_button(ui, icon, "Mic", hint, style).clicked() {
+                if button(ui, icon, "Mic", hint, style).clicked() {
                     self.settings.mic_off = view.mic_on;
                     self.command(Command::Mic(!view.mic_on));
                 }
@@ -139,7 +214,7 @@ impl App {
                 } else {
                     (Icon::CameraOff, "Bật camera", ToolStyle::Off)
                 };
-                if tool_button(ui, icon, "Camera", hint, style).clicked() {
+                if button(ui, icon, "Camera", hint, style).clicked() {
                     self.settings.camera_off = view.cam_on;
                     self.command(Command::Camera(!view.cam_on));
                 }
@@ -154,7 +229,7 @@ impl App {
                         ToolStyle::Normal,
                     )
                 };
-                if tool_button(ui, icon, "Chia sẻ", hint, style).clicked() {
+                if button(ui, icon, "Chia sẻ", hint, style).clicked() {
                     self.share_clicked();
                 }
             });
@@ -163,7 +238,7 @@ impl App {
             } else {
                 ToolStyle::Normal
             };
-            let response = tool_button(ui, Icon::Chat, "Trò chuyện", "Trò chuyện", style);
+            let response = button(ui, Icon::Chat, "Trò chuyện", "Trò chuyện", style);
             if unread > 0 {
                 let t = Tokens::of(ui);
                 let center = response.rect.right_top() + vec2(-12.0, 10.0);
@@ -180,7 +255,7 @@ impl App {
                 self.show_chat = !self.show_chat;
                 self.ime.reset();
             }
-            if tool_button(ui, Icon::Leave, "Rời phòng", "Rời phòng", ToolStyle::Danger).clicked()
+            if button(ui, Icon::Leave, "Rời phòng", "Rời phòng", ToolStyle::Danger).clicked()
             {
                 self.leave();
             }
@@ -248,9 +323,18 @@ impl App {
             return;
         };
 
-        // Shared screen large, people in a strip beside it.
-        let strip = (area.width() * 0.22).clamp(150.0, 240.0);
-        let main = Rect::from_min_max(area.min, pos2(area.right() - strip - GAP, area.bottom()));
+        // Shared screen large, people in a strip beside it, or below when narrow.
+        let below = area.width() < NARROW_STAGE;
+        let strip = if below {
+            (area.height() * 0.22).clamp(56.0, 96.0)
+        } else {
+            (area.width() * 0.22).clamp(120.0, 240.0)
+        };
+        let main = if below {
+            Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - GAP))
+        } else {
+            Rect::from_min_max(area.min, pos2(area.right() - strip - GAP, area.bottom()))
+        };
         ui.painter().rect_filled(main, ds::RADIUS, Color32::BLACK);
         if let Some(texture) = self.textures.update(ui.ctx(), "share", &share.video) {
             paint_contain(ui, main.shrink(4.0), &texture);
@@ -262,14 +346,27 @@ impl App {
         };
         name_pill(ui, main, &caption, None);
 
-        let height = ((area.height() - GAP * (tiles.len() - 1) as f32) / tiles.len() as f32)
-            .min(strip * 9.0 / 16.0);
+        let count = tiles.len() as f32;
+        let size = if below {
+            let width = ((area.width() - GAP * (count - 1.0)) / count).min(strip * 16.0 / 9.0);
+            vec2(width, strip)
+        } else {
+            let height = ((area.height() - GAP * (count - 1.0)) / count).min(strip * 9.0 / 16.0);
+            vec2(strip, height)
+        };
         for (index, tile) in tiles.iter().enumerate() {
-            let min = pos2(
-                main.right() + GAP,
-                area.top() + index as f32 * (height + GAP),
-            );
-            self.tile(ui, Rect::from_min_size(min, vec2(strip, height)), tile);
+            let min = if below {
+                pos2(
+                    area.left() + index as f32 * (size.x + GAP),
+                    main.bottom() + GAP,
+                )
+            } else {
+                pos2(
+                    main.right() + GAP,
+                    area.top() + index as f32 * (size.y + GAP),
+                )
+            };
+            self.tile(ui, Rect::from_min_size(min, size), tile);
         }
         ui.painter().rect_stroke(
             main,
@@ -309,8 +406,10 @@ impl App {
         let mut chosen = None;
         let frame = egui::Frame::popup(ui.style()).inner_margin(ds::PAD_COMPACT as i8);
         let modal = egui::Modal::new(egui::Id::unique("share_picker")).frame(frame);
+        let screen = ui.ctx().content_rect().size();
+        let width = (screen.x - 80.0).min(460.0);
         let response = modal.show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
+            ui.set_width(width);
             ui.label(
                 RichText::new("Chọn nội dung chia sẻ")
                     .font(font_bold(ds::TEXT_H3))
@@ -329,7 +428,7 @@ impl App {
                 }
                 Some(sources) => {
                     egui::ScrollArea::vertical()
-                        .max_height(340.0)
+                        .max_height((screen.y - 230.0).clamp(96.0, 340.0))
                         .show(ui, |ui| {
                             for window in [false, true] {
                                 let mut group =
@@ -354,7 +453,7 @@ impl App {
                         });
                 }
             }
-            if secondary_button(ui, "Huỷ", 460.0).clicked() {
+            if secondary_button(ui, "Huỷ", width).clicked() {
                 close = true;
             }
         });
@@ -443,8 +542,21 @@ fn pill(ui: &mut Ui, fill: Color32, color: Color32, text: &str) {
 }
 
 #[cfg(test)]
+mod layout_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::grid;
+    use super::{fit, grid};
+
+    #[test]
+    fn header_items_drop_from_the_least_important() {
+        assert_eq!(
+            fit(100.0, [40.0, 40.0, 0.0, 10.0]),
+            [true, true, true, true]
+        );
+        assert_eq!(fit(70.0, [40.0, 40.0, 10.0]), [true, false, false]);
+        assert_eq!(fit(-5.0, [1.0]), [false]);
+    }
 
     #[test]
     fn grid_adapts_to_people_and_shape() {

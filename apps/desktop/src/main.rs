@@ -20,7 +20,7 @@ fn main() -> eframe::Result {
             .with_app_id("vietmeet")
             .with_icon(icon)
             .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_min_inner_size([640.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(

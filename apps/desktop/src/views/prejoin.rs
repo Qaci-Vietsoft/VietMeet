@@ -6,11 +6,13 @@ use crate::fonts::{font_bold, font_medium};
 use crate::icons::Icon;
 use crate::theme::{Tokens, ds};
 use crate::widgets::{
-    TOOL_SIZE, Tone, ToolStyle, banner, card, icon_button, paint_cover, paint_initials,
-    primary_button, secondary_button, tool_button,
+    Tone, ToolStyle, banner, card, icon_button, paint_cover, paint_initials, primary_button,
+    secondary_button, tool_button, tool_size,
 };
 
 const PANEL: f32 = 340.0;
+/// Width the side panel may shrink to in a small window.
+const PANEL_MIN: f32 = 240.0;
 
 impl App {
     pub(crate) fn prejoin_screen(&mut self, ui: &mut Ui) {
@@ -34,15 +36,18 @@ impl App {
             .frame(egui::Frame::new().fill(t.bg).inner_margin(ds::GAP))
             .show(ui, |ui| {
                 let area = ui.available_rect_before_wrap();
-                let side = PANEL + 2.0 * ds::PAD_COMPACT;
+                let tool = tool_size(false);
+                let card_edges = 2.0 * ds::PAD_COMPACT + 2.0;
+                let width = ((area.width() - ds::GAP) / 2.0 - card_edges).clamp(PANEL_MIN, PANEL);
+                let side = width + card_edges;
                 let preview_width = (area.width() - side - ds::GAP)
-                    .min((area.height() - TOOL_SIZE.y - ds::GAP) * 16.0 / 9.0)
-                    .clamp(320.0, 720.0);
+                    .min((area.height() - tool.y - ds::GAP) * 16.0 / 9.0)
+                    .clamp(240.0, 720.0);
                 let preview_height = preview_width * 9.0 / 16.0;
                 let total = preview_width + ds::GAP + side;
                 let left = area.left() + ((area.width() - total) / 2.0).max(0.0);
                 let top = area.top()
-                    + ((area.height() - preview_height - TOOL_SIZE.y - ds::GAP) / 3.0).max(0.0);
+                    + ((area.height() - preview_height - tool.y - ds::GAP) / 3.0).max(0.0);
 
                 let preview =
                     Rect::from_min_size(pos2(left, top), vec2(preview_width, preview_height));
@@ -50,9 +55,9 @@ impl App {
                 let switches = Rect::from_center_size(
                     pos2(
                         preview.center().x,
-                        preview.bottom() + ds::GAP + TOOL_SIZE.y / 2.0,
+                        preview.bottom() + ds::GAP + tool.y / 2.0,
                     ),
-                    vec2(2.0 * TOOL_SIZE.x + 8.0, TOOL_SIZE.y),
+                    vec2(2.0 * tool.x + 8.0, tool.y),
                 );
                 ui.scope_builder(UiBuilder::new().max_rect(switches), |ui| {
                     ui.horizontal(|ui| self.device_switches(ui));
@@ -65,7 +70,7 @@ impl App {
                 ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         card()(&t).show(ui, |ui| {
-                            ui.set_width(PANEL);
+                            ui.set_width(width);
                             self.prejoin_panel(ui);
                         });
                     });
@@ -116,7 +121,7 @@ impl App {
             } else {
                 (Icon::MicOff, "Bật mic", ToolStyle::Off)
             };
-            if tool_button(ui, icon, "Mic", hint, style).clicked() {
+            if tool_button(ui, icon, "Mic", hint, style, false).clicked() {
                 self.settings.mic_off = mic;
             }
         });
@@ -127,7 +132,7 @@ impl App {
             } else {
                 (Icon::CameraOff, "Bật camera", ToolStyle::Off)
             };
-            if tool_button(ui, icon, "Camera", hint, style).clicked() {
+            if tool_button(ui, icon, "Camera", hint, style, false).clicked() {
                 self.settings.camera_off = cam;
                 self.update_preview();
             }
@@ -136,6 +141,7 @@ impl App {
 
     fn prejoin_panel(&mut self, ui: &mut Ui) {
         let t = Tokens::of(ui);
+        let width = ui.available_width();
         ui.label(
             RichText::new("Sẵn sàng tham gia")
                 .font(font_bold(ds::TEXT_H2))
@@ -196,7 +202,7 @@ impl App {
                 "Bạn vẫn có thể tham gia. Cắm thiết bị hoặc cấp quyền rồi thử lại.",
             );
             ui.add_enabled_ui(!self.joining, |ui| {
-                if secondary_button(ui, "Thử lại thiết bị", PANEL).clicked() {
+                if secondary_button(ui, "Thử lại thiết bị", width).clicked() {
                     self.load_devices();
                 }
             });
@@ -217,12 +223,12 @@ impl App {
                 "Tham gia"
             };
             ui.add_enabled_ui(!self.loading_devices, |ui| {
-                if primary_button(ui, label, PANEL).clicked() {
+                if primary_button(ui, label, width).clicked() {
                     self.join();
                 }
             });
         }
-        if secondary_button(ui, "Quay lại", PANEL).clicked() {
+        if secondary_button(ui, "Quay lại", width).clicked() {
             self.leave();
         }
         if self.config.synthetic && self.screen == Screen::PreJoin {
@@ -253,7 +259,7 @@ fn device_picker(
     ui.add_enabled_ui(synthetic.is_none() && !names.is_empty(), |ui| {
         ui.spacing_mut().interact_size.y = ds::TAP_TARGET;
         egui::ComboBox::from_id_salt(label)
-            .width(PANEL)
+            .width(ui.available_width())
             .truncate()
             .selected_text(current)
             .show_ui(ui, |ui| {

@@ -152,12 +152,26 @@ pub enum ToolStyle {
     Danger,
 }
 
-pub const TOOL_SIZE: Vec2 = Vec2::new(88.0, 60.0);
+/// Compact controls drop the caption; the tooltip still names them.
+pub const fn tool_size(compact: bool) -> Vec2 {
+    if compact {
+        Vec2::new(52.0, ds::TAP_TARGET)
+    } else {
+        Vec2::new(88.0, 60.0)
+    }
+}
 
-/// Toolbar control: icon over a caption.
-pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, hint: &str, style: ToolStyle) -> Response {
+/// Toolbar control: icon over a caption, or the icon alone when compact.
+pub fn tool_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    hint: &str,
+    style: ToolStyle,
+    compact: bool,
+) -> Response {
     let t = Tokens::of(ui);
-    let (rect, response) = ui.allocate_exact_size(TOOL_SIZE, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(tool_size(compact), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, hint));
     let (mut fill, mut fg) = match style {
@@ -178,17 +192,23 @@ pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, hint: &str, style: Tool
             StrokeKind::Inside,
         );
     }
-    let icon_rect =
-        Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), Vec2::splat(22.0));
+    let icon_y = if compact {
+        rect.center().y
+    } else {
+        rect.top() + 21.0
+    };
+    let icon_rect = Rect::from_center_size(pos2(rect.center().x, icon_y), Vec2::splat(22.0));
     icons::paint(ui.painter(), icon_rect, icon, fg);
-    ui.painter().text(
-        pos2(rect.center().x, rect.bottom() - 13.0),
-        Align2::CENTER_CENTER,
-        label,
-        font_medium(ds::TEXT_BADGE),
-        fg,
-    );
-    response.on_hover_text(hint)
+    if !compact {
+        ui.painter().text(
+            pos2(rect.center().x, rect.bottom() - 13.0),
+            Align2::CENTER_CENTER,
+            label,
+            font_medium(ds::TEXT_BADGE),
+            fg,
+        );
+    }
+    response.on_hover_text(hint).on_disabled_hover_text(hint)
 }
 
 /// One line of text cut with "…" at `max_width`.
@@ -242,7 +262,9 @@ impl Textures {
         slot: &FrameSlot,
     ) -> Option<TextureHandle> {
         let (seq, frame) = slot.latest()?;
-        let image = || ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
+        // Video is opaque, so no per-pixel alpha multiplication is needed.
+        let image =
+            || ColorImage::from_rgba_premultiplied([frame.width, frame.height], &frame.rgba);
         match self.0.get_mut(key) {
             Some((seen, texture)) => {
                 if *seen != seq {

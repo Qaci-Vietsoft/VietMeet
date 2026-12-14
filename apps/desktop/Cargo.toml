@@ -18,3 +18,7 @@ log = "0.4"
 # Links GLib/GIO, which libwebrtc's Linux capturer needs, and runs the Wayland portal loop.
 [target.'cfg(target_os = "linux")'.dependencies]
 livekit = { version = "=0.13.0", features = ["glib-main-loop"] }
+
+[dev-dependencies]
+# Headless egui harness for the layout tests.
+egui_kittest = "=0.37.0"
