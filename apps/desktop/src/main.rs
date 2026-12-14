@@ -3,7 +3,8 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("warn,desktop=info"),
+        env_logger::Env::default()
+            .default_filter_or("warn,libwebrtc=error,egui_wgpu=error,desktop=info"),
     )
     .init();
     // macOS asks for camera access before any capture can start.

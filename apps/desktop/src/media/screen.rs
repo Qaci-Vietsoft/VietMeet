@@ -53,6 +53,17 @@ fn capturer(window: bool) -> Option<DesktopCapturer> {
     DesktopCapturer::new(options)
 }
 
+/// Some X11 programs store UTF-8 bytes in a Latin-1 window title, which libwebrtc
+/// then encodes a second time. Undo that; other titles are returned unchanged.
+fn repair_title(title: String) -> String {
+    title
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect::<Option<Vec<u8>>>()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or(title)
+}
+
 /// Screens first, then windows. Blocking: call off the UI thread.
 pub fn list_sources() -> Vec<Source> {
     let mut sources = Vec::new();
@@ -61,13 +72,14 @@ pub fn list_sources() -> Vec<Source> {
             continue;
         };
         for (index, source) in capturer.get_source_list().into_iter().enumerate() {
-            let mut title = source.title();
+            // Platforms name screens "screen" or not at all.
+            let mut title = if window {
+                repair_title(source.title())
+            } else {
+                format!("Màn hình {}", index + 1)
+            };
             if title.trim().is_empty() {
-                title = if window {
-                    format!("Cửa sổ {}", index + 1)
-                } else {
-                    format!("Màn hình {}", index + 1)
-                };
+                title = format!("Cửa sổ {}", index + 1);
             }
             // Sharing our own window only produces a hall of mirrors.
             if window && title.starts_with("VietMeet") {
@@ -167,5 +179,19 @@ fn run(
     while !stop.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
         capturer.capture_frame();
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repair_title;
+
+    #[test]
+    fn double_encoded_titles_are_repaired_and_others_kept() {
+        let broken: String = "Cửa sổ".bytes().map(char::from).collect();
+        assert_eq!(repair_title(broken), "Cửa sổ");
+        for title in ["Cửa sổ", "Terminal", "Café", "Ünïcode"] {
+            assert_eq!(repair_title(title.into()), title);
+        }
     }
 }

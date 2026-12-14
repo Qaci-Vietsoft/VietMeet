@@ -307,7 +307,9 @@ impl App {
         let t = Tokens::of(ui);
         let mut close = false;
         let mut chosen = None;
-        let response = egui::Modal::new(egui::Id::unique("share_picker")).show(ui.ctx(), |ui| {
+        let frame = egui::Frame::popup(ui.style()).inner_margin(ds::PAD_COMPACT as i8);
+        let modal = egui::Modal::new(egui::Id::unique("share_picker")).frame(frame);
+        let response = modal.show(ui.ctx(), |ui| {
             ui.set_width(460.0);
             ui.label(
                 RichText::new("Chọn nội dung chia sẻ")

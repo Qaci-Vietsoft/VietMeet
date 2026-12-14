@@ -22,17 +22,22 @@ fn button(
     stroke: Stroke,
     width: f32,
 ) -> Response {
-    ui.add(
-        egui::Button::new(
-            RichText::new(label)
-                .font(font_bold(ds::TEXT_LABEL))
-                .color(text),
-        )
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(ds::RADIUS)
-        .min_size(vec2(width, ds::CONTROL_HEIGHT)),
+    let button = egui::Button::new(
+        RichText::new(label)
+            .font(font_bold(ds::TEXT_LABEL))
+            .color(text),
     )
+    .fill(fill)
+    .stroke(stroke)
+    .corner_radius(ds::RADIUS)
+    .min_size(vec2(width, ds::CONTROL_HEIGHT));
+    // A left-aligned parent would push the label to the edge of a wide button.
+    ui.allocate_ui_with_layout(
+        vec2(width, ds::CONTROL_HEIGHT),
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+        |ui| ui.add(button),
+    )
+    .inner
 }
 
 pub fn primary_button(ui: &mut Ui, label: &str, width: f32) -> Response {

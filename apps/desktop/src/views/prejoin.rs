@@ -85,7 +85,7 @@ impl App {
             Some(texture) => paint_cover(ui, rect, &texture),
             None => {
                 paint_initials(ui, rect, &self.settings.name);
-                let failed = self.preview.as_ref().and_then(|p| p.error()).is_some();
+                let failed = self.preview_failed();
                 let text = if self.loading_devices {
                     "Đang tìm thiết bị…"
                 } else if !self.has_camera() {
@@ -120,8 +120,8 @@ impl App {
                 self.settings.mic_off = mic;
             }
         });
-        let cam = self.has_camera() && !self.settings.camera_off;
-        ui.add_enabled_ui(self.has_camera(), |ui| {
+        let cam = self.camera_usable() && !self.settings.camera_off;
+        ui.add_enabled_ui(self.camera_usable(), |ui| {
             let (icon, hint, style) = if cam {
                 (Icon::Camera, "Tắt máy ảnh", ToolStyle::Normal)
             } else {

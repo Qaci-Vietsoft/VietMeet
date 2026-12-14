@@ -133,7 +133,8 @@ impl App {
             config,
             settings,
             saved,
-            repaint: Arc::new(move || repaint_ctx.request_repaint()),
+            // Coalesce: several video streams must not each force their own frame.
+            repaint: Arc::new(move || repaint_ctx.request_repaint_after(Duration::from_millis(33))),
             inbox,
             outbox,
             generation: 0,
@@ -256,6 +257,15 @@ impl App {
         self.config.synthetic || self.config.fake || !self.devices.cameras.is_empty()
     }
 
+    pub fn preview_failed(&self) -> bool {
+        self.preview.as_ref().and_then(|p| p.error()).is_some()
+    }
+
+    /// A camera that is present and could be opened.
+    pub fn camera_usable(&self) -> bool {
+        self.has_camera() && !self.preview_failed()
+    }
+
     pub fn has_microphone(&self) -> bool {
         self.config.synthetic || self.config.fake || !self.devices.microphones.is_empty()
     }
@@ -310,7 +320,7 @@ impl App {
             url: joined.livekit_url,
             token: joined.livekit_token,
             mic_on: !self.settings.mic_off && self.has_microphone(),
-            cam_on: !self.settings.camera_off && self.has_camera(),
+            cam_on: !self.settings.camera_off && self.camera_usable(),
             camera: self.camera_choice(),
             audio,
         };
