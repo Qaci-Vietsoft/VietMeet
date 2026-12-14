@@ -39,6 +39,12 @@ docker compose -f infra/docker-compose.yml up -d --build
 Compose dùng project `vietmeet-poc`. API mặc định ở `http://127.0.0.1:18080`
 và LiveKit ở `ws://127.0.0.1:17880`. Tin nhắn được lưu trong volume PostgreSQL.
 
+Sau khi stack chạy, kiểm tra lịch sử, gửi đồng thời và kết nối lại:
+
+```sh
+cargo test --locked -p vietmeet-client --test compose -- --ignored
+```
+
 ## Kiểm tra đặc tả
 
 Repo sử dụng **OpenSpec `2.4.1`** (`@fission-ai/openspec@2.4.1`, yêu cầu Node.js `>= 22.20.0`).

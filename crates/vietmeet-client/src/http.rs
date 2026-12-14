@@ -12,7 +12,7 @@ pub struct HttpMeetingClient {
     base: Url,
 }
 
-fn error(code: &str) -> ApiError {
+pub(crate) fn error(code: &str) -> ApiError {
     ApiError { code: code.into() }
 }
 
@@ -83,7 +83,10 @@ impl MeetingClient for HttpMeetingClient {
         .await
     }
 
-    async fn chat(&self, _code: &str, _token: &str, _after: u64) -> Result<Chat> {
-        Err(error("transport_unavailable"))
+    async fn chat(&self, code: &str, token: &str, after: u64) -> Result<Chat> {
+        let mut url = self.url(&[code, "ws"]);
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
+        crate::socket::open(url, token, after).await
     }
 }

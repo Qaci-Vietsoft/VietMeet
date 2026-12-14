@@ -34,6 +34,18 @@ pub enum ClientEvent {
     Send { client_id: String, text: String },
 }
 
+impl ClientEvent {
+    pub fn is_valid(&self) -> bool {
+        let Self::Send { client_id, text } = self;
+        !client_id.trim().is_empty()
+            && client_id.len() <= 128
+            && !client_id.contains('\0')
+            && !text.trim().is_empty()
+            && text.len() <= 16384
+            && !text.contains('\0')
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {

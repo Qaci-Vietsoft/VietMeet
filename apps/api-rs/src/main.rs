@@ -21,6 +21,7 @@ use vietmeet_core::{ApiError, JoinRequest, Joined, Meeting};
 struct App {
     pool: PgPool,
     livekit: Arc<LiveKit>,
+    chat_updates: tokio::sync::watch::Sender<()>,
 }
 
 struct LiveKit {
@@ -179,8 +180,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/meetings", post(create))
         .route("/api/v1/meetings/{code}", get(lookup))
         .route("/api/v1/meetings/{code}/join", post(join))
-        .with_state(App { pool, livekit });
+        .route("/api/v1/meetings/{code}/messages", get(chat::history))
+        .route("/api/v1/meetings/{code}/ws", get(chat::upgrade))
+        .with_state(App {
+            pool,
+            livekit,
+            chat_updates: tokio::sync::watch::Sender::new(()),
+        });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
+mod chat;

@@ -82,6 +82,7 @@ paths:
       name: after
       schema:
         type: integer
+        format: int64
         minimum: 0
         default: 0
       description: Exclusive room sequence cursor.
@@ -98,6 +99,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Message'
+        '400':
+          description: invalid_request (invalid cursor)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
         '401':
           description: invalid_token
           content:
@@ -121,6 +128,7 @@ paths:
       name: after
       schema:
         type: integer
+        format: int64
         minimum: 0
         default: 0
       description: Exclusive room sequence cursor.
@@ -134,6 +142,18 @@ paths:
           description: JSON text frames. Each send is persisted once per participant
             and client_id. A retry echoes the existing message to its sender. Replay
             and live delivery share one ordered room cursor.
+          headers:
+            X-VietMeet-Participant-Id:
+              description: Authenticated participant identity for matching pending sends
+                to their own message echoes.
+              schema:
+                type: string
+        '400':
+          description: invalid_request (invalid cursor)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
         '401':
           description: invalid_token
           content:
@@ -209,6 +229,7 @@ components:
       properties:
         seq:
           type: integer
+          format: int64
           minimum: 1
         client_id:
           type: string
@@ -231,8 +252,10 @@ components:
           - send
         client_id:
           type: string
+          description: Nonblank, at most 128 UTF-8 bytes, with no NUL characters.
         text:
           type: string
+          description: Nonblank, at most 16384 UTF-8 bytes, with no NUL characters.
     MessageEvent:
       type: object
       required:

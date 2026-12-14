@@ -1,5 +1,6 @@
 //! Run network futures off the egui thread. Dropping a chat closes the session.
 mod http;
+mod socket;
 
 use async_trait::async_trait;
 pub use http::HttpMeetingClient;
