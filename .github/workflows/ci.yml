@@ -79,4 +79,13 @@ jobs:
     needs: [changes, desktop, openspec]
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.changes.result }}" = success && test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false
+      - name: Verify required jobs succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          OPENSPEC_RESULT: ${{ needs.openspec.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+          RUST_NEEDED: ${{ needs.changes.outputs.rust }}
+        run: |
+          test "$CHANGES_RESULT" = "success" &&
+          test "$OPENSPEC_RESULT" = "success" &&
+          { test "$DESKTOP_RESULT" = "success" || { test "$DESKTOP_RESULT" = "skipped" && test "$RUST_NEEDED" != "true"; }; }
