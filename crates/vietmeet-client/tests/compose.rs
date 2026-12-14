@@ -82,6 +82,9 @@ async fn concurrent_writers_and_replay() {
         let client = HttpMeetingClient::new(API).unwrap();
         let room = client.create().await.unwrap().code;
         assert_eq!(client.get(&room).await.unwrap().code, room);
+        for code in ["", ".", ".."] {
+            assert_eq!(client.get(code).await.unwrap_err().code, "room_not_found");
+        }
         assert_eq!(client.get("missing-room").await.unwrap_err().code, "room_not_found");
         let observer = join(&client, &room).await;
         let writer = join(&client, &room).await;

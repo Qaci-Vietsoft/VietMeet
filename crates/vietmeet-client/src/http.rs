@@ -45,6 +45,16 @@ impl HttpMeetingClient {
         url
     }
 
+    fn room_url(&self, code: &str, path: &[&str]) -> Result<Url> {
+        // URL path construction drops dot segments.
+        if matches!(code, "" | "." | "..") {
+            return Err(error("room_not_found"));
+        }
+        let mut url = self.url(&[code]);
+        url.path_segments_mut().expect("HTTP URL").extend(path);
+        Ok(url)
+    }
+
     async fn request<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T> {
         let response = request.send().await.map_err(|_| error("transport_error"))?;
         if !response.status().is_success() {
@@ -65,18 +75,23 @@ impl MeetingClient for HttpMeetingClient {
     }
 
     async fn get(&self, code: &str) -> Result<Meeting> {
-        self.request(self.client.get(self.url(&[code]))).await
+        self.request(self.client.get(self.room_url(code, &[])?))
+            .await
     }
 
     async fn join(&self, code: &str, request: JoinRequest) -> Result<Joined> {
-        self.request(self.client.post(self.url(&[code, "join"])).json(&request))
-            .await
+        self.request(
+            self.client
+                .post(self.room_url(code, &["join"])?)
+                .json(&request),
+        )
+        .await
     }
 
     async fn history(&self, code: &str, token: &str, after: u64) -> Result<Vec<Message>> {
         self.request(
             self.client
-                .get(self.url(&[code, "messages"]))
+                .get(self.room_url(code, &["messages"])?)
                 .bearer_auth(token)
                 .query(&[("after", after)]),
         )
@@ -84,7 +99,7 @@ impl MeetingClient for HttpMeetingClient {
     }
 
     async fn chat(&self, code: &str, token: &str, after: u64) -> Result<Chat> {
-        let mut url = self.url(&[code, "ws"]);
+        let mut url = self.room_url(code, &["ws"])?;
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
         url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
         crate::socket::open(url, token, after).await
