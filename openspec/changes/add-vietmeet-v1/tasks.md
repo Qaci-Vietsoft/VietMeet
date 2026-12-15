@@ -1,6 +1,7 @@
 # Tasks: VietMeet v1 Delivery Plan (PoC → MVP → Beta → GA)
 
 ## Milestone 0: PoC (Architecture & Risk Validation)
+Implementation, contracts and verification for 0.1–0.5 are tracked in [add-vietmeet-poc](../add-vietmeet-poc/tasks.md).
 
 - [ ] 0.1 Bootstrap Cargo workspace (`Cargo.toml`, `crates/vietmeet-core`, `crates/vietmeet-client`, `apps/desktop`, `apps/api-rs`) and `infra/docker-compose.yml` (PostgreSQL, Redis, MinIO, LiveKit Server).
 - [ ] 0.2 Verify cross-platform CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`) building `apps/desktop` with `eframe` (`wgpu`) and `livekit` Rust SDK prebuilt binaries.

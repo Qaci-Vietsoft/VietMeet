@@ -1,0 +1,4 @@
+# LiveKit's prebuilt WebRTC library uses the static MSVC runtime.
+# Pass --target x86_64-pc-windows-msvc so host proc macros use the default runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

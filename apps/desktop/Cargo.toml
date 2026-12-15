@@ -1,0 +1,24 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+vietmeet-client.workspace = true
+eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"] }
+livekit = "=0.13.0"
+nokhwa = { version = "0.10.11", features = ["input-native"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+futures-util = "0.3"
+serde_json = "1"
+env_logger = "0.11"
+log = "0.4"
+
+# Links GLib/GIO, which libwebrtc's Linux capturer needs, and runs the Wayland portal loop.
+[target.'cfg(target_os = "linux")'.dependencies]
+livekit = { version = "=0.13.0", features = ["glib-main-loop"] }
+
+[dev-dependencies]
+# Headless egui harness for the layout tests.
+egui_kittest = "=0.37.0"

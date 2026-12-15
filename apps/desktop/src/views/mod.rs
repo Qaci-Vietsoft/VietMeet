@@ -1,0 +1,37 @@
+mod chat_panel;
+mod meeting;
+mod prejoin;
+mod start;
+
+use eframe::egui::{self, Sense, Ui, vec2};
+
+use crate::app::App;
+use crate::fonts::font_bold;
+use crate::icons::{self, Icon};
+use crate::theme::{Tokens, ds};
+use crate::widgets::icon_button;
+
+impl App {
+    fn brand(&self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+        icons::paint_logo(ui.painter(), rect);
+        ui.label(
+            egui::RichText::new("VietMeet")
+                .font(font_bold(ds::TEXT_H3))
+                .color(t.heading),
+        );
+    }
+
+    fn theme_toggle(&mut self, ui: &mut Ui) {
+        let dark = ui.visuals().dark_mode;
+        let (icon, label) = if dark {
+            (Icon::Sun, "Chuyển sang giao diện sáng")
+        } else {
+            (Icon::Moon, "Chuyển sang giao diện tối")
+        };
+        if icon_button(ui, icon, label).clicked() {
+            self.set_dark(ui.ctx(), !dark);
+        }
+    }
+}
