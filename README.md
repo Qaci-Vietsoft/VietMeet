@@ -18,9 +18,9 @@ _VietMeet is the desktop meeting and team collaboration app for the VietSoft / V
 
 ## Trạng thái dự án
 
-- **Đặc tả:** hai change OpenSpec đang mở, chưa archive: [`add-vietmeet-poc`](openspec/changes/add-vietmeet-poc/proposal.md) (1 capability, 4 requirement, 8 scenario, xong 6/9 việc; còn 3 việc kiểm thử) và [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) (12 capability, 43 requirement, 45 scenario, chưa triển khai).
-- **Phát triển:** PoC tạo/vào phòng, họp có hình và tiếng, tắt mic/camera, chia sẻ màn hình/cửa sổ, chat lưu trong PostgreSQL và tự kết nối lại. Có 20 test: 18 chạy trong CI (bố cục cửa sổ nhỏ, ghép chữ IME, thứ tự và chống trùng tin nhắn, lưới ô hình, màu tương phản, lưu cài đặt, hình giả lập, client giả) và 2 test tích hợp chạy tay với stack Compose (gửi đồng thời, kết nối lại không trùng tin). CI xanh trên Ubuntu, Windows (build, test) và macOS (chỉ build).
-- **Tiếp theo:** thử với camera, mic, loa và IME thật trên Windows, macOS, Linux; sau đó làm MVP theo [kế hoạch v1](openspec/changes/add-vietmeet-v1/tasks.md).
+- **Đặc tả:** đặc tả PoC đã hoàn tất và lưu trữ tại [`openspec/specs/`](openspec/specs/poc-meeting/spec.md) (1 nhóm capability, 4 requirement, 8 scenario); kế hoạch MVP [`add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/proposal.md) hiện vẫn ở trạng thái đề xuất.
+- **Phát triển:** PoC đã hoàn thành — tạo/vào phòng bằng mã, họp 2–4 người có hình và tiếng (tắt/bật mic, camera), chia sẻ màn hình/cửa sổ, trò chuyện tiếng Việt trong phòng; có test tích hợp backend trên PostgreSQL thật; CI build trên Linux, Windows và macOS. Đã kiểm thử trên Linux với camera/mic giả lập; thiết bị thật, bộ gõ tiếng Việt (IME) thật và việc chạy thực tế trên Windows/macOS chưa được kiểm chứng.
+- **Tiếp theo:** triển khai MVP theo [kế hoạch `add-vietmeet-v1`](openspec/changes/add-vietmeet-v1/tasks.md).
 
 ## Chạy thử
 
@@ -53,7 +53,7 @@ cargo test --locked -p vietmeet-client --test compose -- --ignored
 - **Quyết định kiến trúc (ADR):** [docs/adr/0001-vietmeet-architecture.md](docs/adr/0001-vietmeet-architecture.md)
 - **Bảng đối chiếu Microsoft Teams ↔ VietMeet:** [docs/teams-parity.md](docs/teams-parity.md)
 - **Hợp đồng API của PoC:** [docs/api-contract.yaml](docs/api-contract.yaml)
-- **Change PoC (`add-vietmeet-poc`):** [đề xuất](openspec/changes/add-vietmeet-poc/proposal.md), [thiết kế](openspec/changes/add-vietmeet-poc/design.md), [việc](openspec/changes/add-vietmeet-poc/tasks.md), [đặc tả](openspec/changes/add-vietmeet-poc/specs/poc-meeting/spec.md)
+- **Change PoC (`add-vietmeet-poc`, đã lưu trữ):** [đề xuất](openspec/changes/archive/2026-12-15-add-vietmeet-poc/proposal.md), [thiết kế](openspec/changes/archive/2026-12-15-add-vietmeet-poc/design.md), [việc](openspec/changes/archive/2026-12-15-add-vietmeet-poc/tasks.md), [đặc tả](openspec/specs/poc-meeting/spec.md)
 - **Đặc tả OpenSpec (`add-vietmeet-v1`):**
   - Đề xuất thay đổi: [openspec/changes/add-vietmeet-v1/proposal.md](openspec/changes/add-vietmeet-v1/proposal.md)
   - Thiết kế kỹ thuật: [openspec/changes/add-vietmeet-v1/design.md](openspec/changes/add-vietmeet-v1/design.md)
