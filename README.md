@@ -8,9 +8,9 @@ Repo này tuân theo quy trình phát triển phần mềm VietSoft (SDD với O
 
 _VietMeet is the desktop meeting and team collaboration app for the VietSoft / V-Eco ecosystem, aiming at parity with Microsoft Teams. **Status: Milestone 0 proof of concept** — not yet verified with real cameras/microphones, a real Vietnamese IME, or running on Windows/macOS._
 
-| Phòng họp | Chia sẻ cửa sổ và trò chuyện |
-|---|---|
-| ![Lưới ba người trong phòng họp](docs/images/poc-meeting.png) | ![Một người chia sẻ cửa sổ, khung trò chuyện bên phải](docs/images/poc-sharing-chat.png) |
+| Phòng họp | Chia sẻ cửa sổ và trò chuyện | Trò chuyện tiếng Việt trong phòng |
+|---|---|---|
+| ![Lưới ba người trong phòng họp](docs/images/poc-meeting.png) | ![Một người chia sẻ cửa sổ, khung trò chuyện bên phải](docs/images/poc-sharing-chat.png) | ![Trò chuyện tiếng Việt có dấu trong phòng họp](docs/images/poc-chat-vi.png) |
 
 ![Màn hình bắt đầu: tên hiển thị, tạo phòng, vào phòng bằng mã](docs/images/poc-start.png)
 
