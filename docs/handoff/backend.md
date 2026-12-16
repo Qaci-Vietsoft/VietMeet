@@ -1,4 +1,4 @@
-# Handoff: Backend (test wiring, M2–M10)
+# Handoff: Backend (test wiring, M2–M12)
 
 ## Done
 - Step 0 (PR #8): PR #4 scenario tests merged; compose `api-rs-prod` (dev auth off, port 18081); `scripts/dev.sh test` runs `development_mode_off` against it; `scripts/review-env.sh` + `docs/moi-truong-review.md`.
@@ -18,8 +18,10 @@
 
 - M11 adds migration 0012 and `set_recording` / `RecordingChanged` with policy, role, audit and signed disconnect handling. Recording files are local to the desktop. See design.md §3.9 and the recording tests in `v1_in_meeting.rs`.
 
+- M12 adds migration 0013, call placement and decisions, persistent ring deadlines, missed-call Activity, history and speed dial. Frontend wires `V1Client::{place_call, accept_call, decline_call, end_call, calls, speed_dial, add_speed_dial, remove_speed_dial}` and `ServerEvent::{CallRinging, CallUpdated}`. The caller requests media from `accept_call` after seeing an active call. Device selection and audio processing live on the desktop. See design.md §3.10 and `v1_calls.rs`.
+
 ## Next
-- Backend M12 is next (calls, design.md §3.10). M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
+- Backend M13 is next (file send, design.md §3.11). M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
 - Frontend can wire `V1Client::{set_hand, lower_hand, send_meeting_reaction, attendance_csv}` and `ServerEvent::{ParticipantChanged, MeetingReaction}` to the in-meeting UI. Both hand methods return the updated `Participant`.
 - (older) Backend M8 (meetings, design.md §3.8). Frontend 6.3 (Teams UI) and 7.3 (Posts, Notes, links) use the M6/M7 endpoints; `sync.rs` arms for the team and note/link events are placeholders. Missed-call, file-comment and meeting items are added by M8, M12, M14 through `activity::create`. Nothing open in M2-M5; Frontend tasks 2.3 and 3.3 use these endpoints.
 

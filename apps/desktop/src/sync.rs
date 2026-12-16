@@ -1384,7 +1384,9 @@ async fn handle_server_event(
         | ServerEvent::LobbyDecision { .. }
         | ServerEvent::ParticipantChanged { .. }
         | ServerEvent::MeetingReaction { .. }
-        | ServerEvent::RecordingChanged { .. }) => {
+        | ServerEvent::RecordingChanged { .. }
+        | ServerEvent::CallRinging { .. }
+        | ServerEvent::CallUpdated { .. }) => {
             store.lock().unwrap().meeting_events.push(event);
             repaint();
         }

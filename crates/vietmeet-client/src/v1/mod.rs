@@ -220,6 +220,15 @@ pub trait V1Client: Send + Sync {
 
     async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()>;
 
+    async fn place_call(&self, token: &str, request: PlaceCall) -> Result<Call>;
+    async fn accept_call(&self, token: &str, id: &str) -> Result<Joined>;
+    async fn decline_call(&self, token: &str, id: &str) -> Result<()>;
+    async fn end_call(&self, token: &str, id: &str) -> Result<()>;
+    async fn calls(&self, token: &str, query: CallHistoryQuery) -> Result<Vec<Call>>;
+    async fn speed_dial(&self, token: &str) -> Result<Vec<UserRef>>;
+    async fn add_speed_dial(&self, token: &str, user_id: &str) -> Result<()>;
+    async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()>;
+
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

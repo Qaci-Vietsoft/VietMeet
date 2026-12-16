@@ -650,3 +650,48 @@ fn recording_wire_shapes() {
         json!({"type": "recording_changed", "code": "room", "by": null}),
     );
 }
+
+#[test]
+fn calling_wire_shapes() {
+    assert_wire(
+        &PlaceCall {
+            user_ids: Some(vec!["user-id".into()]),
+            conversation_id: None,
+            video: true,
+        },
+        json!({"user_ids": ["user-id"], "video": true}),
+    );
+    let call = Call {
+        id: "call-id".into(),
+        meeting_code: "room".into(),
+        caller: author(),
+        parties: vec![CallParty {
+            user: UserRef {
+                id: "user-id".into(),
+                display_name: "Linh".into(),
+            },
+            outcome: None,
+            left_at: None,
+        }],
+        video: true,
+        state: CallState::Ringing,
+        end_reason: None,
+        started_at: "2026-12-17T09:00:00Z".into(),
+        answered_at: None,
+        ended_at: None,
+    };
+    let view = json!({
+        "id": "call-id", "meeting_code": "room", "caller": author(),
+        "parties": [{"user": {"id": "user-id", "display_name": "Linh"}, "outcome": null}],
+        "video": true, "state": "ringing", "end_reason": null,
+        "started_at": "2026-12-17T09:00:00Z", "answered_at": null, "ended_at": null,
+    });
+    assert_wire(
+        &ServerEvent::CallRinging { call: call.clone() },
+        json!({"type": "call_ringing", "call": view}),
+    );
+    assert_wire(
+        &ServerEvent::CallUpdated { call },
+        json!({"type": "call_updated", "call": view}),
+    );
+}

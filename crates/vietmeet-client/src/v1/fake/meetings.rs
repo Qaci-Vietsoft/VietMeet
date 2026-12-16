@@ -132,7 +132,7 @@ fn parse_time(text: &str) -> Result<i64> {
     Ok(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
-fn format_time(seconds: i64) -> String {
+pub(super) fn format_time(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let rest = seconds.rem_euclid(86_400);
     let z = days + 719_468;

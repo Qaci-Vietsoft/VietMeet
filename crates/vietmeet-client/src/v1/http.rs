@@ -68,6 +68,10 @@ impl HttpV1Client {
                 codes::TEAM_NOT_FOUND
             } else if path.first() == Some(&"channels") {
                 codes::CHANNEL_NOT_FOUND
+            } else if path.first() == Some(&"calls") {
+                codes::CALL_NOT_FOUND
+            } else if path.first() == Some(&"speed-dial") {
+                codes::USER_NOT_FOUND
             } else if path.first() == Some(&"meetings") {
                 if path.get(2) == Some(&"participants") {
                     codes::PARTICIPANT_NOT_FOUND
@@ -669,6 +673,42 @@ impl V1Client for HttpV1Client {
                 .json(&SetRecording { active }),
         )
         .await
+    }
+
+    async fn place_call(&self, token: &str, request: PlaceCall) -> Result<Call> {
+        json(
+            self.request(Method::POST, &["calls"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn accept_call(&self, token: &str, id: &str) -> Result<Joined> {
+        json(self.request(Method::POST, &["calls", id, "accept"], token)?).await
+    }
+
+    async fn decline_call(&self, token: &str, id: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["calls", id, "decline"], token)?).await
+    }
+
+    async fn end_call(&self, token: &str, id: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["calls", id, "end"], token)?).await
+    }
+
+    async fn calls(&self, token: &str, query: CallHistoryQuery) -> Result<Vec<Call>> {
+        json(self.request(Method::GET, &["calls"], token)?.query(&query)).await
+    }
+
+    async fn speed_dial(&self, token: &str) -> Result<Vec<UserRef>> {
+        json(self.request(Method::GET, &["speed-dial"], token)?).await
+    }
+
+    async fn add_speed_dial(&self, token: &str, user_id: &str) -> Result<()> {
+        empty(self.request(Method::PUT, &["speed-dial", user_id], token)?).await
+    }
+
+    async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["speed-dial", user_id], token)?).await
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use vietmeet_core::v1::*;
 
+mod calls;
 mod meetings;
 mod posts;
 mod teams;
@@ -28,6 +29,8 @@ struct Fixture {
     activity: Vec<(String, ActivityItem)>,
     teams: HashMap<String, teams::TeamState>,
     meetings: HashMap<String, meetings::MeetingState>,
+    calls: HashMap<String, calls::FixtureCall>,
+    speed_dial: HashMap<String, Vec<String>>,
     next_id: u64,
 }
 
@@ -59,6 +62,8 @@ impl Default for FakeV1Client {
             activity: Vec::new(),
             teams: HashMap::new(),
             meetings: HashMap::new(),
+            calls: HashMap::new(),
+            speed_dial: HashMap::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -1328,6 +1333,38 @@ impl V1Client for FakeV1Client {
 
     async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()> {
         self.recording(token, code, active)
+    }
+
+    async fn place_call(&self, token: &str, request: PlaceCall) -> Result<Call> {
+        self.call_place(token, request)
+    }
+
+    async fn accept_call(&self, token: &str, id: &str) -> Result<Joined> {
+        self.call_accept(token, id)
+    }
+
+    async fn decline_call(&self, token: &str, id: &str) -> Result<()> {
+        self.call_finish(token, id, true)
+    }
+
+    async fn end_call(&self, token: &str, id: &str) -> Result<()> {
+        self.call_finish(token, id, false)
+    }
+
+    async fn calls(&self, token: &str, query: CallHistoryQuery) -> Result<Vec<Call>> {
+        self.call_history(token, query)
+    }
+
+    async fn speed_dial(&self, token: &str) -> Result<Vec<UserRef>> {
+        self.speed_list(token)
+    }
+
+    async fn add_speed_dial(&self, token: &str, user_id: &str) -> Result<()> {
+        self.speed_set(token, user_id, true)
+    }
+
+    async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()> {
+        self.speed_set(token, user_id, false)
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {
