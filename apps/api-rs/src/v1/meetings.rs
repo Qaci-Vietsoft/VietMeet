@@ -2,6 +2,9 @@
 //! conversation of kind `meeting` for its chat. The organizer and the invitees are members of that
 //! conversation from the start; anyone else who is admitted becomes a member when admitted.
 //! LiveKit grants are issued only for admitted participants and follow the role.
+pub(super) mod attendance;
+pub(super) mod engagement;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use axum::{
@@ -55,7 +58,8 @@ const DETAIL: &str = "
 const PARTICIPANT: &str = "
     SELECT jsonb_build_object(
         'id', p.id, 'user', jsonb_build_object('id', u.id, 'display_name', u.display_name),
-        'role', p.role, 'state', p.state, 'hand_raised_at', p.hand_raised_at)
+        'role', p.role, 'state', p.state, 'hand_raised_at',
+        to_char(p.hand_raised_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))
     FROM participants p JOIN users u ON u.id = p.user_id
     WHERE p.room_code = $1";
 
@@ -784,7 +788,7 @@ pub(super) async fn cancel(
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "UPDATE participants SET state = 'left' WHERE room_code = $1 AND state = 'admitted'",
+        "UPDATE participants SET state = 'left', hand_raised_at = NULL WHERE room_code = $1 AND state = 'admitted'",
     )
     .bind(&meeting.code)
     .execute(&mut *tx)
@@ -1045,7 +1049,7 @@ pub(super) async fn leave(
             );
         }
         Some((id, state)) if state == "admitted" => {
-            sqlx::query("UPDATE participants SET state = 'left' WHERE room_code = $1 AND id = $2")
+            sqlx::query("UPDATE participants SET state = 'left', hand_raised_at = NULL WHERE room_code = $1 AND id = $2")
                 .bind(&code)
                 .bind(&id)
                 .execute(&mut *tx)
@@ -1087,7 +1091,7 @@ pub(super) async fn participants(
     };
     let sql = format!(
         "{PARTICIPANT} AND p.state IN {states}
-         ORDER BY (p.role = 'organizer') DESC, p.created_at, p.id"
+         ORDER BY p.hand_raised_at NULLS LAST, (p.role = 'organizer') DESC, p.created_at, p.id"
     );
     let rows = sqlx::query_scalar::<_, SqlJson<Participant>>(&sql)
         .bind(&code)
@@ -1337,7 +1341,7 @@ pub(super) async fn remove(
     match state.as_str() {
         "admitted" => {
             sqlx::query(
-                "UPDATE participants SET state = 'removed' WHERE room_code = $1 AND id = $2",
+                "UPDATE participants SET state = 'removed', hand_raised_at = NULL WHERE room_code = $1 AND id = $2",
             )
             .bind(&code)
             .bind(&id)

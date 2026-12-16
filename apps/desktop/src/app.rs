@@ -82,6 +82,8 @@ pub(crate) enum Msg {
     RoomPolled(Result<RoomSnapshot, ApiError>),
     /// A room action finished: its error, then the reloaded room.
     RoomActed(Option<ApiError>, Result<RoomSnapshot, ApiError>),
+    /// The attendance CSV, as the server sent it.
+    Attendance(Result<Vec<u8>, ApiError>),
     Devices(Devices),
     Sources(Vec<Source>),
     SignedIn(Result<V1Session, ApiError>),
@@ -968,6 +970,7 @@ impl App {
                     }
                     self.apply_room_snapshot(result);
                 }
+                Msg::Attendance(result) => self.apply_attendance(result),
                 Msg::Devices(devices) => {
                     self.loading_devices = false;
                     self.devices = devices;
@@ -1206,6 +1209,24 @@ impl App {
                     // Fetch the list again: it keeps the server's order.
                     self.room.last_poll = None;
                 }
+                // My own reaction is already on screen.
+                ServerEvent::MeetingReaction {
+                    code,
+                    participant_id,
+                    emoji,
+                } if code == self.code
+                    && self.screen == Screen::Meeting
+                    && participant_id != self.participant_id =>
+                {
+                    let name = self
+                        .room
+                        .participants
+                        .iter()
+                        .find(|p| p.id == participant_id)
+                        .map(|p| p.user.display_name.clone())
+                        .unwrap_or_default();
+                    self.float_reaction(emoji, name);
+                }
                 ServerEvent::LobbyDecision {
                     code,
                     admitted,
@@ -1314,36 +1335,69 @@ impl App {
         });
     }
 
-    // Hand raise and reactions stay on this device until the M10 routes exist; their buttons are
-    // hidden (`RoomState::live_extras`).
     pub fn set_hand(&mut self, raised: bool) {
-        let own = self.participant_id.clone();
-        if let Some(row) = self.room.participants.iter_mut().find(|p| p.id == own) {
-            row.hand_raised_at = raised.then(|| chrono::Utc::now().to_rfc3339());
-        }
+        self.room_act(move |v1, t, c| async move { v1.set_hand(&t, &c, raised).await.map(drop) });
     }
 
     pub fn lower_hand(&mut self, participant_id: String) {
-        if let Some(row) = self
-            .room
-            .participants
-            .iter_mut()
-            .find(|p| p.id == participant_id)
-        {
-            row.hand_raised_at = None;
-        }
+        self.room_act(move |v1, t, c| async move {
+            v1.lower_hand(&t, &c, &participant_id).await.map(drop)
+        });
     }
 
+    /// Show my reaction at once and tell the server (5 a second at most).
     pub fn send_reaction(&mut self, emoji: &str) {
         if !room::may_send_reaction(&mut self.room.recent_sends, Instant::now()) {
             return;
         }
+        let name = self.settings.name.trim().to_owned();
+        self.float_reaction(emoji.to_owned(), name);
+        let emoji = emoji.to_owned();
+        self.room_act(
+            move |v1, t, c| async move { v1.send_meeting_reaction(&t, &c, &emoji).await },
+        );
+    }
+
+    fn float_reaction(&mut self, emoji: String, name: String) {
         self.room.floating.push(Floating {
-            emoji: emoji.to_owned(),
-            name: self.settings.name.trim().to_owned(),
+            emoji,
+            name,
             at: Instant::now(),
             lane: (self.room.floating.len() % 7) as f32 / 7.0,
         });
+    }
+
+    pub fn export_attendance(&mut self) {
+        if self.room.exporting {
+            return;
+        }
+        self.room.exporting = true;
+        self.room.export_note = None;
+        self.room.error = None;
+        let (v1, token, code) = (self.v1.clone(), self.token(), self.code.clone());
+        self.spawn(async move { Msg::Attendance(v1.attendance_csv(&token, &code).await) });
+    }
+
+    fn apply_attendance(&mut self, result: Result<Vec<u8>, ApiError>) {
+        self.room.exporting = false;
+        let csv = match result {
+            Ok(csv) => csv,
+            Err(e) => {
+                self.room.error = Some(room::error_text(&e));
+                return;
+            }
+        };
+        let dir = self.config.data_dir.join("exports");
+        let path = dir.join(format!("diem-danh-{}.csv", self.code));
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, csv)) {
+            Ok(()) => {
+                self.room.export_note = Some(format!("Đã lưu bảng điểm danh: {}", path.display()));
+            }
+            Err(e) => {
+                log::warn!("could not save the attendance file: {e}");
+                self.room.error = Some("Không lưu được tệp điểm danh.");
+            }
+        }
     }
 
     /// Move between pre-join and meeting as the media connection changes.

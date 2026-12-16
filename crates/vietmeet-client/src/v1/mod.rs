@@ -209,6 +209,15 @@ pub trait V1Client: Send + Sync {
     /// `DELETE /meetings/{code}/participants/{id}`: organizer or co-host removes someone; they
     /// pass the lobby to come back.
     async fn remove_participant(&self, token: &str, code: &str, id: &str) -> Result<()>;
+    /// Set the caller's raised hand state.
+    async fn set_hand(&self, token: &str, code: &str, raised: bool) -> Result<Participant>;
+    /// Clear another participant's hand as a meeting manager.
+    async fn lower_hand(&self, token: &str, code: &str, id: &str) -> Result<Participant>;
+    /// Send an ephemeral meeting reaction.
+    async fn send_meeting_reaction(&self, token: &str, code: &str, emoji: &str) -> Result<()>;
+    /// Download the attendance CSV, including its UTF-8 BOM.
+    async fn attendance_csv(&self, token: &str, code: &str) -> Result<Vec<u8>>;
+
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

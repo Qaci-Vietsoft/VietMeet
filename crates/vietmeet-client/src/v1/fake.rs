@@ -1310,6 +1310,22 @@ impl V1Client for FakeV1Client {
         self.kick(token, code, id)
     }
 
+    async fn set_hand(&self, token: &str, code: &str, raised: bool) -> Result<Participant> {
+        self.change_hand(token, code, None, raised)
+    }
+
+    async fn lower_hand(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        self.change_hand(token, code, Some(id), false)
+    }
+
+    async fn send_meeting_reaction(&self, token: &str, code: &str, emoji: &str) -> Result<()> {
+        self.meeting_react(token, code, emoji)
+    }
+
+    async fn attendance_csv(&self, token: &str, code: &str) -> Result<Vec<u8>> {
+        self.export_attendance(token, code)
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut state = self.0.lock().unwrap();
         let user = state.user(state.signed_in(token)?)?.clone();

@@ -16,6 +16,10 @@ pub const MAX_PINS: usize = 20;
 /// The reactions a client may add (one grapheme each). Anything else is `400 invalid_request`.
 pub const REACTION_EMOJI: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "😡", "🎉", "🙏"];
 
+/// Emoji offered by the in-meeting reaction picker.
+pub const MEETING_REACTION_EMOJI: [&str; 5] = ["👍", "❤️", "😂", "😮", "😢"];
+pub const MEETING_REACTIONS_PER_SECOND: usize = 5;
+
 /// Whether `emoji` is one of [`REACTION_EMOJI`].
 pub fn is_reaction_emoji(emoji: &str) -> bool {
     REACTION_EMOJI.contains(&emoji)
@@ -436,10 +440,16 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         joined: Option<Joined>,
     },
-    /// A participant's role or state changed; to the meeting's admitted participants (M9).
+    /// A participant's role, state or raised hand changed (M9/M10).
     ParticipantChanged {
         code: String,
         participant: Participant,
+    },
+    /// An ephemeral reaction for the meeting's admitted participants.
+    MeetingReaction {
+        code: String,
+        participant_id: String,
+        emoji: String,
     },
     Error {
         code: String,
@@ -929,4 +939,57 @@ pub struct Participant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetParticipantRole {
     pub role: MeetingRole,
+}
+
+/// `PUT /meetings/{code}/hand` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetHand {
+    pub raised: bool,
+}
+
+/// `POST /meetings/{code}/reactions` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendMeetingReaction {
+    pub emoji: String,
+}
+
+/// One participant's aggregate attendance for the CSV export.
+pub struct AttendanceRow {
+    pub display_name: String,
+    pub email: String,
+    pub joined_at: String,
+    pub left_at: Option<String>,
+    pub seconds: u64,
+}
+
+/// UTF-8 CSV with a BOM for spreadsheet applications.
+pub fn attendance_csv(rows: &[AttendanceRow]) -> Vec<u8> {
+    let mut csv = String::from("\u{feff}Tên,Email,Vào lúc,Rời lúc,Tổng thời gian (phút)\r\n");
+    for row in rows {
+        let minutes = format!("{:.2}", row.seconds as f64 / 60.0);
+        let fields = [
+            row.display_name.as_str(),
+            row.email.as_str(),
+            &row.joined_at,
+            row.left_at.as_deref().unwrap_or_default(),
+            minutes.trim_end_matches('0').trim_end_matches('.'),
+        ];
+        for (index, value) in fields.into_iter().enumerate() {
+            if index > 0 {
+                csv.push(',');
+            }
+            csv.push('"');
+            // Spreadsheet quoting alone does not prevent formula interpretation.
+            if index < 2
+                && (value.trim_start().starts_with(['=', '+', '-', '@'])
+                    || value.starts_with(['\t', '\r', '\n']))
+            {
+                csv.push('\'');
+            }
+            csv.push_str(&value.replace('"', "\"\""));
+            csv.push('"');
+        }
+        csv.push_str("\r\n");
+    }
+    csv.into_bytes()
 }

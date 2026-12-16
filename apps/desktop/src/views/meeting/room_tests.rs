@@ -53,7 +53,6 @@ struct Rig {
     app: Option<App>,
     view: View,
     people: Vec<RoomParticipant>,
-    live_extras: bool,
     layout: Layout,
     pinned: Option<String>,
     show_people: bool,
@@ -82,8 +81,6 @@ fn rig(mine: Who, people: Vec<RoomParticipant>) -> Rig {
             ..Default::default()
         },
         people: all,
-        // Hand and reaction controls are off in the app until the M10 routes exist.
-        live_extras: true,
         layout: Layout::Gallery,
         pinned: None,
         show_people: false,
@@ -103,7 +100,6 @@ fn open(size: egui::Vec2, scale: f32, rig: Rig) -> Harness<'static, Rig> {
                     app.screen = Screen::Meeting;
                     app.code = "de8fcb57".into();
                     app.participant_id = "pme".into();
-                    app.room.live_extras = rig.live_extras;
                     app.room.layout = rig.layout;
                     app.room.pinned = rig.pinned.clone();
                     app.room.show_people = rig.show_people;
@@ -223,6 +219,7 @@ fn the_participant_panel_lists_roles_hand_queue_and_manager_actions() {
             .count()
             == 2
     );
+    harness.get_by_role_and_label(Role::Button, "Xuất điểm danh (CSV)");
 
     // An attendee sees the same people but none of the management buttons.
     let mut r = rig(Who::Attendee, people);
@@ -237,6 +234,11 @@ fn the_participant_panel_lists_roles_hand_queue_and_manager_actions() {
     assert!(
         harness
             .query_by_role_and_label(Role::Button, "Mời ra")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Xuất điểm danh (CSV)")
             .is_none()
     );
 }
@@ -595,28 +597,73 @@ fn cancelling_the_meeting_sends_everyone_out() {
     assert!(p.guest.calendar.join_error.is_some());
 }
 
-#[test]
-fn hand_and_reaction_controls_are_hidden_without_the_m10_routes() {
-    let mut r = rig(Who::Organizer, vec![]);
-    r.live_extras = false;
-    let harness = open(WIDE, 1.0, r);
-    for label in ["Giơ tay", "Gửi cảm xúc"] {
-        assert!(
-            harness
-                .query_by_role_and_label(Role::Button, label)
-                .is_none(),
-            "{label}"
-        );
+fn poll_both(p: &mut Pair) {
+    let ctx = p.ctx.clone();
+    for app in [&mut p.organizer, &mut p.guest] {
+        app.room.last_poll = None;
+        app.room.polling = false;
+        app.room_tick(&ctx);
     }
-    harness.get_by_role_and_label(Role::Button, "Mọi người");
+    wait(p, |o, g| !o.room.polling && !g.room.polling);
 }
 
 #[test]
-fn reactions_are_shown_locally_and_rate_limited() {
-    let ctx = egui::Context::default();
-    let mut app = App::with_v1_client(&ctx, config(), Arc::new(FakeV1Client::default())).unwrap();
+fn a_raised_hand_reaches_the_organizers_queue_and_can_be_lowered() {
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    p.guest.set_hand(true);
+    // `participant_changed` brings it, without a reload.
+    wait(&mut p, |o, _| {
+        crate::room::hand_queue(&o.room.participants).len() == 1
+    });
+    let queue = crate::room::hand_queue(&p.organizer.room.participants);
+    assert_eq!(queue[0].user.display_name, "Khách");
+    let pid = queue[0].id.clone();
+    p.organizer.lower_hand(pid);
+    wait(&mut p, |_, g| {
+        crate::room::hand_queue(&g.room.participants).is_empty()
+    });
+}
+
+#[test]
+fn a_reaction_floats_for_the_others_and_the_sender_is_rate_limited() {
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    poll_both(&mut p);
+    p.guest.send_reaction("👍");
+    // The sender sees it at once.
+    assert_eq!(p.guest.room.floating.len(), 1);
+    wait(&mut p, |o, g| {
+        !o.room.floating.is_empty() && !g.room.polling
+    });
+    assert_eq!(p.organizer.room.floating[0].emoji, "👍");
+    assert_eq!(p.organizer.room.floating[0].name, "Khách");
+    // The sender's own echo is not shown twice.
+    assert_eq!(p.guest.room.floating.len(), 1);
+    // Five a second at most: the rest never leave the app.
     for _ in 0..10 {
-        app.send_reaction("👍");
+        p.guest.send_reaction("👍");
     }
-    assert_eq!(app.room.floating.len(), 5);
+    assert_eq!(p.guest.room.floating.len(), 1 + 4);
+}
+
+#[test]
+fn the_organizer_exports_attendance_as_a_csv_with_a_bom() {
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    p.organizer.export_attendance();
+    wait(&mut p, |o, _| !o.room.exporting);
+    let note = p.organizer.room.export_note.clone().expect("file saved");
+    assert!(note.starts_with("Đã lưu bảng điểm danh"), "{note}");
+    let path = p
+        .organizer
+        .config
+        .data_dir
+        .join("exports")
+        .join(format!("diem-danh-{}.csv", p.code));
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 BOM");
+
+    // An attendee is refused and sees the error, not a file.
+    p.guest.export_attendance();
+    wait(&mut p, |_, g| !g.room.exporting);
+    assert!(p.guest.room.export_note.is_none());
+    assert!(p.guest.room.error.is_some());
 }

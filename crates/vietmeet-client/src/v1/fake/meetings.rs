@@ -1,6 +1,9 @@
 //! M8/M9 fixture: meetings, the meeting chat, lobby and roles with the same rules as the API.
 //! Media tokens are placeholders; time zones are only checked for their shape.
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 use vietmeet_core::v1::*;
 
@@ -30,6 +33,32 @@ struct Seat {
     user: String,
     role: MeetingRole,
     state: ParticipantState,
+    hand_raised_at: Option<i64>,
+    visits: Vec<(i64, Option<i64>)>,
+    reactions: VecDeque<Instant>,
+}
+
+impl Seat {
+    fn transition(&mut self, next: ParticipantState, at: i64) {
+        if self.state == next {
+            return;
+        }
+        if self.state == ParticipantState::Admitted {
+            self.hand_raised_at = None;
+            if let Some((_, left)) = self.visits.last_mut() {
+                *left = Some(at);
+            }
+        }
+        if next == ParticipantState::Admitted {
+            self.visits.push((at, None));
+        }
+        self.state = next;
+    }
+}
+
+// Stable clock for the fixture's hand order and attendance intervals.
+fn fixture_time(tick: u64) -> i64 {
+    1_800_000_000 + tick as i64
 }
 
 fn invalid() -> crate::ApiError {
@@ -243,7 +272,7 @@ impl Fixture {
             user: self.user_ref(&seat.user),
             role: seat.role,
             state: seat.state,
-            hand_raised_at: None,
+            hand_raised_at: seat.hand_raised_at.map(format_time),
         }
     }
 
@@ -629,14 +658,16 @@ impl FakeV1Client {
             .filter(|seat| seat.state == ParticipantState::Lobby)
             .map(|seat| seat.user.clone())
             .collect();
+        let at = fixture_time(state.tick());
         let meeting = state.meetings.get_mut(code).unwrap();
         meeting.cancelled = true;
         for seat in &mut meeting.seats {
-            seat.state = match seat.state {
+            let next = match seat.state {
                 ParticipantState::Lobby => ParticipantState::Denied,
                 ParticipantState::Admitted => ParticipantState::Left,
                 other => other,
             };
+            seat.transition(next, at);
         }
         for user in &waiting {
             state.push(
@@ -707,10 +738,12 @@ impl FakeV1Client {
             None => state.next_id(),
         };
         let was = existing.as_ref().map(|(_, _, state)| *state);
+        let tick = state.tick();
+        let at = fixture_time(tick);
         let meeting = state.meetings.get_mut(code).unwrap();
         match meeting.seats.iter_mut().find(|seat| seat.id == id) {
             Some(seat) => {
-                seat.state = new_state;
+                seat.transition(new_state, at);
                 seat.role = role;
             }
             None => meeting.seats.push(Seat {
@@ -718,9 +751,12 @@ impl FakeV1Client {
                 user: user.clone(),
                 role,
                 state: new_state,
+                hand_raised_at: None,
+                visits: if admit { vec![(at, None)] } else { Vec::new() },
+                reactions: VecDeque::new(),
             }),
         }
-        let device = format!("d{}", state.tick());
+        let device = format!("d{tick}");
         if !admit {
             let meeting = &state.meetings[code];
             state.push_lobby(meeting);
@@ -751,6 +787,7 @@ impl FakeV1Client {
         let mut state = self.0.lock().unwrap();
         let user = state.signed_in(token)?.to_owned();
         state.meeting_for(&user, code)?;
+        let at = fixture_time(state.tick());
         let meeting = state.meetings.get_mut(code).unwrap();
         let Some(index) = meeting.seats.iter().position(|seat| seat.user == user) else {
             return Ok(());
@@ -762,7 +799,7 @@ impl FakeV1Client {
                 state.push_lobby(meeting);
             }
             ParticipantState::Admitted => {
-                meeting.seats[index].state = ParticipantState::Left;
+                meeting.seats[index].transition(ParticipantState::Left, at);
                 let id = meeting.seats[index].id.clone();
                 let meeting = &state.meetings[code];
                 state.push_participant(meeting, &id);
@@ -786,7 +823,12 @@ impl FakeV1Client {
                 _ => false,
             })
             .collect();
-        seats.sort_by_key(|seat| seat.role != MeetingRole::Organizer);
+        seats.sort_by_key(|seat| {
+            (
+                seat.hand_raised_at.unwrap_or(i64::MAX),
+                seat.role != MeetingRole::Organizer,
+            )
+        });
         Ok(seats
             .into_iter()
             .map(|seat| state.participant_view(seat))
@@ -827,7 +869,7 @@ impl FakeV1Client {
         let state_tick = state.tick();
         let meeting = state.meetings.get_mut(code).unwrap();
         let seat = meeting.seats.iter_mut().find(|seat| seat.id == id).unwrap();
-        seat.state = target;
+        seat.transition(target, fixture_time(state_tick));
         let device = format!("d{}", state_tick);
         let joined = admit.then(|| Self::placeholder(code, seat, &device));
         state.push(
@@ -922,13 +964,14 @@ impl FakeV1Client {
             ParticipantState::Lobby => ParticipantState::Denied,
             _ => return Ok(()),
         };
+        let at = fixture_time(state.tick());
         let meeting = state.meetings.get_mut(code).unwrap();
         meeting
             .seats
             .iter_mut()
             .find(|seat| seat.id == id)
             .unwrap()
-            .state = next;
+            .transition(next, at);
         let meeting = &state.meetings[code];
         if previous == ParticipantState::Admitted {
             state.push_participant(meeting, id);
@@ -952,5 +995,127 @@ impl FakeV1Client {
             state.push_lobby(meeting);
         }
         Ok(())
+    }
+}
+
+impl FakeV1Client {
+    pub(super) fn change_hand(
+        &self,
+        token: &str,
+        code: &str,
+        target: Option<&str>,
+        raised: bool,
+    ) -> Result<Participant> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let meeting = state.meeting_for(&user, code)?;
+        if meeting.cancelled {
+            return Err(error(codes::MEETING_CANCELLED));
+        }
+        let id = match target {
+            Some(id) => {
+                meeting.manager(&user)?;
+                id.to_owned()
+            }
+            None => meeting
+                .seat(&user)
+                .filter(|seat| seat.state == ParticipantState::Admitted)
+                .ok_or_else(forbidden)?
+                .id
+                .clone(),
+        };
+        let at = fixture_time(state.tick());
+        let seat = state
+            .meetings
+            .get_mut(code)
+            .unwrap()
+            .seats
+            .iter_mut()
+            .find(|seat| seat.id == id && seat.state == ParticipantState::Admitted)
+            .ok_or_else(|| error(codes::PARTICIPANT_NOT_FOUND))?;
+        let changed = seat.hand_raised_at.is_some() != raised;
+        if changed {
+            seat.hand_raised_at = raised.then_some(at);
+        }
+        let meeting = &state.meetings[code];
+        if changed {
+            state.push_participant(meeting, &id);
+        }
+        Ok(state.participant_view(meeting.seats.iter().find(|seat| seat.id == id).unwrap()))
+    }
+
+    pub(super) fn meeting_react(&self, token: &str, code: &str, emoji: &str) -> Result<()> {
+        if !MEETING_REACTION_EMOJI.contains(&emoji) {
+            return Err(invalid());
+        }
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        if state.meeting_for(&user, code)?.cancelled {
+            return Err(error(codes::MEETING_CANCELLED));
+        }
+        let meeting = state.meetings.get_mut(code).unwrap();
+        let seat = meeting
+            .seats
+            .iter_mut()
+            .find(|seat| seat.user == user && seat.state == ParticipantState::Admitted)
+            .ok_or_else(forbidden)?;
+        let now = Instant::now();
+        seat.reactions
+            .retain(|time| now.duration_since(*time) < Duration::from_secs(1));
+        if seat.reactions.len() >= MEETING_REACTIONS_PER_SECOND {
+            return Err(error(codes::RATE_LIMITED));
+        }
+        seat.reactions.push_back(now);
+        let participant_id = seat.id.clone();
+        let audience = meeting.present();
+        state.push(
+            &audience,
+            ServerEvent::MeetingReaction {
+                code: code.into(),
+                participant_id,
+                emoji: emoji.into(),
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn export_attendance(&self, token: &str, code: &str) -> Result<Vec<u8>> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let meeting = state.meeting_for(user, code)?;
+        if meeting.organizer != user
+            && !meeting.seat(user).is_some_and(|seat| {
+                seat.role == MeetingRole::Cohost
+                    && matches!(
+                        seat.state,
+                        ParticipantState::Admitted | ParticipantState::Left
+                    )
+            })
+        {
+            return Err(forbidden());
+        }
+        let at = fixture_time(state.next_id);
+        let mut rows: Vec<_> = meeting
+            .seats
+            .iter()
+            .filter_map(|seat| {
+                let (first, _) = seat.visits.first()?;
+                let (_, last) = seat.visits.last()?;
+                let user = &state.users[&seat.user];
+                Some(AttendanceRow {
+                    display_name: user.display_name.clone(),
+                    email: user.email.clone(),
+                    joined_at: format_time(*first),
+                    left_at: last.map(format_time),
+                    seconds: seat
+                        .visits
+                        .iter()
+                        .map(|(join, leave)| (leave.unwrap_or(at) - join) as u64)
+                        .sum(),
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| a.joined_at.cmp(&b.joined_at));
+        Ok(attendance_csv(&rows))
     }
 }

@@ -37,6 +37,8 @@ const RATE_LIMITED: Error = Error(StatusCode::TOO_MANY_REQUESTS, codes::RATE_LIM
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
 pub(super) use gate::SignInGate;
+pub(super) use meetings::attendance::webhook as livekit_webhook;
+pub(super) use meetings::engagement::ReactionLimit;
 pub(super) use socket::LocalHub;
 
 pub(super) fn routes() -> Router<App> {
@@ -123,6 +125,19 @@ pub(super) fn routes() -> Router<App> {
         .route(
             "/meetings/{code}/participants/{id}/deny",
             post(meetings::deny),
+        )
+        .route("/meetings/{code}/hand", put(meetings::engagement::set_hand))
+        .route(
+            "/meetings/{code}/participants/{id}/hand",
+            delete(meetings::engagement::lower_hand),
+        )
+        .route(
+            "/meetings/{code}/reactions",
+            post(meetings::engagement::react),
+        )
+        .route(
+            "/meetings/{code}/attendance.csv",
+            get(meetings::attendance::export),
         )
         .route("/ws", get(socket::upgrade))
 }

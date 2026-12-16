@@ -135,6 +135,11 @@ impl App {
                         "Mạng yếu: hình ảnh có thể tạm dừng để giữ âm thanh ổn định.",
                     );
                 }
+                if let Some(note) = &self.room.export_note
+                    && !self.room.show_people
+                {
+                    banner(ui, Tone::Info, note);
+                }
                 self.lobby_requests(ui);
                 let area = ui.available_rect_before_wrap();
                 self.stage(ui, view);
@@ -226,10 +231,9 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
         let gap = if compact { 8.0 } else { GAP };
-        // Roles need a signed-in meeting.
-        let roster = self.auth.is_some();
-        let extras = self.room.live_extras;
-        let buttons = 6 + usize::from(roster) + 2 * usize::from(extras);
+        // Roles, hand and reactions need a signed-in meeting.
+        let roomy = self.auth.is_some();
+        let buttons = if roomy { 9 } else { 6 };
         let width = buttons as f32 * tool_size(compact).x + (buttons - 1) as f32 * gap;
         let button = |ui: &mut Ui, icon, label, hint, style| {
             tool_button(ui, icon, label, hint, style, compact)
@@ -283,7 +287,7 @@ impl App {
                     self.share_clicked();
                 }
             });
-            if extras {
+            if roomy {
                 ui.add_enabled_ui(connected, |ui| {
                     let (hint, style) = if hand_up {
                         ("Hạ tay", ToolStyle::Active)
@@ -317,7 +321,7 @@ impl App {
                 self.room.menu = (!open).then_some(Menu::Layout);
             }
             layout_anchor = Some(response.rect);
-            if roster {
+            if roomy {
                 let style = if self.room.show_people {
                     ToolStyle::Active
                 } else {

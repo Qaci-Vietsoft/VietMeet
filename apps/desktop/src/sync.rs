@@ -1382,7 +1382,8 @@ async fn handle_server_event(
         event @ (ServerEvent::MeetingUpdated { .. }
         | ServerEvent::LobbyChanged { .. }
         | ServerEvent::LobbyDecision { .. }
-        | ServerEvent::ParticipantChanged { .. }) => {
+        | ServerEvent::ParticipantChanged { .. }
+        | ServerEvent::MeetingReaction { .. }) => {
             store.lock().unwrap().meeting_events.push(event);
             repaint();
         }
@@ -2762,6 +2763,37 @@ mod tests {
             id: &str,
         ) -> vietmeet_client::Result<()> {
             self.inner.remove_participant(token, code, id).await
+        }
+        async fn set_hand(
+            &self,
+            token: &str,
+            code: &str,
+            raised: bool,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Participant> {
+            self.inner.set_hand(token, code, raised).await
+        }
+        async fn lower_hand(
+            &self,
+            token: &str,
+            code: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Participant> {
+            self.inner.lower_hand(token, code, id).await
+        }
+        async fn send_meeting_reaction(
+            &self,
+            token: &str,
+            code: &str,
+            emoji: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.send_meeting_reaction(token, code, emoji).await
+        }
+        async fn attendance_csv(
+            &self,
+            token: &str,
+            code: &str,
+        ) -> vietmeet_client::Result<Vec<u8>> {
+            self.inner.attendance_csv(token, code).await
         }
     }
 

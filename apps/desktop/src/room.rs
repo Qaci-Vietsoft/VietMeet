@@ -1,8 +1,5 @@
-//! In-meeting rules (M9 lobby and roles; M10 layouts) and the mapping of the M9 routes of
+//! In-meeting rules (M9 lobby and roles; M10 hand, reactions, layouts) and the mapping of the meeting routes of
 //! [`V1Client`] onto the UI types.
-//!
-//! Hand raise, live reactions and attendance (M10) have no server routes yet and LiveKit tokens
-//! carry `canPublishData: false`, so their buttons are hidden (see [`RoomState::live_extras`]).
 use vietmeet_client::ApiError;
 use vietmeet_client::v1::{self as api, Joined, UserRef, V1Client, codes};
 
@@ -12,8 +9,8 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 pub const REACTIONS_PER_SECOND: usize = 5;
 /// How long a floating reaction stays on screen.
 pub const REACTION_LIFETIME: std::time::Duration = std::time::Duration::from_millis(3200);
-/// The quick reaction row of the meeting (a subset of `REACTION_EMOJI`).
-pub const MEETING_EMOJI: [&str; 5] = ["👍", "❤️", "😂", "😮", "🎉"];
+/// The quick reaction row of the meeting: the emoji the server accepts.
+pub use vietmeet_client::v1::MEETING_REACTION_EMOJI as MEETING_EMOJI;
 /// Error code of a participant who was removed from the meeting.
 pub const REMOVED: &str = "participant_removed";
 
@@ -175,6 +172,7 @@ pub fn removed_error() -> ApiError {
 pub fn error_text(error: &ApiError) -> &'static str {
     match error.code.as_str() {
         REMOVED => "Bạn đã bị mời ra khỏi cuộc họp.",
+        codes::RATE_LIMITED => "Bạn gửi cảm xúc quá nhanh. Hãy thử lại sau giây lát.",
         "meeting_cancelled" => "Cuộc họp đã bị hủy.",
         codes::FORBIDDEN => "Bạn không có quyền thực hiện thao tác này.",
         codes::NOT_FOUND | "room_not_found" | "meeting_not_found" => {
@@ -319,9 +317,6 @@ pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Default)]
 pub struct RoomState {
     pub participants: Vec<RoomParticipant>,
-    /// Hand raise and live reactions need server routes (M10) that do not exist yet: false in
-    /// the running app, so their buttons are hidden.
-    pub live_extras: bool,
     pub polling: bool,
     pub last_poll: Option<std::time::Instant>,
     /// My lobby request, while the organizer has not decided.
@@ -339,6 +334,8 @@ pub struct RoomState {
     pub show_people: bool,
     pub menu: Option<Menu>,
     pub error: Option<&'static str>,
+    pub export_note: Option<String>,
+    pub exporting: bool,
 }
 
 impl RoomState {

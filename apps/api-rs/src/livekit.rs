@@ -3,9 +3,12 @@
 //! `LIVEKIT_API_SECRET`, optional `LIVEKIT_URL` for the API's own route to the server).
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jsonwebtoken::{EncodingKey, Header, encode};
-use serde::Serialize;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use vietmeet_core::v1::MeetingRole;
 
 use crate::Error;
@@ -19,6 +22,7 @@ pub(crate) struct LiveKit {
     api_url: String,
     api_key: String,
     signing_key: EncodingKey,
+    verification_key: DecodingKey,
     http: reqwest::Client,
 }
 
@@ -82,16 +86,45 @@ impl LiveKit {
             .replacen("ws://", "http://", 1)
             .trim_end_matches('/')
             .to_owned();
+        let secret = var("LIVEKIT_API_SECRET")?;
         Ok(Self {
             public_url,
             api_url,
             api_key: var("LIVEKIT_API_KEY")?,
-            signing_key: EncodingKey::from_secret(var("LIVEKIT_API_SECRET")?.as_bytes()),
+            signing_key: EncodingKey::from_secret(secret.as_bytes()),
+            verification_key: DecodingKey::from_secret(secret.as_bytes()),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
         })
+    }
+
+    pub(crate) fn verify_webhook(&self, token: &str, body: &[u8]) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct WebhookClaims {
+            sha256: String,
+        }
+
+        let invalid = || {
+            Error(
+                axum::http::StatusCode::UNAUTHORIZED,
+                vietmeet_core::v1::codes::INVALID_TOKEN,
+            )
+        };
+        let mut checks = Validation::new(Algorithm::HS256);
+        checks.set_issuer(&[&self.api_key]);
+        checks.set_required_spec_claims(&["iss", "exp"]);
+        checks.validate_nbf = true;
+        let token = token.strip_prefix("Bearer ").unwrap_or(token);
+        let claims = decode::<WebhookClaims>(token, &self.verification_key, &checks)
+            .map_err(|_| invalid())?
+            .claims;
+        let expected = STANDARD.encode(Sha256::digest(body));
+        if !bool::from(expected.as_bytes().ct_eq(claims.sha256.as_bytes())) {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     fn sign(&self, claims: &Claims) -> Result<String, Error> {

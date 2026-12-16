@@ -68,7 +68,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 10. M10 — In-meeting features (9.5)
 
 - [ ] 10.1 T: scenario tests for Audio and video quality on weak networks, Video layouts, Raise hand, Live reactions, Attendance report
-- [ ] 10.2 B: hand, reactions, LiveKit webhook, attendance CSV; integration tests
+- [x] 10.2 B: hand, reactions, LiveKit webhook, attendance CSV; integration tests
 - [x] 10.3 F: layouts, simulcast and adaptive stream, hand queue, floating reactions, network notice; unit tests
 
 ## 11. M11 — Recording (9.6)

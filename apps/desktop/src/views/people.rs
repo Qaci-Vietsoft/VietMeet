@@ -178,6 +178,10 @@ impl App {
             banner(ui, Tone::Error, error);
         }
 
+        if let Some(note) = &self.room.export_note {
+            banner(ui, Tone::Info, note);
+        }
+
         let mut act: Option<PeopleAction> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -235,6 +239,21 @@ impl App {
                         }
                     });
                 }
+                if manage {
+                    ui.add_space(ds::GAP_COMPACT);
+                    let label = if self.room.exporting {
+                        "Đang xuất…"
+                    } else {
+                        "Xuất điểm danh (CSV)"
+                    };
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                        icons::paint(ui.painter(), rect, Icon::Download, t.heading);
+                        if secondary_button(ui, label, 200.0).clicked() {
+                            act = Some(PeopleAction::Export);
+                        }
+                    });
+                }
             });
         match act {
             Some(PeopleAction::Admit(id)) => self.admit(id),
@@ -242,6 +261,7 @@ impl App {
             Some(PeopleAction::LowerHand(id)) => self.lower_hand(id),
             Some(PeopleAction::Role(id, role)) => self.change_role(id, role),
             Some(PeopleAction::Remove(id)) => self.remove_participant(id),
+            Some(PeopleAction::Export) => self.export_attendance(),
             None => {}
         }
     }
@@ -286,6 +306,7 @@ enum PeopleAction {
     LowerHand(String),
     Role(String, Role),
     Remove(String),
+    Export,
 }
 
 fn section(ui: &mut Ui, title: &str) {

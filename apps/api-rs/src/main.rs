@@ -20,6 +20,7 @@ struct App {
     dev_auth: bool,
     gate: Arc<v1::SignInGate>,
     hub: Arc<v1::LocalHub>,
+    meeting_reactions: Arc<std::sync::Mutex<v1::ReactionLimit>>,
     chat_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -66,6 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!().run(&pool).await?;
     let app = Router::new()
         .nest("/api/v1", v1::routes())
+        .route("/livekit/webhook", axum::routing::post(v1::livekit_webhook))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(App {
             pool,
@@ -74,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
             gate: Arc::new(v1::SignInGate::from_env()),
             hub: Arc::default(),
+            meeting_reactions: Arc::default(),
             chat_writes: Arc::default(),
         });
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
