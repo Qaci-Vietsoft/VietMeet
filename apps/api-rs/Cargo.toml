@@ -14,3 +14,4 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync",
 uuid = { version = "1", features = ["v4"] }
 vietmeet-core.workspace = true
 subtle = "2"
+chrono = { version = "0.4", default-features = false, features = ["std"] }

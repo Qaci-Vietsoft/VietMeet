@@ -166,6 +166,28 @@ pub trait V1Client: Send + Sync {
     ) -> Result<ChannelLink>;
     /// `DELETE /channels/{id}/links/{link_id}`: `not_found` for an unknown link.
     async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()>;
+    /// `POST /meetings`: Meet now or schedule. The caller is the organizer. Meeting chat is the
+    /// conversation `conversation_id` (kind `meeting`).
+    async fn create_meeting(&self, token: &str, request: CreateMeeting) -> Result<MeetingDetail>;
+    /// `GET /meetings`: the meetings the caller organizes or is invited to (the Lịch tab),
+    /// cancelled ones included, oldest start first.
+    async fn meetings(&self, token: &str, query: MeetingQuery) -> Result<Vec<MeetingDetail>>;
+    /// `GET /meetings/{code}`: any signed-in member of the organisation who has the code;
+    /// `room_not_found` otherwise. `invitees` is empty for people who are not in the circle.
+    async fn meeting(&self, token: &str, code: &str) -> Result<MeetingDetail>;
+    /// `PATCH /meetings/{code}`: organizer only (`forbidden`); `meeting_cancelled` when cancelled.
+    async fn update_meeting(
+        &self,
+        token: &str,
+        code: &str,
+        request: UpdateMeeting,
+    ) -> Result<MeetingDetail>;
+    /// `DELETE /meetings/{code}`: organizer only; cancels (idempotent) and disconnects everyone.
+    async fn cancel_meeting(&self, token: &str, code: &str) -> Result<()>;
+    /// `POST /meetings/{code}/join`: media credentials, or a place in the lobby.
+    async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult>;
+    /// `POST /meetings/{code}/leave`: leave, or stop waiting in the lobby. Idempotent.
+    async fn leave_meeting(&self, token: &str, code: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

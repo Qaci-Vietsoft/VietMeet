@@ -68,6 +68,8 @@ impl HttpV1Client {
                 codes::TEAM_NOT_FOUND
             } else if path.first() == Some(&"channels") {
                 codes::CHANNEL_NOT_FOUND
+            } else if path.first() == Some(&"meetings") {
+                codes::ROOM_NOT_FOUND
             } else {
                 codes::CONVERSATION_NOT_FOUND
             };
@@ -519,6 +521,55 @@ impl V1Client for HttpV1Client {
             token,
         )?)
         .await
+    }
+
+    async fn create_meeting(&self, token: &str, request: CreateMeeting) -> Result<MeetingDetail> {
+        json(
+            self.request(Method::POST, &["meetings"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn meetings(&self, token: &str, query: MeetingQuery) -> Result<Vec<MeetingDetail>> {
+        json(
+            self.request(Method::GET, &["meetings"], token)?
+                .query(&query),
+        )
+        .await
+    }
+
+    async fn meeting(&self, token: &str, code: &str) -> Result<MeetingDetail> {
+        json(self.request(Method::GET, &["meetings", code], token)?).await
+    }
+
+    async fn update_meeting(
+        &self,
+        token: &str,
+        code: &str,
+        request: UpdateMeeting,
+    ) -> Result<MeetingDetail> {
+        json(
+            self.request(Method::PATCH, &["meetings", code], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn cancel_meeting(&self, token: &str, code: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["meetings", code], token)?).await
+    }
+
+    async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult> {
+        json(
+            self.request(Method::POST, &["meetings", code, "join"], token)?
+                .json(&JoinMeeting {}),
+        )
+        .await
+    }
+
+    async fn leave_meeting(&self, token: &str, code: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["meetings", code, "leave"], token)?).await
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

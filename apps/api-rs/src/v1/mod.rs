@@ -3,6 +3,7 @@ mod chat;
 mod edit;
 mod gate;
 mod identity;
+mod meetings;
 mod posts;
 mod rich;
 mod search;
@@ -101,6 +102,15 @@ pub(super) fn routes() -> Router<App> {
             get(posts::links).post(posts::add_link),
         )
         .route("/channels/{id}/links/{link_id}", delete(posts::delete_link))
+        .route("/meetings", get(meetings::list).post(meetings::create))
+        .route(
+            "/meetings/{code}",
+            get(meetings::get)
+                .patch(meetings::update)
+                .delete(meetings::cancel),
+        )
+        .route("/meetings/{code}/join", post(meetings::join))
+        .route("/meetings/{code}/leave", post(meetings::leave))
         .route("/ws", get(socket::upgrade))
 }
 

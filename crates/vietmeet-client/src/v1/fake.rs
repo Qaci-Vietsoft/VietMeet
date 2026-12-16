@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use vietmeet_core::v1::*;
 
+mod meetings;
 mod posts;
 mod teams;
 
@@ -26,6 +27,7 @@ struct Fixture {
     /// Activity feed rows as `(recipient user id, item)`, oldest first.
     activity: Vec<(String, ActivityItem)>,
     teams: HashMap<String, teams::TeamState>,
+    meetings: HashMap<String, meetings::MeetingState>,
     next_id: u64,
 }
 
@@ -56,6 +58,7 @@ impl Default for FakeV1Client {
             channels: HashMap::new(),
             activity: Vec::new(),
             teams: HashMap::new(),
+            meetings: HashMap::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -1246,6 +1249,39 @@ impl V1Client for FakeV1Client {
 
     async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()> {
         self.unpin_link(token, channel_id, link_id)
+    }
+
+    async fn create_meeting(&self, token: &str, request: CreateMeeting) -> Result<MeetingDetail> {
+        self.open_meeting(token, request)
+    }
+
+    async fn meetings(&self, token: &str, query: MeetingQuery) -> Result<Vec<MeetingDetail>> {
+        self.meetings_of(token, query)
+    }
+
+    async fn meeting(&self, token: &str, code: &str) -> Result<MeetingDetail> {
+        self.meeting_of(token, code)
+    }
+
+    async fn update_meeting(
+        &self,
+        token: &str,
+        code: &str,
+        request: UpdateMeeting,
+    ) -> Result<MeetingDetail> {
+        self.change_meeting(token, code, request)
+    }
+
+    async fn cancel_meeting(&self, token: &str, code: &str) -> Result<()> {
+        self.cancel(token, code)
+    }
+
+    async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult> {
+        self.enter(token, code)
+    }
+
+    async fn leave_meeting(&self, token: &str, code: &str) -> Result<()> {
+        self.exit(token, code)
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

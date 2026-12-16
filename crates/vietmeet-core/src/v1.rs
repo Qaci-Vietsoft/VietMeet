@@ -60,6 +60,8 @@ pub mod codes {
     pub const LIMIT_REACHED: &str = "limit_reached";
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
     pub const RATE_LIMITED: &str = "rate_limited";
+    pub const ROOM_NOT_FOUND: &str = "room_not_found";
+    pub const MEETING_CANCELLED: &str = "meeting_cancelled";
     pub const INTERNAL_ERROR: &str = "internal_error";
 }
 
@@ -416,6 +418,10 @@ pub enum ServerEvent {
     TeamRemoved {
         team_id: String,
     },
+    /// A meeting the user organizes or is invited to was created or changed (M8).
+    MeetingUpdated {
+        meeting: Box<MeetingDetail>,
+    },
     Error {
         code: String,
     },
@@ -728,4 +734,164 @@ pub fn is_https_url(url: &str) -> bool {
     !host.is_empty()
         && !host.starts_with(':')
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Most invitees a meeting may have.
+pub const MAX_INVITEES: usize = 250;
+/// Longest meeting title, in characters.
+pub const MAX_MEETING_TITLE_CHARS: usize = 200;
+/// Time zone of a meeting that names none.
+pub const DEFAULT_TIME_ZONE: &str = "Asia/Ho_Chi_Minh";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingKind {
+    Instant,
+    Scheduled,
+}
+
+/// Who waits in the lobby. The organizer never waits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LobbyMode {
+    /// Everyone else waits.
+    Everyone,
+    /// Invitees enter directly, others wait.
+    #[default]
+    InviteesBypass,
+    /// Everyone in the organisation enters directly.
+    OrgBypass,
+}
+
+/// `POST /meetings` body. A scheduled meeting needs `starts_at` and `ends_at` (end after start).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMeeting {
+    pub kind: MeetingKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    /// IANA name; defaults to [`DEFAULT_TIME_ZONE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invitee_ids: Vec<String>,
+    /// Defaults to [`LobbyMode::InviteesBypass`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lobby: Option<LobbyMode>,
+}
+
+/// `PATCH /meetings/{code}` body (organizer). At least one field; `invitee_ids` replaces the list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateMeeting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitee_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lobby: Option<LobbyMode>,
+}
+
+/// `GET /meetings` query: meetings that overlap `[from, to)` (RFC 3339); both optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeetingQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeetingDetail {
+    pub code: String,
+    pub kind: MeetingKind,
+    pub title: String,
+    pub organizer: UserRef,
+    /// Invited people, without the organizer.
+    pub invitees: Vec<UserRef>,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub time_zone: String,
+    pub lobby: LobbyMode,
+    /// The meeting chat: a conversation of kind `meeting` (invitees and admitted participants).
+    pub conversation_id: String,
+    pub join_url: String,
+    pub deep_link: String,
+    pub cancelled: bool,
+    /// Set while someone records (M11).
+    pub recording_by: Option<UserRef>,
+}
+
+/// `POST /meetings/{code}/join` body. Empty for now; the display name is the user's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinMeeting {}
+
+/// Media credentials for one device. The LiveKit token expires after five minutes.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Joined {
+    pub participant_id: String,
+    pub livekit_url: String,
+    pub livekit_token: String,
+}
+
+impl std::fmt::Debug for Joined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Joined")
+            .field("participant_id", &self.participant_id)
+            .field("livekit_url", &self.livekit_url)
+            .field("livekit_token", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LobbyTicket {
+    pub participant_id: String,
+}
+
+/// `POST /meetings/{code}/join` result: `{ "admitted": Joined }` or `{ "lobby": { participant_id } }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinResult {
+    Admitted(Joined),
+    Lobby(LobbyTicket),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingRole {
+    Organizer,
+    Cohost,
+    Presenter,
+    Attendee,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticipantState {
+    Lobby,
+    Admitted,
+    Denied,
+    Removed,
+    Left,
+}
+
+impl MeetingRole {
+    /// Organizer, co-host and presenter may share a screen.
+    pub fn can_share(self) -> bool {
+        !matches!(self, Self::Attendee)
+    }
+
+    /// Organizer and co-hosts admit, remove and change roles.
+    pub fn can_manage(self) -> bool {
+        matches!(self, Self::Organizer | Self::Cohost)
+    }
 }

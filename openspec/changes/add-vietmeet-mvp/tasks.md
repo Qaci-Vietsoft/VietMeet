@@ -56,7 +56,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 8. M8 — Meetings and calendar (9.5)
 
 - [ ] 8.1 T: scenario tests for Meet now, Schedule a meeting, Meetings calendar tab, Join by link or code, Meeting chat history, modified Display-name meeting entry
-- [ ] 8.2 B: meetings migration, signed-in join, scheduling endpoints, meeting conversation, PoC chat routes removed; integration tests
+- [x] 8.2 B: meetings migration, signed-in join, scheduling endpoints, meeting conversation, PoC chat routes removed; integration tests
 - [ ] 8.3 F: Lịch tab, schedule dialog, Meet now, deep-link handler, meeting chat panel; unit tests
 
 ## 9. M9 — Lobby and roles (9.5)

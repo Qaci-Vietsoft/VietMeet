@@ -17,3 +17,4 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
