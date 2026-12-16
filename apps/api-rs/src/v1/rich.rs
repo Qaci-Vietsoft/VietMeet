@@ -9,7 +9,7 @@ use uuid::Uuid;
 use vietmeet_core::v1::*;
 
 use super::{
-    LIMIT_REACHED, MESSAGE_NOT_FOUND,
+    LIMIT_REACHED, MESSAGE_NOT_FOUND, activity,
     chat::{
         MESSAGE, MemberAccess, access, active_members, begin_write, conversation_id, fan_out,
         record_quiet,
@@ -114,6 +114,31 @@ async fn change_reaction(
     if !changed {
         return Ok(StatusCode::NO_CONTENT);
     }
+    let notifications = if added && target.author != auth.user_id {
+        let body: String = sqlx::query_scalar("SELECT body FROM chat.messages WHERE id = $1")
+            .bind(message)
+            .fetch_one(&mut *tx)
+            .await?;
+        let still_member = active_members(&mut tx, target.conversation)
+            .await?
+            .contains(&target.author);
+        let items = if still_member {
+            vec![activity::New {
+                user: target.author,
+                kind: ActivityKind::Reaction,
+                actor: auth.user_id,
+                conversation: target.conversation,
+                message,
+                emoji: Some(&emoji),
+                body: &body,
+            }]
+        } else {
+            Vec::new()
+        };
+        activity::create(&mut tx, items).await?
+    } else {
+        Vec::new()
+    };
     let event = record_quiet(
         &mut tx,
         target.conversation,
@@ -128,6 +153,7 @@ async fn change_reaction(
     let members = active_members(&mut tx, target.conversation).await?;
     tx.commit().await?;
     fan_out(&app, members, event);
+    activity::publish(&app, notifications);
     Ok(StatusCode::NO_CONTENT)
 }
 

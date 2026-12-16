@@ -1,3 +1,4 @@
+mod activity;
 mod chat;
 mod edit;
 mod identity;
@@ -55,6 +56,10 @@ pub(super) fn routes() -> Router<App> {
         .route("/messages/{id}", patch(edit::edit).delete(edit::delete))
         .route("/messages/{id}/pin", put(rich::pin).delete(rich::unpin))
         .route("/search", get(search::search))
+        .route("/activity", get(activity::list))
+        .route("/activity/unread-count", get(activity::unread_count))
+        .route("/activity/read-all", post(activity::read_all))
+        .route("/activity/{id}/read", post(activity::read))
         .route("/ws", get(socket::upgrade))
 }
 
