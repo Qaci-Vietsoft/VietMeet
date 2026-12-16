@@ -131,6 +131,13 @@ impl Fixture {
         }
     }
 
+    /// Whether `user` owns the team of channel `room`.
+    pub(super) fn is_team_owner(&self, room: &str, user: &str) -> bool {
+        self.teams
+            .values()
+            .any(|team| team.channel(room).is_some() && team.role(user) == Some(TeamRole::Owner))
+    }
+
     fn tick(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
@@ -218,6 +225,8 @@ impl Fixture {
                 messages: Vec::new(),
                 reactions: Vec::new(),
                 pins: Vec::new(),
+                note: None,
+                links: Vec::new(),
                 activity,
             },
         );

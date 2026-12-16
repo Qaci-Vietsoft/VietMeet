@@ -416,6 +416,95 @@ impl V1Client for HttpV1Client {
         empty(self.request(Method::DELETE, &["channels", id, "members", user_id], token)?).await
     }
 
+    async fn posts(
+        &self,
+        token: &str,
+        id: &str,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Post>> {
+        json(
+            self.request(Method::GET, &["conversations", id, "posts"], token)?
+                .query(&Page {
+                    limit,
+                    before,
+                    after: None,
+                }),
+        )
+        .await
+    }
+
+    async fn post_replies(
+        &self,
+        token: &str,
+        id: &str,
+        message_id: &str,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>> {
+        json(
+            self.request(
+                Method::GET,
+                &["conversations", id, "posts", message_id, "replies"],
+                token,
+            )?
+            .query(&Page {
+                limit,
+                before: None,
+                after,
+            }),
+        )
+        .await
+    }
+
+    async fn lock_replies(&self, token: &str, message_id: &str, locked: bool) -> Result<Message> {
+        json(
+            self.request(Method::PATCH, &["messages", message_id], token)?
+                .json(&LockReplies {
+                    replies_locked: locked,
+                }),
+        )
+        .await
+    }
+
+    async fn note(&self, token: &str, channel_id: &str) -> Result<Note> {
+        json(self.request(Method::GET, &["channels", channel_id, "note"], token)?).await
+    }
+
+    async fn put_note(&self, token: &str, channel_id: &str, request: PutNote) -> Result<Note> {
+        json(
+            self.request(Method::PUT, &["channels", channel_id, "note"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn links(&self, token: &str, channel_id: &str) -> Result<Vec<ChannelLink>> {
+        json(self.request(Method::GET, &["channels", channel_id, "links"], token)?).await
+    }
+
+    async fn add_link(
+        &self,
+        token: &str,
+        channel_id: &str,
+        request: AddLink,
+    ) -> Result<ChannelLink> {
+        json(
+            self.request(Method::POST, &["channels", channel_id, "links"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["channels", channel_id, "links", link_id],
+            token,
+        )?)
+        .await
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut url = self.url(&["ws"]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };

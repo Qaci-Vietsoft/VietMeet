@@ -2,6 +2,7 @@ mod activity;
 mod chat;
 mod edit;
 mod identity;
+mod posts;
 mod rich;
 mod search;
 mod socket;
@@ -27,6 +28,7 @@ const TEAM_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::TEAM_NOT_FOUND
 const CHANNEL_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::CHANNEL_NOT_FOUND);
 const ALREADY_EXISTS: Error = Error(StatusCode::CONFLICT, codes::ALREADY_EXISTS);
 const LAST_OWNER: Error = Error(StatusCode::CONFLICT, codes::LAST_OWNER);
+const REPLIES_LOCKED: Error = Error(StatusCode::FORBIDDEN, codes::REPLIES_LOCKED);
 const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, codes::FORBIDDEN);
 const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFLICT);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
@@ -58,7 +60,7 @@ pub(super) fn routes() -> Router<App> {
             "/messages/{id}/reactions/{emoji}",
             put(rich::react).delete(rich::unreact),
         )
-        .route("/messages/{id}", patch(edit::edit).delete(edit::delete))
+        .route("/messages/{id}", patch(edit::patch).delete(edit::delete))
         .route("/messages/{id}/pin", put(rich::pin).delete(rich::unpin))
         .route("/search", get(search::search))
         .route("/activity", get(activity::list))
@@ -85,6 +87,17 @@ pub(super) fn routes() -> Router<App> {
             "/channels/{id}/members/{user_id}",
             delete(teams::remove_channel_member),
         )
+        .route("/conversations/{id}/posts", get(posts::posts))
+        .route(
+            "/conversations/{id}/posts/{message_id}/replies",
+            get(posts::replies),
+        )
+        .route("/channels/{id}/note", get(posts::note).put(posts::put_note))
+        .route(
+            "/channels/{id}/links",
+            get(posts::links).post(posts::add_link),
+        )
+        .route("/channels/{id}/links/{link_id}", delete(posts::delete_link))
         .route("/ws", get(socket::upgrade))
 }
 

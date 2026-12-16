@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use vietmeet_core::v1::*;
 
+mod posts;
 mod teams;
 
 use super::{Connection, FixturePush, V1Client, V1Socket};
@@ -40,6 +41,9 @@ struct Room {
     reactions: Vec<(String, String, String)>,
     /// Pinned message ids, oldest pin first.
     pins: Vec<String>,
+    /// Channel note and pinned links (M7).
+    note: Option<Note>,
+    links: Vec<ChannelLink>,
     activity: u64,
 }
 
@@ -551,6 +555,8 @@ impl V1Client for FakeV1Client {
             messages: Vec::new(),
             reactions: Vec::new(),
             pins: Vec::new(),
+            note: None,
+            links: Vec::new(),
             activity: state.next_id,
         };
         for user in users {
@@ -718,6 +724,7 @@ impl V1Client for FakeV1Client {
         {
             return Ok(room.view(message, &user.id));
         }
+        let thread_root = room.thread_of(&request, state.is_team_owner(id, &user.id))?;
         let reply_to = match &request.reply_to_id {
             None => None,
             Some(reply) => {
@@ -762,12 +769,14 @@ impl V1Client for FakeV1Client {
             },
             body: request.body,
             reply_to,
-            thread_root_id: None,
+            thread_root_id: thread_root,
             mentions,
             reactions: Vec::new(),
             pinned: false,
             attachments: Vec::new(),
-            announcement_headline: None,
+            announcement_headline: request
+                .announcement_headline
+                .map(|headline| headline.trim().to_owned()),
             replies_locked: false,
             edited_at: None,
             deleted: false,
@@ -918,6 +927,20 @@ impl V1Client for FakeV1Client {
         message.mentions.clear();
         message.reactions.clear();
         message.attachments.clear();
+        message.announcement_headline = None;
+        // Catch-up must not hand the text out again.
+        for event in &mut room.events {
+            if let ConversationEvent::MessageCreated { message } = &mut event.event
+                && message.id == message_id
+            {
+                message.body.clear();
+                message.mentions.clear();
+                message.reactions.clear();
+                message.attachments.clear();
+                message.announcement_headline = None;
+                message.deleted = true;
+            }
+        }
         room.reactions.retain(|(id, ..)| id != message_id);
         room.pins.retain(|id| id != message_id);
         let after = room.events.len();
@@ -1173,6 +1196,56 @@ impl V1Client for FakeV1Client {
 
     async fn remove_channel_member(&self, token: &str, id: &str, user_id: &str) -> Result<()> {
         self.leave_channel_member(token, id, user_id)
+    }
+
+    async fn posts(
+        &self,
+        token: &str,
+        id: &str,
+        before: Option<u64>,
+        max: Option<u32>,
+    ) -> Result<Vec<Post>> {
+        self.posts_of(token, id, before, max)
+    }
+
+    async fn post_replies(
+        &self,
+        token: &str,
+        id: &str,
+        message_id: &str,
+        after: Option<u64>,
+        max: Option<u32>,
+    ) -> Result<Vec<Message>> {
+        self.replies_of(token, id, message_id, after, max)
+    }
+
+    async fn lock_replies(&self, token: &str, message_id: &str, locked: bool) -> Result<Message> {
+        self.set_lock(token, message_id, locked)
+    }
+
+    async fn note(&self, token: &str, channel_id: &str) -> Result<Note> {
+        self.note_of(token, channel_id)
+    }
+
+    async fn put_note(&self, token: &str, channel_id: &str, request: PutNote) -> Result<Note> {
+        self.save_note(token, channel_id, request)
+    }
+
+    async fn links(&self, token: &str, channel_id: &str) -> Result<Vec<ChannelLink>> {
+        self.links_of(token, channel_id)
+    }
+
+    async fn add_link(
+        &self,
+        token: &str,
+        channel_id: &str,
+        request: AddLink,
+    ) -> Result<ChannelLink> {
+        self.pin_link(token, channel_id, request)
+    }
+
+    async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()> {
+        self.unpin_link(token, channel_id, link_id)
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

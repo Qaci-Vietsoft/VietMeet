@@ -485,6 +485,16 @@ fn apply_event_unchecked(
                 msg.pinned = pinned;
             }
         }
+        ConversationEvent::PostUpdated {
+            message_id,
+            replies_locked,
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                msg.replies_locked = replies_locked;
+            }
+        }
+        // Notes and links tabs arrive with task 7.3.
+        ConversationEvent::NoteUpdated { .. } | ConversationEvent::LinksChanged => {}
     }
 }
 

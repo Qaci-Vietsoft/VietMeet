@@ -130,6 +130,42 @@ pub trait V1Client: Send + Sync {
     async fn add_channel_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()>;
     /// `DELETE /channels/{id}/members/{user_id}`: private channels; `me` leaves.
     async fn remove_channel_member(&self, token: &str, id: &str, user_id: &str) -> Result<()>;
+    /// `GET /conversations/{id}/posts`: channel posts, most recently active first. `before` is
+    /// the `last_activity_seq` of the last post of the previous page.
+    async fn posts(
+        &self,
+        token: &str,
+        id: &str,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Post>>;
+    /// `GET /conversations/{id}/posts/{message_id}/replies`: oldest first; `after` is a `seq`.
+    async fn post_replies(
+        &self,
+        token: &str,
+        id: &str,
+        message_id: &str,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>>;
+    /// `PATCH /messages/{id} { replies_locked }`: the post's author or a team owner.
+    async fn lock_replies(&self, token: &str, message_id: &str, locked: bool) -> Result<Message>;
+    /// `GET /channels/{id}/note`.
+    async fn note(&self, token: &str, channel_id: &str) -> Result<Note>;
+    /// `PUT /channels/{id}/note`: `version_conflict` unless `base_version` is the current
+    /// version; reload with [`V1Client::note`] then.
+    async fn put_note(&self, token: &str, channel_id: &str, request: PutNote) -> Result<Note>;
+    /// `GET /channels/{id}/links`, oldest first.
+    async fn links(&self, token: &str, channel_id: &str) -> Result<Vec<ChannelLink>>;
+    /// `POST /channels/{id}/links`: `invalid_request` unless the URL is `https://`.
+    async fn add_link(
+        &self,
+        token: &str,
+        channel_id: &str,
+        request: AddLink,
+    ) -> Result<ChannelLink>;
+    /// `DELETE /channels/{id}/links/{link_id}`: `not_found` for an unknown link.
+    async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

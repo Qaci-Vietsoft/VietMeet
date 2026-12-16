@@ -14,7 +14,7 @@ use super::{
     Body, CONVERSATION_NOT_FOUND, FORBIDDEN, INVALID_TOKEN, LIMIT_REACHED, Params, USER_NOT_FOUND,
     activity, cursor,
     identity::{Auth, find_user},
-    limit, parse_id,
+    limit, parse_id, posts,
     socket::{Hub, Push},
 };
 use crate::{App, Error};
@@ -50,7 +50,7 @@ pub(super) const MESSAGE: &str = "
                 'excerpt', CASE WHEN r.deleted_at IS NULL THEN left(r.body, 160) ELSE '' END,
                 'deleted', r.deleted_at IS NOT NULL)
             FROM chat.messages r JOIN users ru ON ru.id = r.author_id WHERE r.id = m.reply_to_id),
-        'thread_root_id', NULL,
+        'thread_root_id', m.thread_root_id,
         'mentions', CASE WHEN m.deleted_at IS NULL THEN coalesce(
             (SELECT jsonb_agg(mm.user_id ORDER BY mm.user_id) FROM message_mentions mm
              WHERE mm.message_id = m.id), '[]'::jsonb) ELSE '[]'::jsonb END,
@@ -62,8 +62,9 @@ pub(super) const MESSAGE: &str = "
             '[]'::jsonb) ELSE '[]'::jsonb END,
         'pinned', m.deleted_at IS NULL
                   AND EXISTS (SELECT 1 FROM message_pins p WHERE p.message_id = m.id),
-        'attachments', '[]'::jsonb, 'announcement_headline', NULL,
-        'replies_locked', false, 'edited_at', m.edited_at, 'deleted', m.deleted_at IS NOT NULL,
+        'attachments', '[]'::jsonb,
+        'announcement_headline', CASE WHEN m.deleted_at IS NULL THEN m.announcement_headline END,
+        'replies_locked', m.replies_locked, 'edited_at', m.edited_at, 'deleted', m.deleted_at IS NOT NULL,
         'created_at', m.created_at)
     FROM chat.messages m JOIN users u ON u.id = m.author_id
     WHERE m.conversation_id = $2";
@@ -613,7 +614,7 @@ pub(super) async fn send(
 ) -> Result<(StatusCode, Json<Message>), Error> {
     let id = conversation_id(&id)?;
     let (_write, mut tx) = begin_write(&app, &auth).await?;
-    access(&mut tx, &auth, id, true).await?;
+    let member = access(&mut tx, &auth, id, true).await?;
     if !request.is_valid() {
         return Err(Error::INVALID_REQUEST);
     }
@@ -644,6 +645,7 @@ pub(super) async fn send(
             Some(reply)
         }
     };
+    let thread_root = posts::thread_of(&mut tx, &auth, id, &member.kind, &request).await?;
     // Ids that are not valid or not current members are dropped, not rejected.
     let mentioned: Vec<Uuid> = request
         .mentions
@@ -660,8 +662,9 @@ pub(super) async fn send(
     .await?;
     let seq = next_seq(&mut tx, id).await?;
     let message_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO chat.messages (conversation_id, seq, author_id, client_id, body, reply_to_id)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO chat.messages (conversation_id, seq, author_id, client_id, body, reply_to_id,
+             thread_root_id, announcement_headline)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
     .bind(id)
     .bind(seq)
@@ -669,6 +672,8 @@ pub(super) async fn send(
     .bind(request.client_id)
     .bind(&request.body)
     .bind(reply_to)
+    .bind(thread_root)
+    .bind(request.announcement_headline.as_deref().map(str::trim))
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
