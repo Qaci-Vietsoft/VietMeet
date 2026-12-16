@@ -96,7 +96,10 @@ async fn folding_flow(client: &dyn V1Client) {
         assert_eq!(hit.message.body, minutes.body);
     }
     // đ folds to d in both directions.
-    for q in [format!("dong y voi de xuat {m}"), format!("ĐỒNG Ý VỚI ĐỀ XUẤT {m}")] {
+    for q in [
+        format!("dong y voi de xuat {m}"),
+        format!("ĐỒNG Ý VỚI ĐỀ XUẤT {m}"),
+    ] {
         let found = client.search(&alice.token, query(&q)).await.unwrap();
         assert_eq!(ids(&found), vec![dong.id.as_str()], "query {q:?}");
     }

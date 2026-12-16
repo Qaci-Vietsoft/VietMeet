@@ -2340,6 +2340,13 @@ mod tests {
         async fn delete_message(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
             self.inner.delete_message(token, mid).await
         }
+        async fn search(
+            &self,
+            token: &str,
+            query: vietmeet_client::v1::SearchQuery,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::SearchResults> {
+            self.inner.search(token, query).await
+        }
     }
 
     #[tokio::test]
