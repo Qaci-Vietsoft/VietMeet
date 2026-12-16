@@ -57,10 +57,8 @@ impl App {
         };
 
         // Mark read automatically if we're viewing a conversation with new messages.
-        if conv.unread_count() > 0
-            && let Some(sync) = &self.sync
-        {
-            sync.mark_read(&conv_id, conv.summary.last_seq);
+        if let Some(sync) = &self.sync {
+            sync.mark_read_if_unread(&conv_id);
         }
 
         // Expire temporary highlight after 2 seconds.

@@ -39,10 +39,8 @@ impl App {
             });
         });
         ui.separator();
-        if conv.unread_count() > 0
-            && let Some(sync) = &self.sync
-        {
-            sync.mark_read(conv_id, conv.summary.last_seq);
+        if let Some(sync) = &self.sync {
+            sync.mark_read_if_unread(conv_id);
         }
         egui::Panel::bottom("meeting_conv_composer")
             .frame(egui::Frame::new().inner_margin(Margin {

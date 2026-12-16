@@ -474,7 +474,7 @@ fn chat_list_row(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let title = conv.display_title(me_id);
-    let unread = conv.unread_count();
+    let unread = conv.unread_count(me_id);
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &title));
 
     let fill = if selected {

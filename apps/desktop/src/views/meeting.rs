@@ -86,7 +86,7 @@ impl App {
                 store
                     .conversations
                     .get(&m.conversation_id)
-                    .map(|c| c.unread_count() as usize)
+                    .map(|c| c.unread_count(&store.me.id) as usize)
             })
             .unwrap_or(0);
 

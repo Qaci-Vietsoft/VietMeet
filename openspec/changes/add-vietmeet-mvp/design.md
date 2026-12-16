@@ -101,6 +101,8 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 
 **Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
 
+**Unread count (desktop).** The number of messages from other people with `seq > read_seq` that are not deleted, counted from the synced messages. Membership, edit, delete, reaction and pin events take a `seq` but are not counted, so `last_seq - read_seq` is not the unread count. The contract is unchanged.
+
 ### 3.2 M1: sign-in, directory, chats, messages
 
 | Method and path | Request | Response |
