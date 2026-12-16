@@ -287,6 +287,10 @@ impl V1Client for HttpV1Client {
         empty(self.request(Method::DELETE, &["messages", message_id], token)?).await
     }
 
+    async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults> {
+        json(self.request(Method::GET, &["search"], token)?.query(&query)).await
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut url = self.url(&["ws"]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };

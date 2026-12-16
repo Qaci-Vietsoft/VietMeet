@@ -72,6 +72,9 @@ pub trait V1Client: Send + Sync {
     ) -> Result<Message>;
     /// `DELETE /messages/{id}`: author only, idempotent.
     async fn delete_message(&self, token: &str, message_id: &str) -> Result<()>;
+    /// `GET /search`: only chats the caller is a member of. `q` is at least
+    /// [`MIN_SEARCH_CHARS`] characters after trimming (`invalid_request` otherwise).
+    async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

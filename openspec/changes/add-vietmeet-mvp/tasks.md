@@ -32,7 +32,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 4. M4 — Search (9.3)
 
 - [ ] 4.1 T: scenario tests for Vietnamese unaccented search
-- [ ] 4.2 B: `unaccent`/`pg_trgm` indexes and `/search`; integration tests
+- [x] 4.2 B: `unaccent`/`pg_trgm` indexes and `/search`; integration tests
 - [ ] 4.3 F: search UI and FTS5 index; unit tests
 
 ## 5. M5 — Activity (9.2)

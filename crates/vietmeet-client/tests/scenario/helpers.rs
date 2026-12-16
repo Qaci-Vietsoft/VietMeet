@@ -76,7 +76,12 @@ pub async fn auth_put(http: &Client, token: &str, path: &str) -> Response {
         .expect("PUT request")
 }
 
-pub async fn auth_patch<B: Serialize>(http: &Client, token: &str, path: &str, body: &B) -> Response {
+pub async fn auth_patch<B: Serialize>(
+    http: &Client,
+    token: &str,
+    path: &str,
+    body: &B,
+) -> Response {
     http.patch(format!("{}/api/v1{path}", api()))
         .bearer_auth(token)
         .json(body)

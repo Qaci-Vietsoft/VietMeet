@@ -202,7 +202,10 @@ async fn remove_a_reaction() {
     let msgs: Vec<Message> = list_resp.json().await.expect("parse messages");
     let updated = msgs.iter().find(|m| m.id == msg.id).expect("message");
     assert!(
-        updated.reactions.iter().all(|r| r.emoji != "👍" || r.count == 0),
+        updated
+            .reactions
+            .iter()
+            .all(|r| r.emoji != "👍" || r.count == 0),
         "reaction should be removed"
     );
 }
@@ -300,7 +303,13 @@ async fn pin_a_message() {
     let alice = dev_sign_in(&http, "Alice", &unique_email("alice")).await;
     let bob = dev_sign_in(&http, "Bob", &unique_email("bob")).await;
     let conv = create_direct_chat(&http, &alice.token, &bob.user.id).await;
-    let msg = send_text(&http, &alice.token, &conv.summary.id, "Thông báo quan trọng").await;
+    let msg = send_text(
+        &http,
+        &alice.token,
+        &conv.summary.id,
+        "Thông báo quan trọng",
+    )
+    .await;
 
     let pin_resp = auth_put(&http, &alice.token, &format!("/messages/{}/pin", msg.id)).await;
     assert_eq!(pin_resp.status(), StatusCode::NO_CONTENT);
@@ -512,7 +521,8 @@ async fn result_in_a_chat_the_user_left() {
     let body: Value = resp.json().await.expect("parse search response");
     let hits = body["messages"].as_array().expect("messages array");
     assert!(
-        !hits.iter()
+        !hits
+            .iter()
             .any(|h| h["message"]["id"].as_str() == Some(&msg.id)),
         "non-member must not see messages from chats they are not a member of"
     );

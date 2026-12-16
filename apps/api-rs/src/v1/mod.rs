@@ -2,6 +2,7 @@ mod chat;
 mod edit;
 mod identity;
 mod rich;
+mod search;
 mod socket;
 
 use axum::{
@@ -53,6 +54,7 @@ pub(super) fn routes() -> Router<App> {
         )
         .route("/messages/{id}", patch(edit::edit).delete(edit::delete))
         .route("/messages/{id}/pin", put(rich::pin).delete(rich::unpin))
+        .route("/search", get(search::search))
         .route("/ws", get(socket::upgrade))
 }
 
