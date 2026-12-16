@@ -616,3 +616,202 @@ fn top_bar_search_offline_uses_device_cache_and_says_so() {
             .is_some()
     );
 }
+
+/// Linh Phạm mentions Anh in the 1:1 chat through the shared fake; returns the message id.
+fn linh_mentions_anh(harness: &Harness<'static, ShellHarness>, body: &str) -> String {
+    let fake = harness.state().fake.clone();
+    let app = harness.state().app.as_ref().unwrap();
+    let store = app.sync.as_ref().unwrap().snapshot();
+    let me = store.me.id.clone();
+    let conv_id = store
+        .conversations
+        .values()
+        .find(|c| c.summary.kind == ConversationKind::Direct)
+        .unwrap()
+        .summary
+        .id
+        .clone();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let linh = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Linh Phạm".into(),
+                email: "linh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let mut request = SendMessage::new(uuid::Uuid::new_v4().to_string(), body);
+        request.mentions = vec![me];
+        fake.send_message(&linh.token, &conv_id, request)
+            .await
+            .unwrap()
+            .id
+    })
+}
+
+fn wait_for_activity(harness: &mut Harness<'static, ShellHarness>, count: usize) {
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+        let n = harness
+            .state()
+            .app
+            .as_ref()
+            .and_then(|a| a.sync.as_ref())
+            .map_or(0, |s| s.snapshot().activity.items.len());
+        if n >= count {
+            break;
+        }
+    }
+    harness.run_steps(2);
+}
+
+#[test]
+fn activity_mention_arrives_live_filters_and_opens_the_message() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    let message_id = linh_mentions_anh(&harness, "@Anh Nguyễn xem giúp báo cáo nhé");
+    wait_for_activity(&mut harness, 1);
+    {
+        let snap = harness
+            .state()
+            .app
+            .as_ref()
+            .unwrap()
+            .sync
+            .as_ref()
+            .unwrap()
+            .snapshot();
+        assert_eq!(snap.activity.unread, 1);
+    }
+
+    harness
+        .get_by_role_and_label(Role::Button, "Hoạt động")
+        .click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().app.as_ref().unwrap().tab, AppTab::Activity);
+    harness.get_by_label_contains("Linh Phạm đã nhắc đến bạn");
+    harness.get_by_label("1 chưa đọc");
+
+    // The Reactions filter hides the mention; Mentions shows it again.
+    harness
+        .get_by_role_and_label(Role::Button, "Cảm xúc")
+        .click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("Linh Phạm đã nhắc đến bạn")
+            .is_none()
+    );
+    harness.get_by_label("Không có hoạt động nào trong mục này.");
+    harness
+        .get_by_role_and_label(Role::Button, "Nhắc đến tôi")
+        .click();
+    harness.run_steps(3);
+
+    harness
+        .get_by_label_contains("Linh Phạm đã nhắc đến bạn")
+        .click();
+    harness.run_steps(3);
+    let app = harness.state().app.as_ref().unwrap();
+    assert_eq!(app.tab, AppTab::Chat);
+    assert_eq!(
+        app.highlighted_message.as_ref().map(|(id, _)| id.as_str()),
+        Some(message_id.as_str())
+    );
+    let snap = app.sync.as_ref().unwrap().snapshot();
+    assert_eq!(snap.activity.unread, 0);
+    assert!(snap.activity.items.iter().all(|i| i.read));
+}
+
+#[test]
+fn activity_mark_all_read_clears_badge_and_survives_the_server_echo() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    linh_mentions_anh(&harness, "@Anh Nguyễn một");
+    linh_mentions_anh(&harness, "@Anh Nguyễn hai");
+    wait_for_activity(&mut harness, 2);
+    harness
+        .get_by_role_and_label(Role::Button, "Hoạt động")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_label("2 chưa đọc");
+    harness
+        .get_by_role_and_label(Role::Button, "Đánh dấu tất cả đã đọc")
+        .click();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+    }
+    let snap = harness
+        .state()
+        .app
+        .as_ref()
+        .unwrap()
+        .sync
+        .as_ref()
+        .unwrap()
+        .snapshot();
+    assert_eq!(snap.activity.unread, 0);
+    assert!(snap.activity.items.iter().all(|i| i.read));
+    // The unread filter is now empty and the button is gone.
+    harness
+        .get_by_role_and_label(Role::Button, "Chưa đọc")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_label("Bạn đã đọc hết mọi hoạt động.");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Đánh dấu tất cả đã đọc")
+            .is_none()
+    );
+}
+
+#[test]
+fn activity_read_on_another_device_updates_this_one() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    linh_mentions_anh(&harness, "@Anh Nguyễn xem nhé");
+    wait_for_activity(&mut harness, 1);
+    let fake = harness.state().fake.clone();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let an = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Anh Nguyễn".into(),
+                email: "anh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        fake.mark_all_activity_read(&an.token).await.unwrap();
+    });
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+        let snap = harness
+            .state()
+            .app
+            .as_ref()
+            .unwrap()
+            .sync
+            .as_ref()
+            .unwrap()
+            .snapshot();
+        if snap.activity.unread == 0 {
+            break;
+        }
+    }
+    let snap = harness
+        .state()
+        .app
+        .as_ref()
+        .unwrap()
+        .sync
+        .as_ref()
+        .unwrap()
+        .snapshot();
+    assert_eq!(snap.activity.unread, 0);
+}

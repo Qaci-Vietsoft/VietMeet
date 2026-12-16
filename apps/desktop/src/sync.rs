@@ -12,12 +12,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::Utc;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
+use vietmeet_client::v1::{ActivityFilter, ActivityQuery};
 use vietmeet_client::v1::{
     CLOSE_SESSION_REVOKED, Conversation, ConversationEvent, ConversationKind, ConversationSummary,
     EditMessage, Event, Message, MessagePreview, MessageQuote, ReactionCount, ReadCursor,
     SendMessage, ServerEvent, User, V1Client, codes,
 };
 
+use crate::activity::{self, ActivityState};
 use crate::local_store::LocalStore;
 use crate::media::session::Repaint;
 
@@ -152,6 +154,8 @@ pub struct ChatStore {
     pub status: SyncStatus,
     /// Transient notice (e.g. 20-pin limit reached) shown in the conversation pane.
     pub notice: Option<String>,
+    /// Activity feed and unread count (M5).
+    pub activity: ActivityState,
 }
 
 impl ChatStore {
@@ -162,6 +166,7 @@ impl ChatStore {
             order: Vec::new(),
             status: SyncStatus::Connecting,
             notice: None,
+            activity: ActivityState::default(),
         }
     }
 
@@ -801,6 +806,11 @@ enum SyncCommand {
         message_id: String,
     },
     ConversationCreated,
+    ActivityRead {
+        id: String,
+    },
+    ActivityReadAll,
+    ActivityLoadMore,
 }
 
 /// Live background sync session for a signed-in user.
@@ -986,6 +996,32 @@ impl SyncSession {
         });
     }
 
+    /// Mark one Activity item read (optimistic; the server echo is idempotent).
+    pub fn mark_activity_read(&self, id: &str) {
+        if self.store.lock().unwrap().activity.mark_read(id) {
+            let _ = self
+                .cmd_tx
+                .send(SyncCommand::ActivityRead { id: id.to_owned() });
+        }
+    }
+
+    pub fn mark_all_activity_read(&self) {
+        self.store.lock().unwrap().activity.mark_all_read();
+        let _ = self.cmd_tx.send(SyncCommand::ActivityReadAll);
+    }
+
+    /// Fetch the next older page of the feed.
+    pub fn load_more_activity(&self) {
+        {
+            let mut st = self.store.lock().unwrap();
+            if st.activity.loading_more || !st.activity.has_more {
+                return;
+            }
+            st.activity.loading_more = true;
+        }
+        let _ = self.cmd_tx.send(SyncCommand::ActivityLoadMore);
+    }
+
     pub fn toggle_reaction(&self, conversation_id: &str, message_id: &str, emoji: &str) {
         let add = {
             let mut st = self.store.lock().unwrap();
@@ -1148,6 +1184,28 @@ async fn send_one(
     }
 }
 
+/// Load the first page of the feed and the unread count (after every (re)connect).
+async fn load_activity(client: &Arc<dyn V1Client>, token: &str, store: &Arc<Mutex<ChatStore>>) {
+    let query = ActivityQuery {
+        filter: Some(ActivityFilter::All),
+        before: None,
+        limit: Some(activity::PAGE_SIZE),
+    };
+    let (items, count) = tokio::join!(
+        client.activity(token, query),
+        client.activity_unread_count(token)
+    );
+    let mut st = store.lock().unwrap();
+    match (items, count) {
+        (Ok(items), Ok(count)) => st.activity.replace(items, count.count),
+        (Ok(items), Err(_)) => {
+            let unread = items.iter().filter(|i| !i.read).count() as u64;
+            st.activity.replace(items, unread);
+        }
+        _ => st.activity.failed = true,
+    }
+}
+
 async fn handle_server_event(
     client: &Arc<dyn V1Client>,
     token: &str,
@@ -1269,8 +1327,14 @@ async fn handle_server_event(
             drop(st);
             repaint();
         }
-        // Activity UI arrives with task 5.3.
-        ServerEvent::ActivityCreated { .. } | ServerEvent::ActivityRead { .. } => {}
+        ServerEvent::ActivityCreated { item } => {
+            store.lock().unwrap().activity.apply_created(*item);
+            repaint();
+        }
+        ServerEvent::ActivityRead { ids, all } => {
+            store.lock().unwrap().activity.apply_read(&ids, all);
+            repaint();
+        }
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }
@@ -1460,6 +1524,8 @@ async fn run_sync_loop(
                 attempt = 0;
                 store.lock().unwrap().status = SyncStatus::Online;
                 repaint();
+                load_activity(&client, &token, &store).await;
+                repaint();
 
                 // Step 5: Flush pending outbox in strict FIFO order.
                 let outbox: Vec<(String, SendMessage)> = if let Some(ls) = ls {
@@ -1630,6 +1696,36 @@ async fn run_sync_loop(
                                     }
                                 }
                                 Some(SyncCommand::ConversationCreated) => {
+                                    repaint();
+                                }
+                                Some(SyncCommand::ActivityRead { id }) => {
+                                    if let Err(e) = client.mark_activity_read(&token, &id).await {
+                                        log::warn!("mark_activity_read failed: {}", e.code);
+                                        load_activity(&client, &token, &store).await;
+                                        repaint();
+                                    }
+                                }
+                                Some(SyncCommand::ActivityReadAll) => {
+                                    if let Err(e) = client.mark_all_activity_read(&token).await {
+                                        log::warn!("mark_all_activity_read failed: {}", e.code);
+                                        load_activity(&client, &token, &store).await;
+                                        repaint();
+                                    }
+                                }
+                                Some(SyncCommand::ActivityLoadMore) => {
+                                    let before = store.lock().unwrap().activity.last_id().map(str::to_owned);
+                                    let query = ActivityQuery {
+                                        filter: Some(ActivityFilter::All),
+                                        before,
+                                        limit: Some(activity::PAGE_SIZE),
+                                    };
+                                    let page = client.activity(&token, query).await;
+                                    let mut st = store.lock().unwrap();
+                                    match page {
+                                        Ok(page) => st.activity.append_page(page),
+                                        Err(_) => st.activity.loading_more = false,
+                                    }
+                                    drop(st);
                                     repaint();
                                 }
                                 None => return,
@@ -2348,6 +2444,25 @@ mod tests {
             query: vietmeet_client::v1::SearchQuery,
         ) -> vietmeet_client::Result<vietmeet_client::v1::SearchResults> {
             self.inner.search(token, query).await
+        }
+        async fn activity(
+            &self,
+            token: &str,
+            query: ActivityQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::ActivityItem>> {
+            self.inner.activity(token, query).await
+        }
+        async fn activity_unread_count(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::UnreadCount> {
+            self.inner.activity_unread_count(token).await
+        }
+        async fn mark_activity_read(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.mark_activity_read(token, id).await
+        }
+        async fn mark_all_activity_read(&self, token: &str) -> vietmeet_client::Result<()> {
+            self.inner.mark_all_activity_read(token).await
         }
     }
 

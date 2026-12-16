@@ -35,6 +35,7 @@ impl App {
         let narrow = window_width < COLLAPSE_WIDTH;
         let store = self.sync.as_ref().map(|s| s.snapshot());
         let total_unread = store.as_ref().map_or(0, ChatStore::total_unread);
+        let activity_unread = store.as_ref().map_or(0, |s| s.activity.unread);
 
         // Top bar: brand / sidebar toggle, search, theme toggle, user avatar.
         egui::Panel::top("shell_topbar")
@@ -57,7 +58,7 @@ impl App {
                     .stroke(Stroke::new(1.0, t.border))
                     .inner_margin(Margin::symmetric(4, 8)),
             )
-            .show(ui, |ui| self.app_bar(ui, total_unread));
+            .show(ui, |ui| self.app_bar(ui, total_unread, activity_unread));
 
         // Collapsible list pane (320 px) for Trò chuyện.
         let show_list = self.tab == AppTab::Chat && (!narrow || self.list_pane_open);
@@ -94,12 +95,7 @@ impl App {
                 }
                 AppTab::Calendar => self.calendar_poc_pane(ui),
                 AppTab::Settings => self.settings_pane(ui),
-                AppTab::Activity => empty_state(
-                    ui,
-                    Icon::Bell,
-                    "Hoạt động",
-                    "Thông báo nhắc tên, phản hồi và cuộc gọi nhỡ sẽ hiển thị tại đây.",
-                ),
+                AppTab::Activity => self.activity_pane(ui, store.as_ref()),
                 AppTab::Teams => empty_state(
                     ui,
                     Icon::Users,
@@ -181,10 +177,14 @@ impl App {
         });
     }
 
-    fn app_bar(&mut self, ui: &mut Ui, total_unread: u64) {
+    fn app_bar(&mut self, ui: &mut Ui, total_unread: u64, activity_unread: u64) {
         ui.vertical_centered(|ui| {
             for (tab, icon, label) in TOP_TABS {
-                let badge = if tab == AppTab::Chat { total_unread } else { 0 };
+                let badge = match tab {
+                    AppTab::Chat => total_unread,
+                    AppTab::Activity => activity_unread,
+                    _ => 0,
+                };
                 if app_bar_button(ui, icon, label, self.tab == tab, badge).clicked() {
                     self.tab = tab;
                     if tab == AppTab::Chat && ui.ctx().content_rect().width() < COLLAPSE_WIDTH {

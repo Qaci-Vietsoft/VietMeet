@@ -1,4 +1,5 @@
 //! VietMeet desktop client.
+pub mod activity;
 pub mod app;
 pub mod chat;
 pub mod config;

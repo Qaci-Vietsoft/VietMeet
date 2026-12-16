@@ -167,6 +167,7 @@ pub struct App {
     pub search_query: String,
     pub search: SearchState,
     pub search_rect: Option<egui::Rect>,
+    pub activity_filter: vietmeet_client::v1::ActivityFilter,
     pub show_account_menu: bool,
     pub new_chat: NewChatDialog,
 
@@ -288,6 +289,7 @@ impl App {
             search_query: String::new(),
             search: SearchState::default(),
             search_rect: None,
+            activity_filter: Default::default(),
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
             replying_to: None,
