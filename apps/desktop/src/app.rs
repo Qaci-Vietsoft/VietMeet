@@ -6,6 +6,10 @@ use eframe::egui;
 use livekit::{PlatformAudio, RecordingDeviceId};
 use nokhwa::utils::CameraIndex;
 use tokio::runtime::Runtime;
+use vietmeet_client::v1::{
+    Conversation, ConversationKind, CreateConversation, DevSignIn, Session as V1Session, User,
+    codes,
+};
 use vietmeet_client::{
     ApiError, FakeClient, HttpMeetingClient, JoinRequest, Joined, Meeting, MeetingClient,
 };
@@ -17,14 +21,42 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
+use crate::sync::SyncSession;
+use crate::v1_client::{FakeV1Client, V1Client};
+use crate::views::new_chat::NewChatDialog;
 use crate::widgets::Textures;
 use crate::{fonts, theme};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Start,
     PreJoin,
     Meeting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppTab {
+    Activity,
+    #[default]
+    Chat,
+    Teams,
+    Calendar,
+    Calls,
+    Files,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConversationTab {
+    #[default]
+    Messages,
+    Files,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthState {
+    pub token: String,
+    pub user: User,
 }
 
 /// Shortest time between two painted frames (about 30 per second), whatever asks
@@ -37,6 +69,9 @@ enum Msg {
     Joined(Result<Joined, ApiError>),
     Devices(Devices),
     Sources(Vec<Source>),
+    SignedIn(Result<V1Session, ApiError>),
+    DirectoryUsers(String, Result<Vec<User>, ApiError>),
+    ConversationCreated(Result<Conversation, ApiError>),
 }
 
 #[derive(Default)]
@@ -58,9 +93,25 @@ pub fn error_text(error: &ApiError) -> &'static str {
     }
 }
 
+pub fn v1_error_text(error: &ApiError) -> &'static str {
+    match error.code.as_str() {
+        codes::INVALID_REQUEST => "Thông tin không hợp lệ. Vui lòng kiểm tra lại.",
+        codes::USER_NOT_FOUND => "Không tìm thấy người dùng trong tổ chức.",
+        codes::CONVERSATION_NOT_FOUND => "Không tìm thấy cuộc trò chuyện.",
+        codes::LIMIT_REACHED => "Đã vượt quá số thành viên tối đa cho một nhóm.",
+        codes::INVALID_TOKEN => "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
+        codes::NOT_FOUND => "Máy chủ không bật chế độ đăng nhập phát triển.",
+        "transport_error" | "invalid_url" => {
+            "Không kết nối được máy chủ VietMeet. Hãy kiểm tra mạng rồi thử lại."
+        }
+        _ => "Máy chủ VietMeet đang gặp lỗi. Hãy thử lại.",
+    }
+}
+
 pub struct App {
     runtime: Runtime,
     client: Arc<dyn MeetingClient>,
+    v1: Arc<dyn V1Client>,
     pub config: Config,
     pub settings: Settings,
     saved: Settings,
@@ -99,12 +150,35 @@ pub struct App {
     last_paint: Instant,
     /// Painted frames since the instant, logged at debug level to check CPU use.
     painted: (u32, Instant),
+
+    // M1 shell & chat state.
+    pub auth: Option<AuthState>,
+    pub signing_in: bool,
+    pub signin_error: Option<&'static str>,
+    pub sync: Option<SyncSession>,
+    pub tab: AppTab,
+    pub conv_tab: ConversationTab,
+    pub list_pane_open: bool,
+    pub selected_conversation: Option<String>,
+    pub chat_draft: String,
+    pub chat_ime: ImeGuard,
+    pub search_query: String,
+    pub show_account_menu: bool,
+    pub new_chat: NewChatDialog,
 }
 
 impl App {
     pub fn new(
         ctx: &egui::Context,
         config: Config,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::with_v1_client(ctx, config, Arc::new(FakeV1Client::new()))
+    }
+
+    pub fn with_v1_client(
+        ctx: &egui::Context,
+        config: Config,
+        v1: Arc<dyn V1Client>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -123,6 +197,9 @@ impl App {
         if let Some(name) = &config.name {
             settings.name = name.clone();
         }
+        if let Some(email) = &config.email {
+            settings.email = email.clone();
+        }
         if config.mic_off {
             settings.mic_off = true;
         }
@@ -138,6 +215,7 @@ impl App {
         Ok(Self {
             runtime,
             client,
+            v1,
             code_input: config.room.clone().unwrap_or_default(),
             autojoin: config.autojoin,
             config,
@@ -171,7 +249,122 @@ impl App {
             textures: Textures::default(),
             painted: (0, Instant::now()),
             last_paint: Instant::now(),
+            auth: None,
+            signing_in: false,
+            signin_error: None,
+            sync: None,
+            tab: AppTab::Chat,
+            conv_tab: ConversationTab::Messages,
+            list_pane_open: true,
+            selected_conversation: None,
+            chat_draft: String::new(),
+            chat_ime: ImeGuard::default(),
+            search_query: String::new(),
+            show_account_menu: false,
+            new_chat: NewChatDialog::default(),
         })
+    }
+
+    pub fn sign_in(&mut self) {
+        let name = self.settings.name.trim().to_owned();
+        let email = self.settings.email.trim().to_owned();
+        if name.is_empty() {
+            self.signin_error = Some("Nhập tên hiển thị để tiếp tục.");
+            return;
+        }
+        if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+            self.signin_error = Some("Nhập địa chỉ email hợp lệ.");
+            return;
+        }
+        self.signin_error = None;
+        self.signing_in = true;
+        let v1 = self.v1.clone();
+        self.spawn(async move {
+            Msg::SignedIn(
+                v1.dev_sign_in(DevSignIn {
+                    display_name: name,
+                    email,
+                })
+                .await,
+            )
+        });
+    }
+
+    pub fn sign_out(&mut self) {
+        if let Some(auth) = self.auth.take() {
+            let v1 = self.v1.clone();
+            self.runtime.spawn(async move {
+                let _ = v1.logout(&auth.token).await;
+            });
+        }
+        self.sync = None;
+        self.selected_conversation = None;
+        self.chat_draft.clear();
+        self.chat_ime.reset();
+        self.show_account_menu = false;
+        self.new_chat.reset();
+        self.signing_in = false;
+        self.signin_error = None;
+        self.tab = AppTab::Chat;
+    }
+
+    pub fn open_new_chat(&mut self) {
+        self.new_chat.reset();
+        self.new_chat.open = true;
+    }
+
+    pub fn search_directory(&mut self, query: String) {
+        let Some(auth) = &self.auth else { return };
+        self.new_chat.loading = true;
+        let v1 = self.v1.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let res = v1.list_users(&token, &query, Some(50)).await;
+            Msg::DirectoryUsers(query, res)
+        });
+    }
+
+    pub fn submit_new_chat(&mut self) {
+        let Some(auth) = &self.auth else { return };
+        if self.new_chat.selected.is_empty() || self.new_chat.creating {
+            return;
+        }
+        self.new_chat.creating = true;
+        self.new_chat.error = None;
+        let member_ids: Vec<String> = self
+            .new_chat
+            .selected
+            .iter()
+            .map(|u| u.id.clone())
+            .collect();
+        let (kind, title) = if member_ids.len() == 1 {
+            (ConversationKind::Direct, None)
+        } else {
+            let t = self.new_chat.group_title.trim();
+            (
+                ConversationKind::Group,
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_owned())
+                },
+            )
+        };
+        let v1 = self.v1.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            Msg::ConversationCreated(
+                v1.create_conversation(
+                    &token,
+                    CreateConversation {
+                        kind,
+                        member_ids,
+                        title,
+                    },
+                )
+                .await,
+            )
+        });
     }
 
     pub fn set_dark(&mut self, ctx: &egui::Context, dark: bool) {
@@ -410,6 +603,12 @@ impl App {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn drive_for_test(&mut self) {
+        self.receive();
+        self.follow_session();
+    }
+
     fn receive(&mut self) {
         while let Ok((generation, msg)) = self.inbox.try_recv() {
             if generation != self.generation {
@@ -455,6 +654,58 @@ impl App {
                 Msg::Sources(sources) => {
                     if let Some(picker) = &mut self.picker {
                         *picker = Some(sources);
+                    }
+                }
+                Msg::SignedIn(result) => {
+                    self.signing_in = false;
+                    match result {
+                        Ok(session) => {
+                            self.settings.name = session.user.display_name.clone();
+                            self.settings.email = session.user.email.clone();
+                            let sync = SyncSession::start(
+                                self.runtime.handle(),
+                                self.v1.clone(),
+                                session.token.clone(),
+                                session.user.clone(),
+                                self.repaint.clone(),
+                            );
+                            self.auth = Some(AuthState {
+                                token: session.token,
+                                user: session.user,
+                            });
+                            self.sync = Some(sync);
+                            self.tab = AppTab::Chat;
+                        }
+                        Err(e) => {
+                            self.signin_error = Some(v1_error_text(&e));
+                        }
+                    }
+                }
+                Msg::DirectoryUsers(query, result) => {
+                    if self.new_chat.open && self.new_chat.query == query {
+                        self.new_chat.loading = false;
+                        match result {
+                            Ok(users) => self.new_chat.results = users,
+                            Err(e) => self.new_chat.error = Some(v1_error_text(&e)),
+                        }
+                    }
+                }
+                Msg::ConversationCreated(result) => {
+                    self.new_chat.creating = false;
+                    match result {
+                        Ok(conv) => {
+                            let id = conv.summary.id.clone();
+                            if let Some(sync) = &self.sync {
+                                sync.register_conversation(conv);
+                            }
+                            self.selected_conversation = Some(id);
+                            self.tab = AppTab::Chat;
+                            self.conv_tab = ConversationTab::Messages;
+                            self.new_chat.reset();
+                        }
+                        Err(e) => {
+                            self.new_chat.error = Some(v1_error_text(&e));
+                        }
                     }
                 }
             }
@@ -534,7 +785,15 @@ impl eframe::App for App {
             self.painted = (0, Instant::now());
         }
         match self.screen {
-            Screen::Start => self.start_screen(ui),
+            Screen::Start => {
+                if self.autojoin != AutoJoin::Off {
+                    self.start_screen(ui);
+                } else if self.auth.is_none() {
+                    self.signin_screen(ui);
+                } else {
+                    self.shell_screen(ui);
+                }
+            }
             Screen::PreJoin => self.prejoin_screen(ui),
             Screen::Meeting => self.meeting_screen(ui),
         }

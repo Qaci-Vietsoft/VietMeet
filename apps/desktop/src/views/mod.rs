@@ -1,6 +1,12 @@
-mod chat_panel;
+pub(crate) mod chat_panel;
+mod conversation;
 mod meeting;
+pub(crate) mod new_chat;
 mod prejoin;
+pub(crate) mod shell;
+#[cfg(test)]
+mod shell_tests;
+mod signin;
 mod start;
 
 use eframe::egui::{self, Sense, Ui, vec2};
