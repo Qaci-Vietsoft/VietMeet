@@ -1,0 +1,119 @@
+mod fake;
+mod http;
+
+use async_trait::async_trait;
+use tokio::sync::broadcast;
+pub use vietmeet_core::v1::*;
+
+use crate::{Result, http::error};
+
+pub use fake::FakeV1Client;
+pub use http::HttpV1Client;
+
+/// Signed-in chat API shared by the HTTP client and the desktop fixture.
+#[async_trait]
+pub trait V1Client: Send + Sync {
+    async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session>;
+    async fn logout(&self, token: &str) -> Result<()>;
+    async fn me(&self, token: &str) -> Result<User>;
+    async fn users(&self, token: &str, q: &str, limit: Option<u32>) -> Result<Vec<User>>;
+    async fn user(&self, token: &str, id: &str) -> Result<User>;
+    async fn conversations(
+        &self,
+        token: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<ConversationSummary>>;
+    async fn create_conversation(
+        &self,
+        token: &str,
+        request: CreateConversation,
+    ) -> Result<Conversation>;
+    async fn conversation(&self, token: &str, id: &str) -> Result<Conversation>;
+    async fn update_conversation(
+        &self,
+        token: &str,
+        id: &str,
+        request: UpdateConversation,
+    ) -> Result<Conversation>;
+    async fn add_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()>;
+    async fn remove_member(&self, token: &str, id: &str, user_id: &str) -> Result<()>;
+    async fn events(
+        &self,
+        token: &str,
+        id: &str,
+        after: u64,
+        limit: Option<u32>,
+    ) -> Result<Vec<Event>>;
+    async fn messages(
+        &self,
+        token: &str,
+        id: &str,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>>;
+    async fn send_message(&self, token: &str, id: &str, request: SendMessage) -> Result<Message>;
+    async fn read(&self, token: &str, id: &str, request: ReadCursor) -> Result<()>;
+    async fn socket(&self, token: &str) -> Result<V1Socket>;
+}
+
+#[derive(Clone)]
+enum FixturePush {
+    Event(ServerEvent),
+    Revoked(String),
+}
+
+enum Connection {
+    Http(Box<http::Socket>),
+    Fake {
+        events: broadcast::Receiver<FixturePush>,
+        hello: Option<User>,
+        token: String,
+    },
+}
+
+/// A single connection. Reopen it and catch up through REST after a disconnect.
+pub struct V1Socket {
+    connection: Option<Connection>,
+    close_code: Option<u16>,
+}
+
+impl V1Socket {
+    /// Receive the next server event. `None` means the connection closed.
+    pub async fn recv(&mut self) -> Result<Option<ServerEvent>> {
+        let result = match self.connection.as_mut() {
+            Some(Connection::Http(socket)) => http::receive(socket, &mut self.close_code).await,
+            Some(Connection::Fake {
+                events,
+                hello,
+                token,
+            }) => {
+                if let Some(user) = hello.take() {
+                    return Ok(Some(ServerEvent::Hello { user }));
+                }
+                loop {
+                    match events.recv().await {
+                        Ok(FixturePush::Event(event)) => return Ok(Some(event)),
+                        Ok(FixturePush::Revoked(revoked)) if revoked == *token => {
+                            self.close_code = Some(CLOSE_SESSION_REVOKED);
+                            break Ok(None);
+                        }
+                        Ok(FixturePush::Revoked(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break Ok(None),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            break Err(error("resync_required"));
+                        }
+                    }
+                }
+            }
+            None => return Ok(None),
+        };
+        if !matches!(result, Ok(Some(_))) {
+            self.connection = None;
+        }
+        result
+    }
+
+    pub fn close_code(&self) -> Option<u16> {
+        self.close_code
+    }
+}

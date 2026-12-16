@@ -53,6 +53,30 @@ pub struct DevSignIn {
     pub email: String,
 }
 
+impl DevSignIn {
+    /// The display name and normalized email shared by the API and its fixture.
+    pub fn normalized(&self) -> Option<(&str, String)> {
+        let name = self.display_name.trim();
+        let email = self.email.trim().to_lowercase();
+        let valid_email = email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+                })
+        });
+        (valid_email
+            && !name.is_empty()
+            && !name.contains('\0')
+            && email.len() <= 254
+            && !email.chars().any(|c| c.is_whitespace() || c.is_control()))
+        .then_some((name, email))
+    }
+}
+
 /// A signed-in session. `token` is sent as `Authorization: Bearer <token>`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -252,6 +276,9 @@ pub enum ConversationEvent {
     },
     MemberRemoved {
         user_id: String,
+    },
+    TitleUpdated {
+        title: String,
     },
 }
 

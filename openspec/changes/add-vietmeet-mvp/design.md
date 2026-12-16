@@ -97,7 +97,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 | `presence_changed` | `{ "user_id", "presence": Presence }` | M15 |
 | `error` | `{ "code" }` | M1 |
 
-`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment }` (M14). The socket only carries events for conversations where the user is a current member.
+`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }`, `title_updated { title }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment }` (M14). The socket only carries events for conversations where the user is a current member.
 
 **Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
 
@@ -110,7 +110,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 | `GET /me` | — | `User` |
 | `GET /users?q=&limit=` | — | `[User]` of the caller's org, `q` matched unaccented on name and email |
 | `GET /users/{id}` | — | `User`; `404 user_not_found` |
-| `GET /conversations` | — | `[ConversationSummary]` for kinds `direct`, `group` (channels from M6, meetings from M8), most recent activity first |
+| `GET /conversations` | Optional `?limit=` | `[ConversationSummary]` for kinds `direct`, `group` (channels from M6, meetings from M8), most recent activity first. Omit `limit` to fetch all memberships for reconnect. |
 | `POST /conversations` | `CreateConversation { kind: "direct" or "group", member_ids, title? }` | `201 Conversation`, or `200` with the existing one for a repeated `direct`; `404 user_not_found`; `422 limit_reached` over 250 others |
 | `GET /conversations/{id}` | — | `Conversation` (summary + `members: [User]`); `404 conversation_not_found` for non-members too |
 | `PATCH /conversations/{id}` | `{ title }` | `Conversation` (group only) |

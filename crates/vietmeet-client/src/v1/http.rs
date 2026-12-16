@@ -1,0 +1,301 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use reqwest::{Client, Method, RequestBuilder, Response, Url};
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{net::TcpStream, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{
+        Error as WsError, Message as Frame,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    },
+};
+use vietmeet_core::v1::*;
+
+use super::{Connection, V1Client, V1Socket};
+use crate::{Result, http::error};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(35);
+
+#[derive(Clone)]
+pub struct HttpV1Client {
+    base: Url,
+    client: Client,
+}
+
+impl HttpV1Client {
+    /// Construct from the server root, such as `http://127.0.0.1:18080`.
+    pub fn new(server: &str) -> Result<Self> {
+        let (base, client) = crate::http::transport(server)?;
+        Ok(Self { base, client })
+    }
+
+    fn url(&self, path: &[&str]) -> Url {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("HTTP URL")
+            .extend(["api", "v1"])
+            .extend(path);
+        url
+    }
+
+    fn request(&self, method: Method, path: &[&str], token: &str) -> Result<RequestBuilder> {
+        if path
+            .iter()
+            .any(|segment| matches!(*segment, "" | "." | ".."))
+        {
+            let code = if path.first() == Some(&"users") || path.get(2) == Some(&"members") {
+                codes::USER_NOT_FOUND
+            } else {
+                codes::CONVERSATION_NOT_FOUND
+            };
+            return Err(error(code));
+        }
+        Ok(self
+            .client
+            .request(method, self.url(path))
+            .bearer_auth(token))
+    }
+}
+
+async fn success(request: RequestBuilder) -> Result<Response> {
+    let response = request.send().await.map_err(|_| error("transport_error"))?;
+    if !response.status().is_success() {
+        return Err(response
+            .json()
+            .await
+            .unwrap_or_else(|_| error("server_error")));
+    }
+    Ok(response)
+}
+
+async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
+    success(request)
+        .await?
+        .json()
+        .await
+        .map_err(|_| error("invalid_response"))
+}
+
+async fn empty(request: RequestBuilder) -> Result<()> {
+    success(request).await?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Page {
+    limit: Option<u32>,
+    before: Option<u64>,
+    after: Option<u64>,
+}
+
+#[async_trait]
+impl V1Client for HttpV1Client {
+    async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session> {
+        json(self.client.post(self.url(&["auth", "dev"])).json(&request)).await
+    }
+
+    async fn logout(&self, token: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["auth", "logout"], token)?).await
+    }
+
+    async fn me(&self, token: &str) -> Result<User> {
+        json(self.request(Method::GET, &["me"], token)?).await
+    }
+
+    async fn users(&self, token: &str, q: &str, limit: Option<u32>) -> Result<Vec<User>> {
+        json(
+            self.request(Method::GET, &["users"], token)?
+                .query(&[("q", q)])
+                .query(&Page {
+                    limit,
+                    before: None,
+                    after: None,
+                }),
+        )
+        .await
+    }
+
+    async fn user(&self, token: &str, id: &str) -> Result<User> {
+        json(self.request(Method::GET, &["users", id], token)?).await
+    }
+
+    async fn conversations(
+        &self,
+        token: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<ConversationSummary>> {
+        json(
+            self.request(Method::GET, &["conversations"], token)?
+                .query(&Page {
+                    limit,
+                    before: None,
+                    after: None,
+                }),
+        )
+        .await
+    }
+
+    async fn create_conversation(
+        &self,
+        token: &str,
+        request: CreateConversation,
+    ) -> Result<Conversation> {
+        json(
+            self.request(Method::POST, &["conversations"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn conversation(&self, token: &str, id: &str) -> Result<Conversation> {
+        json(self.request(Method::GET, &["conversations", id], token)?).await
+    }
+
+    async fn update_conversation(
+        &self,
+        token: &str,
+        id: &str,
+        request: UpdateConversation,
+    ) -> Result<Conversation> {
+        json(
+            self.request(Method::PATCH, &["conversations", id], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn add_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()> {
+        empty(
+            self.request(Method::POST, &["conversations", id, "members"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn remove_member(&self, token: &str, id: &str, user_id: &str) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["conversations", id, "members", user_id],
+            token,
+        )?)
+        .await
+    }
+
+    async fn events(
+        &self,
+        token: &str,
+        id: &str,
+        after: u64,
+        limit: Option<u32>,
+    ) -> Result<Vec<Event>> {
+        json(
+            self.request(Method::GET, &["conversations", id, "events"], token)?
+                .query(&Page {
+                    limit,
+                    before: None,
+                    after: Some(after),
+                }),
+        )
+        .await
+    }
+
+    async fn messages(
+        &self,
+        token: &str,
+        id: &str,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>> {
+        json(
+            self.request(Method::GET, &["conversations", id, "messages"], token)?
+                .query(&Page {
+                    limit,
+                    before,
+                    after: None,
+                }),
+        )
+        .await
+    }
+
+    async fn send_message(&self, token: &str, id: &str, request: SendMessage) -> Result<Message> {
+        json(
+            self.request(Method::POST, &["conversations", id, "messages"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn read(&self, token: &str, id: &str, request: ReadCursor) -> Result<()> {
+        empty(
+            self.request(Method::PUT, &["conversations", id, "read"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn socket(&self, token: &str) -> Result<V1Socket> {
+        let mut url = self.url(&["ws"]);
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| error("invalid_url"))?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| error(codes::INVALID_TOKEN))?;
+        auth.set_sensitive(true);
+        request.headers_mut().insert(header::AUTHORIZATION, auth);
+        let (socket, _) = timeout(IO_TIMEOUT, connect_async(request))
+            .await
+            .map_err(|_| error("transport_error"))?
+            .map_err(|failure| match failure {
+                WsError::Http(response) => response
+                    .body()
+                    .as_deref()
+                    .and_then(|body| serde_json::from_slice(body).ok())
+                    .unwrap_or_else(|| error("server_error")),
+                _ => error("transport_error"),
+            })?;
+        Ok(V1Socket {
+            connection: Some(Connection::Http(Box::new(socket))),
+            close_code: None,
+        })
+    }
+}
+
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub(super) async fn receive(
+    socket: &mut Socket,
+    close_code: &mut Option<u16>,
+) -> Result<Option<ServerEvent>> {
+    loop {
+        match timeout(SOCKET_TIMEOUT, socket.next()).await {
+            Ok(Some(Ok(Frame::Text(json)))) => {
+                return serde_json::from_str(&json)
+                    .map(Some)
+                    .map_err(|_| error("invalid_response"));
+            }
+            Ok(Some(Ok(Frame::Close(frame)))) => {
+                *close_code = frame.map(|frame| frame.code.into());
+                let _ = timeout(IO_TIMEOUT, socket.flush()).await;
+                return Ok(None);
+            }
+            Ok(Some(Ok(Frame::Ping(_)))) => {
+                // Tungstenite queued the pong while reading the ping.
+                timeout(IO_TIMEOUT, socket.flush())
+                    .await
+                    .map_err(|_| error("transport_error"))?
+                    .map_err(|_| error("transport_error"))?;
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(None) => return Ok(None),
+            _ => return Err(error("transport_error")),
+        }
+    }
+}
