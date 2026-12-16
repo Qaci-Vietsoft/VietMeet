@@ -68,6 +68,31 @@ pub async fn auth_post<B: Serialize>(http: &Client, token: &str, path: &str, bod
         .expect("POST request")
 }
 
+pub async fn auth_put(http: &Client, token: &str, path: &str) -> Response {
+    http.put(format!("{}/api/v1{path}", api()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("PUT request")
+}
+
+pub async fn auth_patch<B: Serialize>(http: &Client, token: &str, path: &str, body: &B) -> Response {
+    http.patch(format!("{}/api/v1{path}", api()))
+        .bearer_auth(token)
+        .json(body)
+        .send()
+        .await
+        .expect("PATCH request")
+}
+
+pub async fn auth_delete(http: &Client, token: &str, path: &str) -> Response {
+    http.delete(format!("{}/api/v1{path}", api()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("DELETE request")
+}
+
 pub async fn parse_api_error(resp: Response) -> ApiError {
     resp.json::<ApiError>().await.expect("parse ApiError")
 }
