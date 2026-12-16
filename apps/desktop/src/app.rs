@@ -23,10 +23,10 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
-use crate::posts::{self, FakePosts, PostsApi, PostsError, PostsState};
+use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
 use crate::search::{self, SearchState};
 use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
-use crate::teams::{self, Channel, FakeTeams, Team, TeamsState};
+use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
 use crate::views::new_chat::NewChatDialog;
 use crate::views::posts::ChannelOp;
 use crate::views::teams::{PeoplePicker, TeamDialog};
@@ -191,7 +191,7 @@ pub struct App {
     pub new_chat: NewChatDialog,
 
     // M6 teams and channels (see teams.rs: adapter until the server routes exist).
-    pub teams_api: Arc<FakeTeams>,
+    pub teams_api: Arc<dyn TeamsApi>,
     pub teams: TeamsState,
     // M7 posts, notes and links (see posts.rs: adapter until the server routes exist).
     pub posts_api: Arc<dyn PostsApi>,
@@ -247,7 +247,6 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
-        let teams_api = Arc::new(FakeTeams::new(v1.clone()));
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
         if let Some(name) = &config.name {
@@ -321,9 +320,9 @@ impl App {
             activity_filter: Default::default(),
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
-            teams_api: teams_api.clone(),
+            teams_api: Arc::new(V1Teams::new(v1.clone())),
             teams: TeamsState::default(),
-            posts_api: Arc::new(FakePosts::new(v1.clone(), teams_api)),
+            posts_api: Arc::new(V1Posts::new(v1.clone())),
             posts: PostsState::default(),
             team_dialog: TeamDialog::default(),
             team_people: PeoplePicker::default(),
@@ -548,6 +547,19 @@ impl App {
         }
     }
 
+    /// React to what the socket brought: a team change reloads the list, an event in the open
+    /// channel reloads its posts, note and links.
+    pub(crate) fn poll_sync_events(&mut self) {
+        let Some(sync) = &self.sync else { return };
+        let (conversations, teams) = sync.take_dirty();
+        if teams && self.teams.loaded {
+            self.reload_teams();
+        }
+        for id in conversations {
+            self.posts.mark_dirty(&id);
+        }
+    }
+
     /// Reload teams and channels (first visit to Nhóm, and after every change).
     pub fn reload_teams(&mut self) {
         self.teams_mutate(|_, _| async { Ok(None) });
@@ -556,7 +568,7 @@ impl App {
     /// Run a Teams change, then reload the list. `op` returns the team (and channel) to select.
     pub fn teams_mutate<Fut>(
         &mut self,
-        op: impl FnOnce(Arc<FakeTeams>, String) -> Fut + Send + 'static,
+        op: impl FnOnce(Arc<dyn TeamsApi>, String) -> Fut + Send + 'static,
     ) where
         Fut: Future<Output = Result<Option<(String, Option<String>)>, ApiError>> + Send + 'static,
     {
@@ -585,16 +597,6 @@ impl App {
         self.team_dialog.busy = false;
         match loaded {
             Ok(list) => {
-                // Channels made on the fake come with a conversation for the chat store.
-                if let Some(sync) = &self.sync {
-                    for (_, channels) in &list {
-                        for c in channels {
-                            if let Some(conv) = self.teams_api.take_conversation(&c.id) {
-                                sync.register_conversation(conv);
-                            }
-                        }
-                    }
-                }
                 self.teams.apply(list);
                 self.teams.error = None;
             }

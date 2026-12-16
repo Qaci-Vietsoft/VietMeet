@@ -9,7 +9,7 @@ use vietmeet_client::v1::User;
 use crate::app::App;
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::Icon;
-use crate::teams::{Channel, Team, TeamRole, TeamsApi};
+use crate::teams::{Channel, Team, TeamRole};
 use crate::theme::{Tokens, ds};
 use crate::views::shell::empty_state;
 use crate::widgets::{

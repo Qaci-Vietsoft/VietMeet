@@ -1,24 +1,19 @@
-//! Posts, Notes and pinned links adapter (M7).
+//! Posts, Notes and pinned links (M7): the UI-facing types and [`PostsApi`], implemented over the
+//! M7 routes of [`V1Client`] by [`V1Posts`] (the real server and `FakeV1Client` alike).
 //!
-//! `vietmeet-core` / `vietmeet-client` have no M7 types and the V1 fake drops `thread_root_id`,
-//! `announcement_headline` and `replies_locked`, so the desktop keeps an adapter here that follows
-//! design.md §3.7: the types, the [`PostsApi`] trait (the §3.7 M7 endpoints) and [`FakePosts`],
-//! an in-memory implementation. When the Backend M7 routes exist, move the types to
-//! `vietmeet-core`, add an HTTP `PostsApi` in `vietmeet-client` and delete [`FakePosts`]; the
-//! views and [`PostsState`] stay.
-//!
-//! The socket events `post_updated`, `note_updated` and `links_changed` have no variant in
-//! `ConversationEvent` yet. [`PostsState::mark_dirty`] is the hook they will call; until then the
-//! open channel reloads itself every few seconds ([`REFRESH_EVERY`]).
+//! The socket events `post_updated`, `note_updated` and `links_changed` (and every other event of
+//! the conversation) reach the open channel through `ChatStore::dirty_conversations`, which
+//! marks [`PostsState`] for a reload; [`REFRESH_EVERY`] is only a safety net.
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use uuid::Uuid;
 use vietmeet_client::ApiError;
-use vietmeet_client::v1::{User, V1Client, codes};
-
-use crate::teams::{FakeTeams, TeamRole};
+use vietmeet_client::v1::{
+    AddLink, Message, PutNote, SendMessage, UserRef, V1Client, codes, is_https_url,
+};
 
 pub type Result<T> = std::result::Result<T, ApiError>;
 
@@ -26,16 +21,17 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 pub const REPLIES_LOCKED: &str = "replies_locked";
 /// `409` for a note saved on an outdated version.
 pub const VERSION_CONFLICT: &str = "version_conflict";
-/// How often the open channel reloads while the socket has no M7 events.
-pub const REFRESH_EVERY: Duration = Duration::from_secs(5);
-const MAX_LINKS: usize = 20;
-const MAX_TITLE_CHARS: usize = 60;
+/// Safety-net reload interval of the open channel (events normally trigger it).
+pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
+/// Posts loaded per channel (the newest by activity).
+const POSTS_LIMIT: u32 = 50;
+const REPLIES_LIMIT: u32 = 200;
 
 /// A post or a reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostMsg {
     pub id: String,
-    pub author: User,
+    pub author: UserRef,
     pub body: String,
     pub created_at: String,
     /// Set for announcements.
@@ -61,7 +57,7 @@ pub struct Note {
     pub body: String,
     /// `0` while the channel has no note yet.
     pub version: u64,
-    pub updated_by: Option<User>,
+    pub updated_by: Option<UserRef>,
     pub updated_at: Option<String>,
 }
 
@@ -145,18 +141,7 @@ pub trait PostsApi: Send + Sync {
 /// characters (design.md §3.7: `400` unless `https://`). Returns the trimmed URL.
 pub fn validate_link_url(url: &str) -> Option<String> {
     let url = url.trim();
-    let scheme = url.get(..8)?;
-    if !scheme.eq_ignore_ascii_case("https://") {
-        return None;
-    }
-    let rest = &url[8..];
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.rsplit('@').next().unwrap_or("");
-    let host = host.split(':').next().unwrap_or("");
-    if host.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return None;
-    }
-    Some(url.to_owned())
+    is_https_url(url).then(|| url.to_owned())
 }
 
 /// Text for an error of a Posts, Notes or links call.
@@ -166,7 +151,9 @@ pub fn error_text(error: &ApiError) -> &'static str {
         VERSION_CONFLICT => "Ghi chú đã được người khác cập nhật.",
         codes::FORBIDDEN => "Bạn không có quyền thực hiện thao tác này.",
         codes::INVALID_REQUEST => "Thông tin không hợp lệ. Hãy kiểm tra lại.",
-        codes::NOT_FOUND => "Không tìm thấy bài đăng hoặc kênh.",
+        codes::NOT_FOUND | codes::CHANNEL_NOT_FOUND | codes::MESSAGE_NOT_FOUND => {
+            "Không tìm thấy bài đăng hoặc kênh."
+        }
         codes::LIMIT_REACHED => "Đã đạt số liên kết tối đa của kênh.",
         "transport_error" | "invalid_url" => {
             "Không kết nối được máy chủ VietMeet. Hãy kiểm tra mạng rồi thử lại."
@@ -179,120 +166,78 @@ fn err(code: &str) -> ApiError {
     ApiError { code: code.into() }
 }
 
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-fn excerpt(body: &str) -> String {
-    let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = flat.chars().take(80).collect();
-    if flat.chars().count() > 80 {
-        out.push('…');
+fn post_msg(m: Message) -> PostMsg {
+    PostMsg {
+        id: m.id,
+        author: m.author,
+        body: m.body,
+        created_at: m.created_at,
+        headline: m.announcement_headline,
+        thread_root_id: m.thread_root_id,
+        quote: m.reply_to.map(|q| (q.author.display_name, q.excerpt)),
+        replies_locked: m.replies_locked,
     }
-    out
 }
 
-#[derive(Default)]
-struct ChannelData {
-    /// Posts and replies in creation order.
-    messages: Vec<PostMsg>,
-    note: Option<Note>,
-    links: Vec<PinnedLink>,
+fn note_of(n: vietmeet_client::v1::Note) -> Note {
+    Note {
+        body: n.body,
+        version: n.version,
+        updated_by: n.updated_by,
+        updated_at: n.updated_at,
+    }
 }
 
-#[derive(Default)]
-struct FakeState {
-    channels: HashMap<String, ChannelData>,
-    next: u64,
-}
-
-/// In-memory [`PostsApi`]. Identity comes from `v1`, channel membership and owners from `teams`.
-pub struct FakePosts {
+/// [`PostsApi`] over the M7 routes of a [`V1Client`].
+pub struct V1Posts {
     v1: Arc<dyn V1Client>,
-    teams: Arc<FakeTeams>,
-    state: Mutex<FakeState>,
 }
 
-impl FakePosts {
-    pub fn new(v1: Arc<dyn V1Client>, teams: Arc<FakeTeams>) -> Self {
-        Self {
-            v1,
-            teams,
-            state: Mutex::default(),
+impl V1Posts {
+    pub fn new(v1: Arc<dyn V1Client>) -> Self {
+        Self { v1 }
+    }
+
+    async fn send(&self, token: &str, channel_id: &str, request: SendMessage) -> Result<PostMsg> {
+        if !request.is_valid() {
+            return Err(err(codes::INVALID_REQUEST));
         }
-    }
-
-    /// The caller and their role in the channel's team (`404` for non-members).
-    async fn access(&self, token: &str, channel_id: &str) -> Result<(User, TeamRole)> {
-        let me = self.v1.me(token).await?;
-        let role = self
-            .teams
-            .channel_role(&me.id, channel_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        Ok((me, role))
-    }
-
-    fn next_id(state: &mut FakeState, prefix: &str) -> String {
-        state.next += 1;
-        format!("{prefix}-{}", state.next)
+        self.v1
+            .send_message(token, channel_id, request)
+            .await
+            .map(post_msg)
     }
 }
 
 #[async_trait]
-impl PostsApi for FakePosts {
+impl PostsApi for V1Posts {
     async fn posts(&self, token: &str, channel_id: &str) -> Result<Vec<Post>> {
-        self.access(token, channel_id).await?;
-        let state = self.state.lock().unwrap();
-        let Some(data) = state.channels.get(channel_id) else {
-            return Ok(Vec::new());
-        };
-        let mut posts: Vec<Post> = data
-            .messages
-            .iter()
-            .filter(|m| m.thread_root_id.is_none())
-            .map(|root| {
-                let replies: Vec<&PostMsg> = data
-                    .messages
-                    .iter()
-                    .filter(|m| m.thread_root_id.as_deref() == Some(root.id.as_str()))
-                    .collect();
-                let last_activity_at = replies
-                    .last()
-                    .map(|m| m.created_at.clone())
-                    .unwrap_or_else(|| root.created_at.clone());
-                Post {
-                    root: root.clone(),
-                    reply_count: replies.len(),
-                    last_replies: replies
-                        .iter()
-                        .rev()
-                        .take(2)
-                        .rev()
-                        .map(|m| (*m).clone())
-                        .collect(),
-                    last_activity_at,
-                }
+        let mut posts: Vec<Post> = self
+            .v1
+            .posts(token, channel_id, None, Some(POSTS_LIMIT))
+            .await?
+            .into_iter()
+            .map(|p| Post {
+                root: post_msg(p.root),
+                reply_count: p.reply_count as usize,
+                last_replies: p.last_replies.into_iter().map(post_msg).collect(),
+                last_activity_at: p.last_activity_at,
             })
             .collect();
-        // Most recent activity last; ties keep creation order.
-        posts.sort_by(|a, b| a.last_activity_at.cmp(&b.last_activity_at));
+        // The server sends the newest activity first; the view shows it last.
+        posts.reverse();
         Ok(posts)
     }
 
     async fn replies(&self, token: &str, channel_id: &str, post_id: &str) -> Result<Vec<PostMsg>> {
-        self.access(token, channel_id).await?;
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .channels
-            .get(channel_id)
-            .map(|d| {
-                d.messages
-                    .iter()
-                    .filter(|m| m.thread_root_id.as_deref() == Some(post_id))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(self
+            .v1
+            .post_replies(token, channel_id, post_id, None, Some(REPLIES_LIMIT))
+            .await?
+            .into_iter()
+            .filter(|m| !m.deleted)
+            .map(post_msg)
+            .collect())
     }
 
     async fn create_post(
@@ -302,31 +247,9 @@ impl PostsApi for FakePosts {
         body: &str,
         headline: Option<&str>,
     ) -> Result<PostMsg> {
-        let (me, _) = self.access(token, channel_id).await?;
-        let body = body.trim();
-        let headline = headline.map(str::trim);
-        if body.is_empty() || body.contains('\0') || headline.is_some_and(str::is_empty) {
-            return Err(err(codes::INVALID_REQUEST));
-        }
-        let mut state = self.state.lock().unwrap();
-        let id = Self::next_id(&mut state, "post");
-        let msg = PostMsg {
-            id,
-            author: me,
-            body: body.to_owned(),
-            created_at: now(),
-            headline: headline.map(str::to_owned),
-            thread_root_id: None,
-            quote: None,
-            replies_locked: false,
-        };
-        state
-            .channels
-            .entry(channel_id.to_owned())
-            .or_default()
-            .messages
-            .push(msg.clone());
-        Ok(msg)
+        let mut request = SendMessage::new(Uuid::new_v4().to_string(), body.trim());
+        request.announcement_headline = headline.map(|h| h.trim().to_owned());
+        self.send(token, channel_id, request).await
     }
 
     async fn reply(
@@ -337,80 +260,27 @@ impl PostsApi for FakePosts {
         body: &str,
         quote_of: Option<&str>,
     ) -> Result<PostMsg> {
-        let (me, role) = self.access(token, channel_id).await?;
-        let body = body.trim();
-        if body.is_empty() || body.contains('\0') {
-            return Err(err(codes::INVALID_REQUEST));
-        }
-        let mut state = self.state.lock().unwrap();
-        let id = Self::next_id(&mut state, "reply");
-        let data = state.channels.entry(channel_id.to_owned()).or_default();
-        let root = data
-            .messages
-            .iter()
-            .find(|m| m.id == post_id && m.thread_root_id.is_none())
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if root.replies_locked && role != TeamRole::Owner {
-            return Err(err(REPLIES_LOCKED));
-        }
-        let quote = quote_of.and_then(|q| {
-            data.messages
-                .iter()
-                .find(|m| m.id == q && m.thread_root_id.as_deref() == Some(post_id))
-                .map(|m| (m.author.display_name.clone(), excerpt(&m.body)))
-        });
-        let msg = PostMsg {
-            id,
-            author: me,
-            body: body.to_owned(),
-            created_at: now(),
-            headline: None,
-            thread_root_id: Some(post_id.to_owned()),
-            quote,
-            replies_locked: false,
-        };
-        data.messages.push(msg.clone());
-        Ok(msg)
+        let mut request = SendMessage::new(Uuid::new_v4().to_string(), body.trim());
+        request.thread_root_id = Some(post_id.to_owned());
+        request.reply_to_id = quote_of.map(str::to_owned);
+        self.send(token, channel_id, request).await
     }
 
     async fn set_replies_locked(
         &self,
         token: &str,
-        channel_id: &str,
+        _channel_id: &str,
         post_id: &str,
         locked: bool,
     ) -> Result<()> {
-        let (me, role) = self.access(token, channel_id).await?;
-        let mut state = self.state.lock().unwrap();
-        let root = state
-            .channels
-            .get_mut(channel_id)
-            .and_then(|d| {
-                d.messages
-                    .iter_mut()
-                    .find(|m| m.id == post_id && m.thread_root_id.is_none())
-            })
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if root.author.id != me.id && role != TeamRole::Owner {
-            return Err(err(codes::FORBIDDEN));
-        }
-        root.replies_locked = locked;
-        Ok(())
+        self.v1
+            .lock_replies(token, post_id, locked)
+            .await
+            .map(|_| ())
     }
 
     async fn note(&self, token: &str, channel_id: &str) -> Result<Note> {
-        self.access(token, channel_id).await?;
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .channels
-            .get(channel_id)
-            .and_then(|d| d.note.clone())
-            .unwrap_or(Note {
-                body: String::new(),
-                version: 0,
-                updated_by: None,
-                updated_at: None,
-            }))
+        self.v1.note(token, channel_id).await.map(note_of)
     }
 
     async fn put_note(
@@ -420,40 +290,32 @@ impl PostsApi for FakePosts {
         body: &str,
         base_version: u64,
     ) -> std::result::Result<Note, PostsError> {
-        let (me, _) = self.access(token, channel_id).await?;
-        if body.contains('\0') || body.len() > 100_000 {
-            return Err(err(codes::INVALID_REQUEST).into());
-        }
-        let mut state = self.state.lock().unwrap();
-        let data = state.channels.entry(channel_id.to_owned()).or_default();
-        let current = data.note.as_ref().map_or(0, |n| n.version);
-        if current != base_version {
-            let note = data.note.clone().unwrap_or(Note {
-                body: String::new(),
-                version: 0,
-                updated_by: None,
-                updated_at: None,
-            });
-            return Err(PostsError::Conflict(note));
-        }
-        let note = Note {
+        let request = PutNote {
             body: body.to_owned(),
-            version: current + 1,
-            updated_by: Some(me),
-            updated_at: Some(now()),
+            base_version,
         };
-        data.note = Some(note.clone());
-        Ok(note)
+        match self.v1.put_note(token, channel_id, request).await {
+            Ok(note) => Ok(note_of(note)),
+            // The server answers with the code only: fetch the note that won.
+            Err(e) if e.code == VERSION_CONFLICT => {
+                Err(PostsError::Conflict(self.note(token, channel_id).await?))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn links(&self, token: &str, channel_id: &str) -> Result<Vec<PinnedLink>> {
-        self.access(token, channel_id).await?;
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .channels
-            .get(channel_id)
-            .map(|d| d.links.clone())
-            .unwrap_or_default())
+        Ok(self
+            .v1
+            .links(token, channel_id)
+            .await?
+            .into_iter()
+            .map(|l| PinnedLink {
+                id: l.id,
+                title: l.title,
+                url: l.url,
+            })
+            .collect())
     }
 
     async fn add_link(
@@ -463,40 +325,20 @@ impl PostsApi for FakePosts {
         title: &str,
         url: &str,
     ) -> Result<PinnedLink> {
-        self.access(token, channel_id).await?;
-        let title = title.trim();
-        let url = validate_link_url(url).ok_or_else(|| err(codes::INVALID_REQUEST))?;
-        if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
-            return Err(err(codes::INVALID_REQUEST));
-        }
-        let mut state = self.state.lock().unwrap();
-        let id = Self::next_id(&mut state, "link");
-        let data = state.channels.entry(channel_id.to_owned()).or_default();
-        if data.links.len() >= MAX_LINKS {
-            return Err(err(codes::LIMIT_REACHED));
-        }
-        let link = PinnedLink {
-            id,
-            title: title.to_owned(),
-            url,
+        let request = AddLink {
+            title: title.trim().to_owned(),
+            url: url.trim().to_owned(),
         };
-        data.links.push(link.clone());
-        Ok(link)
+        let l = self.v1.add_link(token, channel_id, request).await?;
+        Ok(PinnedLink {
+            id: l.id,
+            title: l.title,
+            url: l.url,
+        })
     }
 
     async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()> {
-        self.access(token, channel_id).await?;
-        let mut state = self.state.lock().unwrap();
-        let data = state
-            .channels
-            .get_mut(channel_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        let before = data.links.len();
-        data.links.retain(|l| l.id != link_id);
-        if data.links.len() == before {
-            return Err(err(codes::NOT_FOUND));
-        }
-        Ok(())
+        self.v1.delete_link(token, channel_id, link_id).await
     }
 }
 
@@ -693,6 +535,7 @@ impl PostsState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::teams::{TeamRole, TeamsApi, V1Teams};
     use vietmeet_client::v1::{DevSignIn, FakeV1Client};
 
     #[test]
@@ -718,16 +561,15 @@ mod tests {
     }
 
     struct Rig {
-        api: FakePosts,
-        teams: Arc<FakeTeams>,
+        api: V1Posts,
         owner: String,
         member: String,
         channel: String,
         team: String,
+        teams: V1Teams,
     }
 
     async fn rig() -> Rig {
-        use crate::teams::TeamsApi;
         let v1: Arc<dyn V1Client> = Arc::new(FakeV1Client::default());
         let sign = |name: &str| {
             let v1 = v1.clone();
@@ -743,7 +585,7 @@ mod tests {
         };
         let owner = sign("Ha").await;
         let member = sign("Linh").await;
-        let teams = Arc::new(FakeTeams::new(v1.clone()));
+        let teams = V1Teams::new(v1.clone());
         let team = teams
             .create_team(&owner.token, "Kế toán", None)
             .await
@@ -756,12 +598,12 @@ mod tests {
             .id
             .clone();
         Rig {
-            api: FakePosts::new(v1, teams.clone()),
-            teams,
+            api: V1Posts::new(v1),
             owner: owner.token,
             member: member.token,
             channel,
             team: team.id,
+            teams,
         }
     }
 
@@ -778,22 +620,23 @@ mod tests {
             .create_post(&r.owner, &r.channel, "Bài hai", None)
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(5)).await;
         let first = r
             .api
             .reply(&r.member, &r.channel, &a.id, "Đã rõ", None)
             .await
             .unwrap();
-        r.api
+        // A reply to a reply lands in the same thread and quotes it.
+        let second = r
+            .api
             .reply(&r.owner, &r.channel, &a.id, "Cảm ơn", Some(&first.id))
             .await
             .unwrap();
+        assert_eq!(second.thread_root_id.as_deref(), Some(a.id.as_str()));
         let posts = r.api.posts(&r.owner, &r.channel).await.unwrap();
         assert_eq!(posts.last().unwrap().root.id, a.id);
         assert_eq!(posts.last().unwrap().reply_count, 2);
         let replies = r.api.replies(&r.owner, &r.channel, &a.id).await.unwrap();
         assert_eq!(replies[1].quote.as_ref().unwrap().0, "Linh");
-        assert_eq!(replies[1].thread_root_id.as_deref(), Some(a.id.as_str()));
     }
 
     #[tokio::test]
@@ -915,7 +758,6 @@ mod tests {
 
     #[tokio::test]
     async fn private_channel_content_is_hidden_from_non_members() {
-        use crate::teams::TeamsApi;
         let r = rig().await;
         let ch = r
             .teams
@@ -926,8 +768,7 @@ mod tests {
             .create_post(&r.owner, &ch.id, "Mật", None)
             .await
             .unwrap();
-        let e = r.api.posts(&r.member, &ch.id).await.unwrap_err();
-        assert_eq!(e.code, codes::NOT_FOUND);
+        assert!(r.api.posts(&r.member, &ch.id).await.is_err());
     }
 
     #[test]

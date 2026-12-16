@@ -33,6 +33,7 @@ impl App {
         let t = Tokens::of(ui);
         let window_width = ui.ctx().content_rect().width();
         let narrow = window_width < COLLAPSE_WIDTH;
+        self.poll_sync_events();
         let store = self.sync.as_ref().map(|s| s.snapshot());
         let total_unread = store.as_ref().map_or(0, ChatStore::total_unread);
         let activity_unread = store.as_ref().map_or(0, |s| s.activity.unread);

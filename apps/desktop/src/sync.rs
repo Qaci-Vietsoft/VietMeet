@@ -5,7 +5,7 @@
 //! `GET /events?after=<cursor>` catch-up → drain buffer dropping `seq <= cursor`
 //! → gap detection on live events → FIFO outbox flush → exponential backoff with
 //! jitter) stays the same.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -156,6 +156,10 @@ pub struct ChatStore {
     pub notice: Option<String>,
     /// Activity feed and unread count (M5).
     pub activity: ActivityState,
+    /// Conversations that got an event since the UI last took them (open channels reload).
+    pub dirty_conversations: HashSet<String>,
+    /// A `team_upserted` or `team_removed` arrived since the UI last took it.
+    pub teams_dirty: bool,
 }
 
 impl ChatStore {
@@ -167,6 +171,8 @@ impl ChatStore {
             status: SyncStatus::Connecting,
             notice: None,
             activity: ActivityState::default(),
+            dirty_conversations: HashSet::new(),
+            teams_dirty: false,
         }
     }
 
@@ -293,6 +299,7 @@ impl ChatStore {
         if let Some(ls) = local_store {
             ls.upsert_conversation(conv);
         }
+        self.dirty_conversations.insert(conversation_id.to_owned());
         self.rebuild_order();
         ApplyOutcome::Applied
     }
@@ -322,6 +329,7 @@ impl ChatStore {
             ls.upsert_conversation(conv);
         }
         let cursor = conv.cursor;
+        self.dirty_conversations.insert(conversation_id.to_owned());
         self.rebuild_order();
         cursor
     }
@@ -761,6 +769,16 @@ fn apply_event_unchecked(
                 msg.pinned = pinned;
             }
         }
+        ConversationEvent::PostUpdated {
+            message_id,
+            replies_locked,
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                msg.replies_locked = replies_locked;
+            }
+        }
+        // Notes and links tabs arrive with task 7.3.
+        ConversationEvent::NoteUpdated { .. } | ConversationEvent::LinksChanged => {}
     }
 }
 
@@ -896,6 +914,16 @@ impl SyncSession {
 
     pub fn snapshot(&self) -> ChatStore {
         self.store.lock().unwrap().clone()
+    }
+
+    /// Take what changed since the last call: conversations with events, and whether the
+    /// teams changed. The UI reloads the open channel and the teams list from this.
+    pub fn take_dirty(&self) -> (HashSet<String>, bool) {
+        let mut store = self.store.lock().unwrap();
+        (
+            std::mem::take(&mut store.dirty_conversations),
+            std::mem::take(&mut store.teams_dirty),
+        )
     }
 
     pub fn clear_notice(&self) {
@@ -1333,6 +1361,10 @@ async fn handle_server_event(
         }
         ServerEvent::ActivityRead { ids, all } => {
             store.lock().unwrap().activity.apply_read(&ids, all);
+            repaint();
+        }
+        ServerEvent::TeamUpserted { .. } | ServerEvent::TeamRemoved { .. } => {
+            store.lock().unwrap().teams_dirty = true;
             repaint();
         }
         ServerEvent::Error { code } => {
@@ -2463,6 +2495,168 @@ mod tests {
         }
         async fn mark_all_activity_read(&self, token: &str) -> vietmeet_client::Result<()> {
             self.inner.mark_all_activity_read(token).await
+        }
+        async fn teams(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Team>> {
+            self.inner.teams(token).await
+        }
+        async fn create_team(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::CreateTeam,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::TeamDetail> {
+            self.inner.create_team(token, request).await
+        }
+        async fn team(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::TeamDetail> {
+            self.inner.team(token, id).await
+        }
+        async fn update_team(
+            &self,
+            token: &str,
+            id: &str,
+            request: vietmeet_client::v1::UpdateTeam,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::TeamDetail> {
+            self.inner.update_team(token, id, request).await
+        }
+        async fn add_team_member(
+            &self,
+            token: &str,
+            id: &str,
+            request: vietmeet_client::v1::AddTeamMember,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::TeamMember> {
+            self.inner.add_team_member(token, id, request).await
+        }
+        async fn set_team_role(
+            &self,
+            token: &str,
+            id: &str,
+            user_id: &str,
+            request: vietmeet_client::v1::UpdateTeamMember,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::TeamMember> {
+            self.inner.set_team_role(token, id, user_id, request).await
+        }
+        async fn remove_team_member(
+            &self,
+            token: &str,
+            id: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_team_member(token, id, user_id).await
+        }
+        async fn team_channels(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Channel>> {
+            self.inner.team_channels(token, id).await
+        }
+        async fn create_channel(
+            &self,
+            token: &str,
+            id: &str,
+            request: vietmeet_client::v1::CreateChannel,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Channel> {
+            self.inner.create_channel(token, id, request).await
+        }
+        async fn update_channel(
+            &self,
+            token: &str,
+            id: &str,
+            request: vietmeet_client::v1::UpdateChannel,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Channel> {
+            self.inner.update_channel(token, id, request).await
+        }
+        async fn delete_channel(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.delete_channel(token, id).await
+        }
+        async fn add_channel_members(
+            &self,
+            token: &str,
+            id: &str,
+            request: vietmeet_client::v1::AddMembers,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.add_channel_members(token, id, request).await
+        }
+        async fn remove_channel_member(
+            &self,
+            token: &str,
+            id: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_channel_member(token, id, user_id).await
+        }
+        async fn posts(
+            &self,
+            token: &str,
+            id: &str,
+            before: Option<u64>,
+            limit: Option<u32>,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Post>> {
+            self.inner.posts(token, id, before, limit).await
+        }
+        async fn post_replies(
+            &self,
+            token: &str,
+            id: &str,
+            message_id: &str,
+            after: Option<u64>,
+            limit: Option<u32>,
+        ) -> vietmeet_client::Result<Vec<Message>> {
+            self.inner
+                .post_replies(token, id, message_id, after, limit)
+                .await
+        }
+        async fn lock_replies(
+            &self,
+            token: &str,
+            message_id: &str,
+            locked: bool,
+        ) -> vietmeet_client::Result<Message> {
+            self.inner.lock_replies(token, message_id, locked).await
+        }
+        async fn note(
+            &self,
+            token: &str,
+            channel_id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Note> {
+            self.inner.note(token, channel_id).await
+        }
+        async fn put_note(
+            &self,
+            token: &str,
+            channel_id: &str,
+            request: vietmeet_client::v1::PutNote,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Note> {
+            self.inner.put_note(token, channel_id, request).await
+        }
+        async fn links(
+            &self,
+            token: &str,
+            channel_id: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::ChannelLink>> {
+            self.inner.links(token, channel_id).await
+        }
+        async fn add_link(
+            &self,
+            token: &str,
+            channel_id: &str,
+            request: vietmeet_client::v1::AddLink,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::ChannelLink> {
+            self.inner.add_link(token, channel_id, request).await
+        }
+        async fn delete_link(
+            &self,
+            token: &str,
+            channel_id: &str,
+            link_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.delete_link(token, channel_id, link_id).await
         }
     }
 

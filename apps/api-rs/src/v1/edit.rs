@@ -4,22 +4,49 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use serde::Deserialize;
 use vietmeet_core::v1::*;
 
 use super::{
     Body, FORBIDDEN, MESSAGE_NOT_FOUND, VERSION_CONFLICT, activity,
     chat::{active_members, begin_write, fan_out, load_message, record_quiet},
     identity::Auth,
-    parse_id,
+    parse_id, posts,
     rich::target,
 };
 use crate::{App, Error};
 
-pub(super) async fn edit(
+/// `PATCH /messages/{id}`: a new `body` (M3) or `replies_locked` (M7), not both.
+#[derive(Deserialize)]
+pub(super) struct Patch {
+    body: Option<String>,
+    replies_locked: Option<bool>,
+}
+
+pub(super) async fn patch(
     State(app): State<App>,
     auth: Auth,
     Path(id): Path<String>,
-    Body(request): Body<EditMessage>,
+    Body(request): Body<Patch>,
+) -> Result<Json<Message>, Error> {
+    match request {
+        Patch {
+            body: Some(body),
+            replies_locked: None,
+        } => edit(app, auth, id, EditMessage { body }).await,
+        Patch {
+            body: None,
+            replies_locked: Some(locked),
+        } => posts::lock(app, auth, id, locked).await,
+        _ => Err(Error::INVALID_REQUEST),
+    }
+}
+
+async fn edit(
+    app: App,
+    auth: Auth,
+    id: String,
+    request: EditMessage,
 ) -> Result<Json<Message>, Error> {
     let (_write, mut tx) = begin_write(&app, &auth).await?;
     let (target, _) = target(&mut tx, &auth, &id).await?;
@@ -96,7 +123,7 @@ pub(super) async fn delete(
         "UPDATE conversation_events SET payload = jsonb_set(payload, '{message}',
              (payload -> 'message') || jsonb_build_object(
                  'body', '', 'mentions', '[]'::jsonb, 'reactions', '[]'::jsonb,
-                 'attachments', '[]'::jsonb, 'deleted', true))
+                 'attachments', '[]'::jsonb, 'announcement_headline', null, 'deleted', true))
          WHERE conversation_id = $1 AND kind = 'message_created' AND payload #>> '{message,id}' = $2",
     )
     .bind(target.conversation)

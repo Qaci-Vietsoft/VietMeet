@@ -1127,3 +1127,36 @@ fn pinned_link_must_be_https_and_becomes_a_tab() {
     harness.run_steps(2);
     harness.get_by_role_and_label(Role::Button, "Mở trong trình duyệt");
 }
+
+#[test]
+fn channel_reloads_on_socket_events_from_other_devices() {
+    use crate::posts::{PostsApi, V1Posts};
+    let mut harness = open_general_channel();
+    let fake = harness.state().fake.clone();
+    let channel = app_mut(&mut harness).posts.channel.clone().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let api = V1Posts::new(fake.clone());
+    let token = rt.block_on(async {
+        fake.dev_sign_in(DevSignIn {
+            display_name: "Anh Nguyễn".into(),
+            email: "anh@example.test".into(),
+        })
+        .await
+        .unwrap()
+        .token
+    });
+    // A post, a lock and a note saved elsewhere reach the open channel without a manual reload.
+    let post = rt
+        .block_on(api.create_post(&token, &channel, "Từ máy khác", None))
+        .unwrap();
+    settle(&mut harness, |a| !a.posts.posts.is_empty());
+    harness.get_by_label("Từ máy khác");
+    rt.block_on(api.set_replies_locked(&token, &channel, &post.id, true))
+        .unwrap();
+    settle(&mut harness, |a| a.posts.posts[0].root.replies_locked);
+    rt.block_on(api.put_note(&token, &channel, "Ghi chú mới", 0))
+        .unwrap();
+    settle(&mut harness, |a| {
+        a.posts.note.as_ref().is_some_and(|n| n.version == 1)
+    });
+}

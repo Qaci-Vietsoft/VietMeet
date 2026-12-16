@@ -1,21 +1,15 @@
-//! Teams and channels adapter (M6).
+//! Teams and channels (M6): the UI-facing types and [`TeamsApi`], implemented over the M6
+//! routes of [`V1Client`] by [`V1Teams`] (the real server and `FakeV1Client` alike).
 //!
-//! `vietmeet-core` and `vietmeet-client` have no M6 types yet (the Backend M6 API is still to
-//! come), so the desktop keeps a thin adapter here that follows design.md §3.7: the types, the
-//! [`TeamsApi`] trait with the endpoints of §3.7, and [`FakeTeams`], an in-memory implementation
-//! used until the server routes exist. When they do, move the types to `vietmeet-core`, add an
-//! HTTP `TeamsApi`, and delete [`FakeTeams`]; the views and [`TeamsState`] stay as they are.
-//!
-//! A channel's `id` is the id of its conversation. [`FakeTeams`] backs each channel with a group
-//! chat in the V1 fake when the channel has at least three people (the fake's group minimum);
-//! smaller channels have no conversation, and the channel view says so.
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+//! A channel's `id` is the id of its conversation.
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use vietmeet_client::ApiError;
 use vietmeet_client::v1::{
-    Conversation, ConversationKind, CreateConversation, User, V1Client, codes,
+    self as api, AddTeamMember, CreateChannel, CreateTeam, TeamDetail, UpdateTeamMember, User,
+    V1Client, codes,
 };
 
 pub type Result<T> = std::result::Result<T, ApiError>;
@@ -119,105 +113,70 @@ pub trait TeamsApi: Send + Sync {
     async fn remove_member(&self, token: &str, team_id: &str, user_id: &str) -> Result<()>;
 }
 
-fn err(code: &str) -> ApiError {
-    ApiError { code: code.into() }
+fn from_core_role(role: api::TeamRole) -> TeamRole {
+    match role {
+        api::TeamRole::Owner => TeamRole::Owner,
+        api::TeamRole::Member => TeamRole::Member,
+    }
 }
 
-/// Lowercase, trimmed name used for the per-team uniqueness check (`name_key`).
-pub fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
+fn to_core_role(role: TeamRole) -> api::TeamRole {
+    match role {
+        TeamRole::Owner => api::TeamRole::Owner,
+        TeamRole::Member => api::TeamRole::Member,
+    }
 }
 
-struct FakeChannel {
-    channel: Channel,
-    members: HashSet<String>,
+fn team_of(detail: TeamDetail) -> Team {
+    Team {
+        id: detail.team.id,
+        name: detail.team.name,
+        description: detail.team.description,
+        members: detail
+            .members
+            .into_iter()
+            .map(|m| TeamMember {
+                user: m.user,
+                role: from_core_role(m.role),
+            })
+            .collect(),
+    }
 }
 
-struct FakeTeam {
-    team: Team,
-    channels: Vec<FakeChannel>,
+fn channel_of(channel: api::Channel) -> Channel {
+    Channel {
+        id: channel.id,
+        team_id: channel.team_id,
+        name: channel.name,
+        private: channel.private,
+        is_general: channel.is_general,
+    }
 }
 
-#[derive(Default)]
-struct FakeState {
-    teams: BTreeMap<String, FakeTeam>,
-    next: u64,
-}
-
-/// In-memory [`TeamsApi`] following §3.7. Identity and channel conversations come from `v1`.
-pub struct FakeTeams {
+/// [`TeamsApi`] over the M6 routes of a [`V1Client`].
+pub struct V1Teams {
     v1: Arc<dyn V1Client>,
-    state: Mutex<FakeState>,
-    /// Conversations created for channels, so the UI can register them with the sync session.
-    created: Mutex<HashMap<String, Conversation>>,
 }
 
-impl FakeTeams {
+impl V1Teams {
     pub fn new(v1: Arc<dyn V1Client>) -> Self {
-        Self {
-            v1,
-            state: Mutex::default(),
-            created: Mutex::default(),
-        }
-    }
-
-    /// Take the conversation made for channel `id`, if any (registered once by the UI).
-    pub fn take_conversation(&self, id: &str) -> Option<Conversation> {
-        self.created.lock().unwrap().remove(id)
-    }
-
-    /// The caller's role in the team of channel `channel_id`, when they can see the channel.
-    pub fn channel_role(&self, user_id: &str, channel_id: &str) -> Option<TeamRole> {
-        let state = self.state.lock().unwrap();
-        state.teams.values().find_map(|t| {
-            let channel = t.channels.iter().find(|c| c.channel.id == channel_id)?;
-            if !channel.members.contains(user_id) {
-                return None;
-            }
-            t.team.role_of(user_id)
-        })
-    }
-
-    /// Group chat for a channel; `None` below the three-person minimum of the V1 fake.
-    async fn back_channel(
-        &self,
-        token: &str,
-        title: &str,
-        member_ids: Vec<String>,
-    ) -> Option<Conversation> {
-        if member_ids.len() < 2 {
-            return None;
-        }
-        self.v1
-            .create_conversation(
-                token,
-                CreateConversation {
-                    kind: ConversationKind::Group,
-                    member_ids,
-                    title: Some(format!("# {title}")),
-                },
-            )
-            .await
-            .ok()
-    }
-
-    fn next_id(state: &mut FakeState, prefix: &str) -> String {
-        state.next += 1;
-        format!("{prefix}-{}", state.next)
+        Self { v1 }
     }
 }
 
 #[async_trait]
-impl TeamsApi for FakeTeams {
+impl TeamsApi for V1Teams {
     async fn teams(&self, token: &str) -> Result<Vec<Team>> {
-        let me = self.v1.me(token).await?;
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .teams
-            .values()
-            .filter(|t| t.team.role_of(&me.id).is_some())
-            .map(|t| t.team.clone())
-            .collect())
+        let mut teams = Vec::new();
+        for team in self.v1.teams(token).await? {
+            // A team can vanish between the list and the detail (removed meanwhile).
+            match self.v1.team(token, &team.id).await {
+                Ok(detail) => teams.push(team_of(detail)),
+                Err(e) if e.code == codes::TEAM_NOT_FOUND => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(teams)
     }
 
     async fn create_team(
@@ -226,69 +185,23 @@ impl TeamsApi for FakeTeams {
         name: &str,
         description: Option<&str>,
     ) -> Result<Team> {
-        let me = self.v1.me(token).await?;
-        let name = name.trim();
-        if name.is_empty() || name.contains('\0') || name.chars().count() > 80 {
-            return Err(err(codes::INVALID_REQUEST));
-        }
-        let team_id = {
-            let mut state = self.state.lock().unwrap();
-            Self::next_id(&mut state, "team")
-        };
-        let team = Team {
-            id: team_id.clone(),
-            name: name.to_owned(),
+        let request = CreateTeam {
+            name: name.trim().to_owned(),
             description: description
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .map(str::to_owned),
-            members: vec![TeamMember {
-                user: me.clone(),
-                role: TeamRole::Owner,
-            }],
         };
-        let general_id = match self.back_channel(token, GENERAL_NAME, vec![]).await {
-            Some(c) => c.summary.id,
-            None => {
-                let mut state = self.state.lock().unwrap();
-                Self::next_id(&mut state, "chan")
-            }
-        };
-        let general = FakeChannel {
-            channel: Channel {
-                id: general_id,
-                team_id: team_id.clone(),
-                name: GENERAL_NAME.into(),
-                private: false,
-                is_general: true,
-            },
-            members: HashSet::from([me.id]),
-        };
-        self.state.lock().unwrap().teams.insert(
-            team_id,
-            FakeTeam {
-                team: team.clone(),
-                channels: vec![general],
-            },
-        );
-        Ok(team)
+        self.v1.create_team(token, request).await.map(team_of)
     }
 
     async fn channels(&self, token: &str, team_id: &str) -> Result<Vec<Channel>> {
-        let me = self.v1.me(token).await?;
-        let state = self.state.lock().unwrap();
-        let team = state
-            .teams
-            .get(team_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if team.team.role_of(&me.id).is_none() {
-            return Err(err(codes::NOT_FOUND));
-        }
-        Ok(team
-            .channels
-            .iter()
-            .filter(|c| !c.channel.private || c.members.contains(&me.id))
-            .map(|c| c.channel.clone())
+        Ok(self
+            .v1
+            .team_channels(token, team_id)
+            .await?
+            .into_iter()
+            .map(channel_of)
             .collect())
     }
 
@@ -300,82 +213,15 @@ impl TeamsApi for FakeTeams {
         private: bool,
         member_ids: Vec<String>,
     ) -> Result<Channel> {
-        let me = self.v1.me(token).await?;
-        let name = name.trim();
-        if name.is_empty() || name.contains('\0') || name.chars().count() > 80 {
-            return Err(err(codes::INVALID_REQUEST));
-        }
-        let members: HashSet<String> = {
-            let state = self.state.lock().unwrap();
-            let team = state
-                .teams
-                .get(team_id)
-                .ok_or_else(|| err(codes::NOT_FOUND))?;
-            if team.team.role_of(&me.id).is_none() {
-                return Err(err(codes::NOT_FOUND));
-            }
-            if team
-                .channels
-                .iter()
-                .any(|c| name_key(&c.channel.name) == name_key(name))
-            {
-                return Err(err(codes::ALREADY_EXISTS));
-            }
-            let team_members: HashSet<&str> = team
-                .team
-                .members
-                .iter()
-                .map(|m| m.user.id.as_str())
-                .collect();
-            if private {
-                if !member_ids
-                    .iter()
-                    .all(|id| team_members.contains(id.as_str()))
-                {
-                    return Err(err(codes::INVALID_REQUEST));
-                }
-                member_ids
-                    .into_iter()
-                    .chain(std::iter::once(me.id.clone()))
-                    .collect()
-            } else {
-                team_members.into_iter().map(str::to_owned).collect()
-            }
-        };
-        let others: Vec<String> = members.iter().filter(|id| **id != me.id).cloned().collect();
-        let conversation = self.back_channel(token, name, others).await;
-        let mut state = self.state.lock().unwrap();
-        let id = match &conversation {
-            Some(c) => c.summary.id.clone(),
-            None => Self::next_id(&mut state, "chan"),
-        };
-        let channel = Channel {
-            id: id.clone(),
-            team_id: team_id.to_owned(),
-            name: name.to_owned(),
+        let request = CreateChannel {
+            name: name.trim().to_owned(),
             private,
-            is_general: false,
+            member_ids,
         };
-        // A concurrent create of the same name loses.
-        let team = state
-            .teams
-            .get_mut(team_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if team
-            .channels
-            .iter()
-            .any(|c| name_key(&c.channel.name) == name_key(name))
-        {
-            return Err(err(codes::ALREADY_EXISTS));
-        }
-        team.channels.push(FakeChannel {
-            channel: channel.clone(),
-            members,
-        });
-        if let Some(c) = conversation {
-            self.created.lock().unwrap().insert(id, c);
-        }
-        Ok(channel)
+        self.v1
+            .create_channel(token, team_id, request)
+            .await
+            .map(channel_of)
     }
 
     async fn add_member(
@@ -385,27 +231,14 @@ impl TeamsApi for FakeTeams {
         user_id: &str,
         role: TeamRole,
     ) -> Result<()> {
-        let me = self.v1.me(token).await?;
-        let user = self.v1.user(token, user_id).await?;
-        let mut state = self.state.lock().unwrap();
-        let team = state
-            .teams
-            .get_mut(team_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        match team.team.role_of(&me.id) {
-            Some(TeamRole::Owner) => {}
-            Some(TeamRole::Member) => return Err(err(codes::FORBIDDEN)),
-            None => return Err(err(codes::NOT_FOUND)),
-        }
-        if team.team.role_of(user_id).is_some() {
-            return Err(err(codes::ALREADY_EXISTS));
-        }
-        team.team.members.push(TeamMember { user, role });
-        // New members join the standard channels.
-        for c in team.channels.iter_mut().filter(|c| !c.channel.private) {
-            c.members.insert(user_id.to_owned());
-        }
-        Ok(())
+        let request = AddTeamMember {
+            user_id: user_id.to_owned(),
+            role: to_core_role(role),
+        };
+        self.v1
+            .add_team_member(token, team_id, request)
+            .await
+            .map(|_| ())
     }
 
     async fn set_role(
@@ -415,56 +248,17 @@ impl TeamsApi for FakeTeams {
         user_id: &str,
         role: TeamRole,
     ) -> Result<()> {
-        let me = self.v1.me(token).await?;
-        let mut state = self.state.lock().unwrap();
-        let team = state
-            .teams
-            .get_mut(team_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        match team.team.role_of(&me.id) {
-            Some(TeamRole::Owner) => {}
-            Some(TeamRole::Member) => return Err(err(codes::FORBIDDEN)),
-            None => return Err(err(codes::NOT_FOUND)),
-        }
-        let owners = team.team.owner_count();
-        let member = team
-            .team
-            .members
-            .iter_mut()
-            .find(|m| m.user.id == user_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if member.role == TeamRole::Owner && role == TeamRole::Member && owners == 1 {
-            return Err(err(LAST_OWNER));
-        }
-        member.role = role;
-        Ok(())
+        let request = UpdateTeamMember {
+            role: to_core_role(role),
+        };
+        self.v1
+            .set_team_role(token, team_id, user_id, request)
+            .await
+            .map(|_| ())
     }
 
     async fn remove_member(&self, token: &str, team_id: &str, user_id: &str) -> Result<()> {
-        let me = self.v1.me(token).await?;
-        let mut state = self.state.lock().unwrap();
-        let team = state
-            .teams
-            .get_mut(team_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        match team.team.role_of(&me.id) {
-            Some(TeamRole::Owner) => {}
-            Some(TeamRole::Member) if me.id == user_id => {}
-            Some(TeamRole::Member) => return Err(err(codes::FORBIDDEN)),
-            None => return Err(err(codes::NOT_FOUND)),
-        }
-        let target = team
-            .team
-            .role_of(user_id)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if target == TeamRole::Owner && team.team.owner_count() == 1 {
-            return Err(err(LAST_OWNER));
-        }
-        team.team.members.retain(|m| m.user.id != user_id);
-        for c in &mut team.channels {
-            c.members.remove(user_id);
-        }
-        Ok(())
+        self.v1.remove_team_member(token, team_id, user_id).await
     }
 }
 
@@ -475,7 +269,9 @@ pub fn error_text(error: &ApiError) -> &'static str {
         codes::FORBIDDEN => "Chỉ chủ nhóm mới thực hiện được thao tác này.",
         LAST_OWNER => "Nhóm phải có ít nhất một chủ nhóm.",
         codes::INVALID_REQUEST => "Thông tin không hợp lệ. Hãy kiểm tra tên.",
-        codes::NOT_FOUND => "Không tìm thấy nhóm hoặc kênh.",
+        codes::NOT_FOUND | codes::TEAM_NOT_FOUND | codes::CHANNEL_NOT_FOUND => {
+            "Không tìm thấy nhóm hoặc kênh."
+        }
         "transport_error" | "invalid_url" => {
             "Không kết nối được máy chủ VietMeet. Hãy kiểm tra mạng rồi thử lại."
         }
@@ -554,7 +350,7 @@ mod tests {
     use vietmeet_client::v1::{DevSignIn, FakeV1Client};
 
     struct Fixture {
-        api: FakeTeams,
+        api: V1Teams,
         an: (String, User),
         linh: (String, User),
         duc: (String, User),
@@ -581,7 +377,7 @@ mod tests {
         let linh = people.pop().unwrap();
         let an = people.pop().unwrap();
         Fixture {
-            api: FakeTeams::new(v1),
+            api: V1Teams::new(v1),
             an,
             linh,
             duc,
@@ -693,25 +489,5 @@ mod tests {
             .await
             .unwrap();
         assert!(f.api.teams(&f.an.0).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn channels_of_three_or_more_people_get_a_conversation() {
-        let f = fixture().await;
-        let team = f.api.create_team(&f.an.0, "Nhóm", None).await.unwrap();
-        for u in [&f.linh.1, &f.duc.1] {
-            f.api
-                .add_member(&f.an.0, &team.id, &u.id, TeamRole::Member)
-                .await
-                .unwrap();
-        }
-        let channel = f
-            .api
-            .create_channel(&f.an.0, &team.id, "Thiết kế", false, vec![])
-            .await
-            .unwrap();
-        let conv = f.api.take_conversation(&channel.id).unwrap();
-        assert_eq!(conv.summary.id, channel.id);
-        assert!(f.api.take_conversation(&channel.id).is_none());
     }
 }

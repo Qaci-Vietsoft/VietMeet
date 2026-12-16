@@ -21,6 +21,19 @@ pub fn is_reaction_emoji(emoji: &str) -> bool {
     REACTION_EMOJI.contains(&emoji)
 }
 
+/// Longest team or channel name, in characters.
+pub const MAX_NAME_CHARS: usize = 100;
+/// Longest team description, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 500;
+/// Longest announcement headline, in characters.
+pub const MAX_HEADLINE_CHARS: usize = 200;
+/// Largest channel note in bytes.
+pub const MAX_NOTE_BYTES: usize = 64 * 1024;
+/// Longest pinned link URL in bytes.
+pub const MAX_URL_BYTES: usize = 2048;
+/// Name of the channel every team starts with.
+pub const GENERAL_CHANNEL: &str = "Chung";
+
 /// WebSocket close code sent when the session is revoked or signed out.
 pub const CLOSE_SESSION_REVOKED: u16 = 4401;
 
@@ -33,6 +46,10 @@ pub mod codes {
     pub const USER_NOT_FOUND: &str = "user_not_found";
     pub const CONVERSATION_NOT_FOUND: &str = "conversation_not_found";
     pub const MESSAGE_NOT_FOUND: &str = "message_not_found";
+    pub const TEAM_NOT_FOUND: &str = "team_not_found";
+    pub const CHANNEL_NOT_FOUND: &str = "channel_not_found";
+    pub const LAST_OWNER: &str = "last_owner";
+    pub const REPLIES_LOCKED: &str = "replies_locked";
     pub const ALREADY_EXISTS: &str = "already_exists";
     pub const VERSION_CONFLICT: &str = "version_conflict";
     pub const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
@@ -214,7 +231,20 @@ impl SendMessage {
             && !body.trim().is_empty()
             && body.len() <= MAX_BODY_BYTES
             && !body.contains('\0')
+            && self
+                .announcement_headline
+                .as_deref()
+                .is_none_or(|headline| clean_headline(headline).is_some())
     }
+}
+
+/// An announcement headline after trimming, if it is valid (`400 invalid_request` otherwise).
+pub fn clean_headline(headline: &str) -> Option<&str> {
+    let headline = headline.trim();
+    (!headline.is_empty()
+        && headline.chars().count() <= MAX_HEADLINE_CHARS
+        && !headline.contains('\0'))
+    .then_some(headline)
 }
 
 /// `PATCH /messages/{id}` body.
@@ -319,6 +349,18 @@ pub enum ConversationEvent {
         pinned: bool,
         by: String,
     },
+    /// M7: a post's reply lock changed.
+    PostUpdated {
+        message_id: String,
+        replies_locked: bool,
+    },
+    /// M7: the channel note was saved as `version`.
+    NoteUpdated {
+        version: u64,
+        updated_by: String,
+    },
+    /// M7: a link was pinned or removed; reload `GET /channels/{id}/links`.
+    LinksChanged,
 }
 
 /// Item of `GET /conversations/{id}/events`.
@@ -360,6 +402,15 @@ pub enum ServerEvent {
         ids: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+    },
+    /// The team changed for this user: created, renamed, membership, role or channels (M6).
+    /// `role` is the recipient's own.
+    TeamUpserted {
+        team: Box<Team>,
+    },
+    /// The user is no longer in the team (M6).
+    TeamRemoved {
+        team_id: String,
     },
     Error {
         code: String,
@@ -491,4 +542,186 @@ pub struct ActivityItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnreadCount {
     pub count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamRole {
+    Owner,
+    Member,
+}
+
+/// A team as the signed-in user sees it (M6). `role` is the viewer's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub role: TeamRole,
+    pub member_count: u32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub user: User,
+    pub role: TeamRole,
+}
+
+/// `GET /teams/{id}`: the team and its members, owners first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamDetail {
+    #[serde(flatten)]
+    pub team: Team,
+    pub members: Vec<TeamMember>,
+}
+
+/// A team or channel name after trimming, if it is valid (`400 invalid_request` otherwise).
+pub fn clean_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && !name.contains('\0'))
+        .then_some(name)
+}
+
+/// `POST /teams` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTeam {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `PATCH /teams/{id}` body; at least one field. An empty `description` clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTeam {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `POST /teams/{id}/members` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddTeamMember {
+    pub user_id: String,
+    pub role: TeamRole,
+}
+
+/// `PATCH /teams/{id}/members/{user_id}` body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTeamMember {
+    pub role: TeamRole,
+}
+
+/// A channel the viewer can see. `id` is the id of its conversation (kind `channel`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub team_id: String,
+    pub name: String,
+    pub private: bool,
+    pub is_general: bool,
+}
+
+/// `POST /teams/{id}/channels` body. `member_ids` only matters for a private channel
+/// (the creator is always in it; every id must be a team member).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateChannel {
+    pub name: String,
+    #[serde(default)]
+    pub private: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_ids: Vec<String>,
+}
+
+/// `PATCH /channels/{id}` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateChannel {
+    pub name: String,
+}
+
+/// `PATCH /messages/{id}` body to lock or unlock replies to a post (M7). It cannot be
+/// combined with [`EditMessage`]'s `body`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockReplies {
+    pub replies_locked: bool,
+}
+
+/// A channel post with the start of its thread (M7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub root: Message,
+    /// Replies that are not deleted.
+    pub reply_count: u32,
+    /// The latest replies that are not deleted, oldest first (up to 2).
+    pub last_replies: Vec<Message>,
+    /// `seq` of the newest message of the thread (the post or its latest reply);
+    /// `before` of `GET /conversations/{id}/posts` is this number.
+    pub last_activity_seq: u64,
+    pub last_activity_at: String,
+}
+
+/// The channel's Markdown note. A channel that was never edited has version 0 and an empty body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub body: String,
+    pub version: u64,
+    pub updated_by: Option<UserRef>,
+    pub updated_at: Option<String>,
+}
+
+/// `PUT /channels/{id}/note` body. `base_version` is the version the edit started from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutNote {
+    pub body: String,
+    pub base_version: u64,
+}
+
+impl PutNote {
+    /// `400 invalid_request` otherwise. An empty note is allowed.
+    pub fn is_valid(&self) -> bool {
+        self.body.len() <= MAX_NOTE_BYTES && !self.body.contains('\0')
+    }
+}
+
+/// A link pinned as a tab of a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelLink {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub created_by: UserRef,
+    pub created_at: String,
+}
+
+/// `POST /channels/{id}/links` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddLink {
+    pub title: String,
+    pub url: String,
+}
+
+impl AddLink {
+    /// The title and URL after trimming, if both are valid (`400 invalid_request` otherwise).
+    pub fn cleaned(&self) -> Option<(&str, &str)> {
+        let title = clean_name(&self.title)?;
+        let url = self.url.trim();
+        is_https_url(url).then_some((title, url))
+    }
+}
+
+/// Whether `url` is an absolute `https://` URL with a host, no spaces or control characters.
+pub fn is_https_url(url: &str) -> bool {
+    let Some(scheme) = url.get(..8) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https://") || url.len() > MAX_URL_BYTES {
+        return false;
+    }
+    let rest = &url[8..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    !host.is_empty()
+        && !host.starts_with(':')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }

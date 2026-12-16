@@ -44,13 +44,13 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 6. M6 — Teams and channels (9.4)
 
 - [ ] 6.1 T: scenario tests for Create a team, Team membership and roles, Standard channels, Private channels
-- [ ] 6.2 B: teams, members, channels, visibility rules; integration tests
+- [x] 6.2 B: teams, members, channels, visibility rules; integration tests
 - [x] 6.3 F: Teams list, dialogs, member management, channel view; unit tests
 
 ## 7. M7 — Posts, Notes, links (9.4)
 
 - [ ] 7.1 T: scenario tests for Threaded channel posts, Announcements, Lock replies, Channel Notes tab, Pinned links
-- [ ] 7.2 B: posts, replies, lock, notes, links; integration tests
+- [x] 7.2 B: posts, replies, lock, notes, links; integration tests
 - [x] 7.3 F: Posts tab, announcement composer, Notes editor, link tabs; unit tests
 
 ## 8. M8 — Meetings and calendar (9.5)
