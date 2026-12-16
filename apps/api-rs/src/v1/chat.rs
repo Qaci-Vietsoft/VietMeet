@@ -12,9 +12,9 @@ use vietmeet_core::v1::*;
 
 use super::{
     Body, CONVERSATION_NOT_FOUND, FORBIDDEN, INVALID_TOKEN, LIMIT_REACHED, Params, USER_NOT_FOUND,
-    cursor,
+    activity, cursor,
     identity::{Auth, find_user},
-    limit, parse_id,
+    limit, parse_id, posts,
     socket::{Hub, Push},
 };
 use crate::{App, Error};
@@ -50,7 +50,7 @@ pub(super) const MESSAGE: &str = "
                 'excerpt', CASE WHEN r.deleted_at IS NULL THEN left(r.body, 160) ELSE '' END,
                 'deleted', r.deleted_at IS NOT NULL)
             FROM chat.messages r JOIN users ru ON ru.id = r.author_id WHERE r.id = m.reply_to_id),
-        'thread_root_id', NULL,
+        'thread_root_id', m.thread_root_id,
         'mentions', CASE WHEN m.deleted_at IS NULL THEN coalesce(
             (SELECT jsonb_agg(mm.user_id ORDER BY mm.user_id) FROM message_mentions mm
              WHERE mm.message_id = m.id), '[]'::jsonb) ELSE '[]'::jsonb END,
@@ -62,8 +62,9 @@ pub(super) const MESSAGE: &str = "
             '[]'::jsonb) ELSE '[]'::jsonb END,
         'pinned', m.deleted_at IS NULL
                   AND EXISTS (SELECT 1 FROM message_pins p WHERE p.message_id = m.id),
-        'attachments', '[]'::jsonb, 'announcement_headline', NULL,
-        'replies_locked', false, 'edited_at', m.edited_at, 'deleted', m.deleted_at IS NOT NULL,
+        'attachments', '[]'::jsonb,
+        'announcement_headline', CASE WHEN m.deleted_at IS NULL THEN m.announcement_headline END,
+        'replies_locked', m.replies_locked, 'edited_at', m.edited_at, 'deleted', m.deleted_at IS NOT NULL,
         'created_at', m.created_at)
     FROM chat.messages m JOIN users u ON u.id = m.author_id
     WHERE m.conversation_id = $2";
@@ -151,7 +152,7 @@ pub(super) fn conversation_id(id: &str) -> Result<Uuid, Error> {
     parse_id(id, CONVERSATION_NOT_FOUND)
 }
 
-async fn summary(
+pub(super) async fn summary(
     db: &mut PgConnection,
     id: Uuid,
     user: Uuid,
@@ -250,7 +251,10 @@ pub(super) async fn active_members(db: &mut PgConnection, id: Uuid) -> Result<Ve
     .await?)
 }
 
-async fn upserts(db: &mut PgConnection, id: Uuid) -> Result<Vec<(Uuid, ServerEvent)>, Error> {
+pub(super) async fn upserts(
+    db: &mut PgConnection,
+    id: Uuid,
+) -> Result<Vec<(Uuid, ServerEvent)>, Error> {
     // Produce personalized summaries in a single query.
     let sql = format!("{SUMMARY} AND c.id = $1");
     let rows = sqlx::query_as::<_, (Uuid, SqlJson<ConversationSummary>)>(&sql)
@@ -282,7 +286,12 @@ fn member_ids(ids: Vec<String>) -> Result<BTreeSet<Uuid>, Error> {
         .collect()
 }
 
-async fn join(db: &mut PgConnection, id: Uuid, user: Uuid, role: &str) -> Result<bool, Error> {
+pub(super) async fn join(
+    db: &mut PgConnection,
+    id: Uuid,
+    user: Uuid,
+    role: &str,
+) -> Result<bool, Error> {
     let result = sqlx::query(
         "INSERT INTO conversation_members (conversation_id, user_id, role)
          VALUES ($1, $2, $3) ON CONFLICT (conversation_id, user_id)
@@ -303,7 +312,7 @@ pub(super) async fn list(
     Params(page): Params<Page>,
 ) -> Result<Json<Vec<ConversationSummary>>, Error> {
     let sql = format!(
-        "{SUMMARY} AND m.user_id = $1 AND c.org_id = $2 AND c.kind IN ('direct', 'group')
+        "{SUMMARY} AND m.user_id = $1 AND c.org_id = $2 AND c.kind IN ('direct', 'group', 'channel', 'meeting')
          ORDER BY c.activity_at DESC, c.id LIMIT $3"
     );
     let rows = sqlx::query_as::<_, (Uuid, SqlJson<ConversationSummary>)>(&sql)
@@ -605,7 +614,7 @@ pub(super) async fn send(
 ) -> Result<(StatusCode, Json<Message>), Error> {
     let id = conversation_id(&id)?;
     let (_write, mut tx) = begin_write(&app, &auth).await?;
-    access(&mut tx, &auth, id, true).await?;
+    let member = access(&mut tx, &auth, id, true).await?;
     if !request.is_valid() {
         return Err(Error::INVALID_REQUEST);
     }
@@ -636,6 +645,7 @@ pub(super) async fn send(
             Some(reply)
         }
     };
+    let thread_root = posts::thread_of(&mut tx, &auth, id, &member.kind, &request).await?;
     // Ids that are not valid or not current members are dropped, not rejected.
     let mentioned: Vec<Uuid> = request
         .mentions
@@ -652,15 +662,18 @@ pub(super) async fn send(
     .await?;
     let seq = next_seq(&mut tx, id).await?;
     let message_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO chat.messages (conversation_id, seq, author_id, client_id, body, reply_to_id)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO chat.messages (conversation_id, seq, author_id, client_id, body, reply_to_id,
+             thread_root_id, announcement_headline)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
     .bind(id)
     .bind(seq)
     .bind(auth.user_id)
     .bind(request.client_id)
-    .bind(request.body)
+    .bind(&request.body)
     .bind(reply_to)
+    .bind(thread_root)
+    .bind(request.announcement_headline.as_deref().map(str::trim))
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
@@ -671,6 +684,42 @@ pub(super) async fn send(
     .bind(&mentions)
     .execute(&mut *tx)
     .await?;
+    // Activity: a mention wins over a reply for the same person; never for the author.
+    let mut items: Vec<activity::New> = mentions
+        .iter()
+        .map(|&user| activity::New {
+            user,
+            kind: ActivityKind::Mention,
+            actor: auth.user_id,
+            conversation: id,
+            message: message_id,
+            emoji: None,
+            body: &request.body,
+        })
+        .collect();
+    if let Some(reply) = reply_to {
+        let replied: Option<Uuid> = sqlx::query_scalar(
+            "SELECT m.author_id FROM chat.messages m
+             JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+                 AND cm.user_id = m.author_id AND cm.left_at IS NULL
+             WHERE m.id = $1",
+        )
+        .bind(reply)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(user) = replied.filter(|user| !mentions.contains(user)) {
+            items.push(activity::New {
+                user,
+                kind: ActivityKind::Reply,
+                actor: auth.user_id,
+                conversation: id,
+                message: message_id,
+                emoji: None,
+                body: &request.body,
+            });
+        }
+    }
+    let notifications = activity::create(&mut tx, items).await?;
     let message = load_message(&mut tx, auth.user_id, id, message_id).await?;
     // The stored event is the same for every member, so `mine` stays false in it.
     let shared = load_message(&mut tx, Uuid::nil(), id, message_id).await?;
@@ -686,6 +735,7 @@ pub(super) async fn send(
     let members = active_members(&mut tx, id).await?;
     tx.commit().await?;
     fan_out(&app, members, event);
+    activity::publish(&app, notifications);
     Ok((StatusCode::CREATED, Json(message)))
 }
 

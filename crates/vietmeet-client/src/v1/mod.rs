@@ -72,6 +72,143 @@ pub trait V1Client: Send + Sync {
     ) -> Result<Message>;
     /// `DELETE /messages/{id}`: author only, idempotent.
     async fn delete_message(&self, token: &str, message_id: &str) -> Result<()>;
+    /// `GET /search`: only chats the caller is a member of. `q` is at least
+    /// [`MIN_SEARCH_CHARS`] characters after trimming (`invalid_request` otherwise).
+    async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
+    /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.
+    async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>>;
+    /// `GET /activity/unread-count`.
+    async fn activity_unread_count(&self, token: &str) -> Result<UnreadCount>;
+    /// `POST /activity/{id}/read`: idempotent; `not_found` for an item of someone else.
+    async fn mark_activity_read(&self, token: &str, id: &str) -> Result<()>;
+    /// `POST /activity/read-all`.
+    async fn mark_all_activity_read(&self, token: &str) -> Result<()>;
+    /// `GET /teams`: the teams the caller is in.
+    async fn teams(&self, token: &str) -> Result<Vec<Team>>;
+    /// `POST /teams`: the caller becomes owner; the team starts with a `Chung` channel.
+    async fn create_team(&self, token: &str, request: CreateTeam) -> Result<TeamDetail>;
+    async fn team(&self, token: &str, id: &str) -> Result<TeamDetail>;
+    /// `PATCH /teams/{id}`: owners only (`forbidden`).
+    async fn update_team(&self, token: &str, id: &str, request: UpdateTeam) -> Result<TeamDetail>;
+    /// `POST /teams/{id}/members`: owners only; `already_exists` for a current member.
+    async fn add_team_member(
+        &self,
+        token: &str,
+        id: &str,
+        request: AddTeamMember,
+    ) -> Result<TeamMember>;
+    /// `PATCH /teams/{id}/members/{user_id}`: owners only; `last_owner` when demoting the last owner.
+    async fn set_team_role(
+        &self,
+        token: &str,
+        id: &str,
+        user_id: &str,
+        request: UpdateTeamMember,
+    ) -> Result<TeamMember>;
+    /// `DELETE /teams/{id}/members/{user_id}`: owners remove anyone, a member only themself
+    /// (`me` is the caller); `last_owner` for the last owner.
+    async fn remove_team_member(&self, token: &str, id: &str, user_id: &str) -> Result<()>;
+    /// `GET /teams/{id}/channels`: the channels the caller can see.
+    async fn team_channels(&self, token: &str, id: &str) -> Result<Vec<Channel>>;
+    /// `POST /teams/{id}/channels`: any team member; `already_exists` for a taken name.
+    async fn create_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: CreateChannel,
+    ) -> Result<Channel>;
+    /// `PATCH /channels/{id}`: rename (channel owner, or team owner for a standard channel).
+    async fn update_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: UpdateChannel,
+    ) -> Result<Channel>;
+    /// `DELETE /channels/{id}`: same rule as rename; the general channel cannot be deleted.
+    async fn delete_channel(&self, token: &str, id: &str) -> Result<()>;
+    /// `POST /channels/{id}/members`: private channels, by their owner, team members only.
+    async fn add_channel_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()>;
+    /// `DELETE /channels/{id}/members/{user_id}`: private channels; `me` leaves.
+    async fn remove_channel_member(&self, token: &str, id: &str, user_id: &str) -> Result<()>;
+    /// `GET /conversations/{id}/posts`: channel posts, most recently active first. `before` is
+    /// the `last_activity_seq` of the last post of the previous page.
+    async fn posts(
+        &self,
+        token: &str,
+        id: &str,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Post>>;
+    /// `GET /conversations/{id}/posts/{message_id}/replies`: oldest first; `after` is a `seq`.
+    async fn post_replies(
+        &self,
+        token: &str,
+        id: &str,
+        message_id: &str,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<Message>>;
+    /// `PATCH /messages/{id} { replies_locked }`: the post's author or a team owner.
+    async fn lock_replies(&self, token: &str, message_id: &str, locked: bool) -> Result<Message>;
+    /// `GET /channels/{id}/note`.
+    async fn note(&self, token: &str, channel_id: &str) -> Result<Note>;
+    /// `PUT /channels/{id}/note`: `version_conflict` unless `base_version` is the current
+    /// version; reload with [`V1Client::note`] then.
+    async fn put_note(&self, token: &str, channel_id: &str, request: PutNote) -> Result<Note>;
+    /// `GET /channels/{id}/links`, oldest first.
+    async fn links(&self, token: &str, channel_id: &str) -> Result<Vec<ChannelLink>>;
+    /// `POST /channels/{id}/links`: `invalid_request` unless the URL is `https://`.
+    async fn add_link(
+        &self,
+        token: &str,
+        channel_id: &str,
+        request: AddLink,
+    ) -> Result<ChannelLink>;
+    /// `DELETE /channels/{id}/links/{link_id}`: `not_found` for an unknown link.
+    async fn delete_link(&self, token: &str, channel_id: &str, link_id: &str) -> Result<()>;
+    /// `POST /meetings`: Meet now or schedule. The caller is the organizer. Meeting chat is the
+    /// conversation `conversation_id` (kind `meeting`).
+    async fn create_meeting(&self, token: &str, request: CreateMeeting) -> Result<MeetingDetail>;
+    /// `GET /meetings`: the meetings the caller organizes or is invited to (the Lịch tab),
+    /// cancelled ones included, oldest start first.
+    async fn meetings(&self, token: &str, query: MeetingQuery) -> Result<Vec<MeetingDetail>>;
+    /// `GET /meetings/{code}`: any signed-in member of the organisation who has the code;
+    /// `room_not_found` otherwise. `invitees` is empty for people who are not in the circle.
+    async fn meeting(&self, token: &str, code: &str) -> Result<MeetingDetail>;
+    /// `PATCH /meetings/{code}`: organizer only (`forbidden`); `meeting_cancelled` when cancelled.
+    async fn update_meeting(
+        &self,
+        token: &str,
+        code: &str,
+        request: UpdateMeeting,
+    ) -> Result<MeetingDetail>;
+    /// `DELETE /meetings/{code}`: organizer only; cancels (idempotent) and disconnects everyone.
+    async fn cancel_meeting(&self, token: &str, code: &str) -> Result<()>;
+    /// `POST /meetings/{code}/join`: media credentials, or a place in the lobby. The caller's
+    /// answer to a lobby ticket arrives as `lobby_decision`; joining again after an admit also
+    /// returns credentials.
+    async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult>;
+    /// `POST /meetings/{code}/leave`: leave, or stop waiting in the lobby. Idempotent.
+    async fn leave_meeting(&self, token: &str, code: &str) -> Result<()>;
+    /// `GET /meetings/{code}/participants`: people in the meeting (and the lobby, for the
+    /// organizer and co-hosts), organizer first. `forbidden` unless the caller is admitted.
+    async fn meeting_participants(&self, token: &str, code: &str) -> Result<Vec<Participant>>;
+    /// `POST /meetings/{code}/participants/{id}/admit`: organizer or co-host.
+    async fn admit_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant>;
+    /// `POST /meetings/{code}/participants/{id}/deny`: organizer or co-host.
+    async fn deny_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant>;
+    /// `PATCH /meetings/{code}/participants/{id}`: organizer or co-host; only the organizer makes
+    /// or unmakes co-hosts; `organizer` cannot be assigned.
+    async fn set_participant_role(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        role: MeetingRole,
+    ) -> Result<Participant>;
+    /// `DELETE /meetings/{code}/participants/{id}`: organizer or co-host removes someone; they
+    /// pass the lobby to come back.
+    async fn remove_participant(&self, token: &str, code: &str, id: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

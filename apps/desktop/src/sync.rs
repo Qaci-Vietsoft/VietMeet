@@ -756,6 +756,16 @@ fn apply_event_unchecked(
                 msg.pinned = pinned;
             }
         }
+        ConversationEvent::PostUpdated {
+            message_id,
+            replies_locked,
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                msg.replies_locked = replies_locked;
+            }
+        }
+        // Notes and links tabs arrive with task 7.3.
+        ConversationEvent::NoteUpdated { .. } | ConversationEvent::LinksChanged => {}
     }
 }
 
@@ -1269,6 +1279,15 @@ async fn handle_server_event(
             drop(st);
             repaint();
         }
+        // Activity UI arrives with task 5.3.
+        ServerEvent::ActivityCreated { .. } | ServerEvent::ActivityRead { .. } => {}
+        // Teams UI arrives with task 6.3.
+        ServerEvent::TeamUpserted { .. } | ServerEvent::TeamRemoved { .. } => {}
+        // Lịch and meeting UI arrive with the Frontend M8/M9 tasks.
+        ServerEvent::MeetingUpdated { .. }
+        | ServerEvent::LobbyChanged { .. }
+        | ServerEvent::LobbyDecision { .. }
+        | ServerEvent::ParticipantChanged { .. } => {}
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }

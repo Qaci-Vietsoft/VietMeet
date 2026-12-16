@@ -1,16 +1,18 @@
+use std::net::SocketAddr;
+
 use axum::{
     Json,
-    extract::{FromRequestParts, Path, State},
-    http::{StatusCode, header::AUTHORIZATION, request::Parts},
+    extract::{ConnectInfo, FromRequestParts, Path, State},
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION, request::Parts},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use sqlx::{PgConnection, PgPool, types::Json as SqlJson};
 use uuid::Uuid;
-use vietmeet_core::v1::{DevSignIn, Session, User, codes};
+use vietmeet_core::v1::{DevSignIn, INVITE_CODE_HEADER, Session, User, codes};
 
 use super::{
-    Body, INVALID_TOKEN, Params, USER_NOT_FOUND, limit, parse_id,
+    Body, FORBIDDEN, INVALID_TOKEN, Params, RATE_LIMITED, USER_NOT_FOUND, limit, parse_id,
     socket::{Hub, Push},
 };
 use crate::{App, Error};
@@ -69,13 +71,35 @@ impl Auth {
 // Receive the rejection as a value so the disabled route returns 404 even on a malformed body.
 pub(super) async fn dev_sign_in(
     State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     payload: Result<Body<DevSignIn>, Error>,
 ) -> Result<Json<Session>, Error> {
     if !app.dev_auth {
         return Err(Error(StatusCode::NOT_FOUND, codes::NOT_FOUND));
     }
+    let gated = app.gate.enabled();
+    if gated
+        && !app
+            .gate
+            .allow(&format!("ip:{}", app.gate.client_ip(peer, &headers)))
+    {
+        return Err(RATE_LIMITED);
+    }
     let Body(request) = payload?;
     let (name, email) = request.normalized().ok_or(Error::INVALID_REQUEST)?;
+    if gated {
+        // Count the attempt before the code check so guesses against one account are limited too.
+        if !app.gate.allow(&format!("email:{email}")) {
+            return Err(RATE_LIMITED);
+        }
+        let offered = headers
+            .get(INVITE_CODE_HEADER)
+            .and_then(|value| value.to_str().ok());
+        if !app.gate.code_matches(offered) {
+            return Err(FORBIDDEN);
+        }
+    }
 
     let mut tx = app.pool.begin().await?;
     let org_id: Uuid = sqlx::query_scalar(

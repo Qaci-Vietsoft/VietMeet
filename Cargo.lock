@@ -151,10 +151,13 @@ name = "api-rs"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "jsonwebtoken",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
+ "subtle",
  "tokio",
  "uuid",
  "vietmeet-core",
@@ -5937,6 +5940,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
+ "jsonwebtoken",
  "reqwest",
  "serde",
  "serde_json",
