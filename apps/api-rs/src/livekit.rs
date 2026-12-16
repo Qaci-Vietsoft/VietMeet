@@ -11,7 +11,7 @@ use vietmeet_core::v1::MeetingRole;
 use crate::Error;
 
 /// Token lifetime. The client connects right after receiving it.
-const TOKEN_TTL_SECS: u64 = 300;
+const TOKEN_TTL_SECS: u64 = 120;
 const ADMIN_TTL_SECS: u64 = 60;
 
 pub(crate) struct LiveKit {

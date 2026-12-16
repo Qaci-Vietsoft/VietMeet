@@ -853,7 +853,7 @@ pub struct MeetingDetail {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinMeeting {}
 
-/// Media credentials for one device. The LiveKit token expires after five minutes.
+/// Media credentials for one device. The LiveKit token expires after two minutes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Joined {
     pub participant_id: String,
