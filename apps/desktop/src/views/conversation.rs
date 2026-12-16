@@ -14,12 +14,12 @@ use crate::icons::Icon;
 use crate::markdown::{
     active_mention_query, extract_mentions, fold_vi, insert_mention, render_markdown,
 };
-use crate::rich_client::REACTION_EMOJIS;
 use crate::sync::{ChatStore, ConversationState, PendingMessage, PendingState, SyncStatus};
 use crate::theme::{Tokens, ds};
 use crate::views::chat_panel::ime_composer;
 use crate::views::shell::empty_state;
 use crate::widgets::{Tone, banner, initials, secondary_button};
+use vietmeet_client::v1::REACTION_EMOJI;
 
 enum MessageAction {
     ToggleReaction { message_id: String, emoji: String },
@@ -1007,8 +1007,8 @@ fn message_bubble(
                                 .inner_margin(Margin::symmetric(6, 4))
                                 .show(ui, |ui| {
                                     ui.horizontal_wrapped(|ui| {
-                                        for emoji in REACTION_EMOJIS {
-                                            if ui.small_button(*emoji).clicked() {
+                                        for emoji in REACTION_EMOJI {
+                                            if ui.small_button(emoji).clicked() {
                                                 actions.push(MessageAction::ToggleReaction {
                                                     message_id: msg.id.clone(),
                                                     emoji: (*emoji).to_owned(),

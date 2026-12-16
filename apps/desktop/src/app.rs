@@ -22,7 +22,6 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
-use crate::rich_client::{FakeRichClient, HttpRichClient, RichChatClient};
 use crate::sync::{BackoffConfig, SyncSession};
 use crate::views::new_chat::NewChatDialog;
 use crate::widgets::Textures;
@@ -113,7 +112,6 @@ pub struct App {
     runtime: Runtime,
     client: Arc<dyn MeetingClient>,
     v1: Arc<dyn V1Client>,
-    rich: Arc<dyn RichChatClient>,
     pub config: Config,
     pub settings: Settings,
     saved: Settings,
@@ -216,11 +214,6 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
-        let rich: Arc<dyn RichChatClient> = if config.fake {
-            Arc::new(FakeRichClient::default())
-        } else {
-            Arc::new(HttpRichClient::new(&config.api_url))
-        };
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
         if let Some(name) = &config.name {
@@ -245,7 +238,6 @@ impl App {
             runtime,
             client,
             v1,
-            rich,
             code_input: config.room.clone().unwrap_or_default(),
             autojoin: config.autojoin,
             config,
@@ -769,7 +761,6 @@ impl App {
                             let sync = SyncSession::start_full(
                                 self.runtime.handle(),
                                 self.v1.clone(),
-                                self.rich.clone(),
                                 session.token.clone(),
                                 session.user.clone(),
                                 self.repaint.clone(),

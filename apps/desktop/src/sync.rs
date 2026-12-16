@@ -9,17 +9,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::Utc;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 use vietmeet_client::v1::{
     CLOSE_SESSION_REVOKED, Conversation, ConversationEvent, ConversationKind, ConversationSummary,
-    Event, Message, MessagePreview, MessageQuote, ReactionCount, ReadCursor, SendMessage,
-    ServerEvent, User, V1Client, codes,
+    EditMessage, Event, Message, MessagePreview, MessageQuote, ReactionCount, ReadCursor,
+    SendMessage, ServerEvent, User, V1Client, codes,
 };
 
 use crate::local_store::LocalStore;
 use crate::media::session::Repaint;
-use crate::rich_client::{FakeRichClient, RichChatClient};
 
 /// Page size used for `GET /conversations/{id}/events?after=<cursor>`.
 const EVENTS_PAGE_LIMIT: u32 = 200;
@@ -723,10 +723,14 @@ fn apply_event_unchecked(
             if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
                 let mine = user_id == me_id;
                 match msg.reactions.iter().position(|r| r.emoji == emoji) {
+                    // My own change is applied optimistically; the echo must not count twice.
                     Some(at) if added => {
-                        msg.reactions[at].count += 1;
+                        if !(mine && msg.reactions[at].mine) {
+                            msg.reactions[at].count += 1;
+                        }
                         msg.reactions[at].mine |= mine;
                     }
+                    Some(at) if mine && !msg.reactions[at].mine => {}
                     Some(at) => {
                         msg.reactions[at].count = msg.reactions[at].count.saturating_sub(1);
                         if mine {
@@ -824,27 +828,6 @@ impl SyncSession {
         Self::start_full(
             runtime,
             client,
-            Arc::new(FakeRichClient::default()),
-            token,
-            me,
-            repaint,
-            BackoffConfig::default(),
-            None,
-        )
-    }
-
-    pub fn start_with_rich(
-        runtime: &Handle,
-        client: Arc<dyn V1Client>,
-        rich: Arc<dyn RichChatClient>,
-        token: String,
-        me: User,
-        repaint: Repaint,
-    ) -> Self {
-        Self::start_full(
-            runtime,
-            client,
-            rich,
             token,
             me,
             repaint,
@@ -861,23 +844,13 @@ impl SyncSession {
         repaint: Repaint,
         backoff: BackoffConfig,
     ) -> Self {
-        Self::start_full(
-            runtime,
-            client,
-            Arc::new(FakeRichClient::default()),
-            token,
-            me,
-            repaint,
-            backoff,
-            None,
-        )
+        Self::start_full(runtime, client, token, me, repaint, backoff, None)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn start_full(
         runtime: &Handle,
         client: Arc<dyn V1Client>,
-        rich: Arc<dyn RichChatClient>,
         token: String,
         me: User,
         repaint: Repaint,
@@ -892,7 +865,6 @@ impl SyncSession {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let task = runtime.spawn(run_sync_loop(
             client,
-            rich,
             token,
             store.clone(),
             local_store.clone(),
@@ -1306,7 +1278,6 @@ async fn handle_server_event(
 #[allow(clippy::too_many_arguments)]
 async fn run_sync_loop(
     client: Arc<dyn V1Client>,
-    rich: Arc<dyn RichChatClient>,
     token: String,
     store: Arc<Mutex<ChatStore>>,
     local_store: Option<LocalStore>,
@@ -1572,9 +1543,9 @@ async fn run_sync_loop(
                                     add,
                                 }) => {
                                     let res = if add {
-                                        rich.add_reaction(&token, &message_id, &emoji).await
+                                        client.react(&token, &message_id, &emoji).await
                                     } else {
-                                        rich.remove_reaction(&token, &message_id, &emoji).await
+                                        client.unreact(&token, &message_id, &emoji).await
                                     };
                                     if let Err(e) = res {
                                         log::warn!("reaction toggle failed: {}", e.code);
@@ -1589,9 +1560,9 @@ async fn run_sync_loop(
                                     pin,
                                 }) => {
                                     let res = if pin {
-                                        rich.pin_message(&token, &conversation_id, &message_id).await
+                                        client.pin(&token, &message_id).await
                                     } else {
-                                        rich.unpin_message(&token, &conversation_id, &message_id).await
+                                        client.unpin(&token, &message_id).await
                                     };
                                     if let Err(e) = res {
                                         log::warn!("pin update failed: {}", e.code);
@@ -1612,8 +1583,9 @@ async fn run_sync_loop(
                                     message_id,
                                     body,
                                 }) => {
-                                    match rich.edit_message(&token, &message_id, &body).await {
-                                        Ok(edited_at) => {
+                                    match client.edit_message(&token, &message_id, EditMessage { body: body.clone() }).await {
+                                        Ok(updated) => {
+                                            let edited_at = updated.edited_at.unwrap_or_else(|| Utc::now().to_rfc3339());
                                             let mut st = store.lock().unwrap();
                                             st.apply_edit_local(&conversation_id, &message_id, body, edited_at, ls);
                                             drop(st);
@@ -1636,7 +1608,7 @@ async fn run_sync_loop(
                                     conversation_id,
                                     message_id,
                                 }) => {
-                                    match rich.delete_message(&token, &message_id).await {
+                                    match client.delete_message(&token, &message_id).await {
                                         Ok(()) => {
                                             let mut st = store.lock().unwrap();
                                             st.apply_delete_local(&conversation_id, &message_id, ls);
@@ -2319,6 +2291,37 @@ mod tests {
             }
             self.inner.socket(token).await
         }
+        async fn react(&self, token: &str, mid: &str, emoji: &str) -> vietmeet_client::Result<()> {
+            self.inner.react(token, mid, emoji).await
+        }
+        async fn unreact(
+            &self,
+            token: &str,
+            mid: &str,
+            emoji: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.unreact(token, mid, emoji).await
+        }
+        async fn pin(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
+            self.inner.pin(token, mid).await
+        }
+        async fn unpin(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
+            self.inner.unpin(token, mid).await
+        }
+        async fn pins(&self, token: &str, id: &str) -> vietmeet_client::Result<Vec<Message>> {
+            self.inner.pins(token, id).await
+        }
+        async fn edit_message(
+            &self,
+            token: &str,
+            mid: &str,
+            req: EditMessage,
+        ) -> vietmeet_client::Result<Message> {
+            self.inner.edit_message(token, mid, req).await
+        }
+        async fn delete_message(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
+            self.inner.delete_message(token, mid).await
+        }
     }
 
     #[tokio::test]
@@ -2378,7 +2381,6 @@ mod tests {
         let session = SyncSession::start_full(
             &Handle::current(),
             toggle.clone(),
-            Arc::new(FakeRichClient::default()),
             an.token.clone(),
             an.user.clone(),
             Arc::new(|| {}),
@@ -2397,7 +2399,6 @@ mod tests {
         let offline_session = SyncSession::start_full(
             &Handle::current(),
             toggle.clone(),
-            Arc::new(FakeRichClient::default()),
             an.token.clone(),
             an.user.clone(),
             Arc::new(|| {}),
@@ -2439,7 +2440,6 @@ mod tests {
         let session2 = SyncSession::start_full(
             &Handle::current(),
             toggle.clone(),
-            Arc::new(FakeRichClient::default()),
             an.token.clone(),
             an.user.clone(),
             Arc::new(|| {}),
