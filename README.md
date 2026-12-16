@@ -24,18 +24,18 @@ _VietMeet is the desktop meeting and team collaboration app for the VietSoft / V
 
 ## Chạy thử
 
-Cần Docker, Rust stable và `curl` (Linux cần thêm Clang 21+ và GLib). Script bật stack và mở 3 ứng dụng với hình, tiếng giả lập:
+Cần Docker, Rust stable và `curl` (Linux cần thêm Clang 21+ và GLib). Script bật stack và mở 2 cửa sổ ứng dụng cho hai người dùng thử (đăng nhập phát triển, không dùng dữ liệu thật):
 
 ```sh
-scripts/poc-demo.sh
+scripts/review-env.sh        # tắt: scripts/review-env.sh down
 ```
 
-Dùng thiết bị thật, biến môi trường và giới hạn đã biết: [docs/poc.md](docs/poc.md).
+Cách làm và biến môi trường: [docs/moi-truong-review.md](docs/moi-truong-review.md). Tài liệu PoC cũ: [docs/poc.md](docs/poc.md).
 
 Compose dùng project `vietmeet-poc`; API ở `http://127.0.0.1:18080`, LiveKit ở `ws://127.0.0.1:17880`. Khi stack đang chạy, chạy test tích hợp:
 
 ```sh
-cargo test --locked -p vietmeet-client --test compose -- --ignored
+scripts/dev.sh test
 ```
 
 ## Kiến trúc đề xuất (tóm tắt)

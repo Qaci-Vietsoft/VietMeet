@@ -68,7 +68,10 @@ mod tests {
                 fonts.layout_no_wrap(emoji.to_owned(), font_regular(14.0), Color32::BLACK)
             });
             let glyph = &galley.rows[0].glyphs[0];
-            assert!(glyph.uv_rect.size.x > 0.0, "{emoji} is drawn as blank space");
+            assert!(
+                glyph.uv_rect.size.x > 0.0,
+                "{emoji} is drawn as blank space"
+            );
         }
     }
 }
