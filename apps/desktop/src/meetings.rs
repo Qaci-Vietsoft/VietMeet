@@ -53,6 +53,8 @@ pub struct MeetingDetail {
     pub deep_link: String,
     pub cancelled: bool,
     pub invitees: Vec<UserRef>,
+    /// Guests wait in the lobby until the organizer or a co-host admits them (M9).
+    pub lobby: bool,
 }
 
 /// `POST /meetings` body.
@@ -77,6 +79,8 @@ pub trait MeetingsApi: Send + Sync {
     async fn update(&self, token: &str, code: &str, request: NewMeeting) -> Result<MeetingDetail>;
     /// `DELETE /meetings/{code}` (organizer): cancel.
     async fn cancel(&self, token: &str, code: &str) -> Result<()>;
+    /// `GET /meetings/{code}`.
+    async fn get(&self, token: &str, code: &str) -> Result<MeetingDetail>;
 }
 
 fn err(code: &str) -> ApiError {
@@ -390,6 +394,8 @@ impl MeetingsApi for FakeMeetings {
             deep_link,
             cancelled: false,
             invitees,
+            // Scheduled meetings follow the default policy (lobby on); "Họp ngay" opens at once.
+            lobby: request.kind == MeetingKind::Scheduled,
         };
         state.meetings.insert(code, detail.clone());
         Ok(detail)
@@ -458,6 +464,16 @@ impl MeetingsApi for FakeMeetings {
         m.cancelled = true;
         Ok(())
     }
+
+    async fn get(&self, token: &str, code: &str) -> Result<MeetingDetail> {
+        self.v1.me(token).await?;
+        let state = self.state.lock().unwrap();
+        state
+            .meetings
+            .get(code)
+            .cloned()
+            .ok_or_else(|| err(codes::NOT_FOUND))
+    }
 }
 
 /// [`MeetingsApi`] over the PoC routes: "Họp ngay" works against today's server, scheduling does
@@ -503,6 +519,7 @@ impl MeetingsApi for PocMeetings {
             deep_link,
             cancelled: false,
             invitees: Vec::new(),
+            lobby: false,
         })
     }
 
@@ -515,6 +532,10 @@ impl MeetingsApi for PocMeetings {
     }
 
     async fn cancel(&self, _: &str, _: &str) -> Result<()> {
+        Err(err(UNSUPPORTED))
+    }
+
+    async fn get(&self, _: &str, _: &str) -> Result<MeetingDetail> {
         Err(err(UNSUPPORTED))
     }
 }
@@ -545,6 +566,7 @@ mod tests {
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
+            lobby: false,
         }
     }
 

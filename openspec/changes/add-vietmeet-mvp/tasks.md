@@ -63,7 +63,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 9.1 T: scenario tests for Meeting roles, Presenter-only sharing, Lobby
 - [ ] 9.2 B: participant states, admit/deny/remove/role, grants, LiveKit RoomService; integration tests
-- [ ] 9.3 F: lobby screens, participant panel, role menu, share rules; unit tests
+- [x] 9.3 F: lobby screens, participant panel, role menu, share rules; unit tests
 
 ## 10. M10 — In-meeting features (9.5)
 

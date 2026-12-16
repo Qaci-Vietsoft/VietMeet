@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod media;
 pub mod meetings;
 pub mod posts;
+pub mod room;
 pub mod search;
 pub mod single_instance;
 pub mod sync;

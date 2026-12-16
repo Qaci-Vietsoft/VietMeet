@@ -10,6 +10,7 @@ use crate::media::{
     screen::ShareTarget,
     session::{Command, Status, View},
 };
+use crate::room;
 use crate::theme::{Tokens, ds};
 use crate::widgets::{
     Tone, ToolStyle, banner, elided, icon_button, paint_contain, paint_cover, paint_initials,
@@ -88,13 +89,19 @@ impl App {
                 let unread = chat.messages.len().saturating_sub(self.read_messages);
                 self.toolbar(ui, view, unread, compact);
             });
-        if self.show_chat {
+        if self.show_chat || self.room.show_people {
             let width = (ui.ctx().content_rect().width() * 0.42).clamp(260.0, 340.0);
             egui::Panel::right("chat_panel")
                 .exact_size(width)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(t.card).inner_margin(12))
-                .show(ui, |ui| self.chat_panel(ui, chat));
+                .show(ui, |ui| {
+                    if self.room.show_people {
+                        self.people_panel(ui);
+                    } else {
+                        self.chat_panel(ui, chat);
+                    }
+                });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(GAP))
@@ -106,6 +113,7 @@ impl App {
                 if let Some(notice) = &view.notice {
                     banner(ui, Tone::Warn, notice);
                 }
+                self.lobby_requests(ui);
                 self.stage(ui, view);
             });
         self.share_picker(ui);
@@ -194,7 +202,18 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
         let gap = if compact { 8.0 } else { GAP };
-        let width = 5.0 * tool_size(compact).x + 4.0 * gap;
+        // The people list needs a signed-in meeting on a server that has roles.
+        let roomy = self.room.supported && self.auth.is_some();
+        let buttons = if roomy { 6 } else { 5 };
+        let width = buttons as f32 * tool_size(compact).x + (buttons - 1) as f32 * gap;
+        let block = room::share_block(self.my_role()).or(view
+            .share_denied
+            .then_some("Bạn không có quyền chia sẻ màn hình"));
+        let waiting = if self.my_role().is_some_and(room::Role::can_manage) {
+            room::waiting(&self.room.participants).len()
+        } else {
+            0
+        };
         let button = |ui: &mut Ui, icon, label, hint, style| {
             tool_button(ui, icon, label, hint, style, compact)
         };
@@ -223,13 +242,13 @@ impl App {
                     self.command(Command::Camera(!view.cam_on));
                 }
             });
-            ui.add_enabled_ui(connected, |ui| {
+            ui.add_enabled_ui(connected && (block.is_none() || view.sharing), |ui| {
                 let (icon, hint, style) = if view.sharing {
                     (Icon::StopShare, "Dừng chia sẻ", ToolStyle::Active)
                 } else {
                     (
                         Icon::Share,
-                        "Chia sẻ màn hình hoặc cửa sổ",
+                        block.unwrap_or("Chia sẻ màn hình hoặc cửa sổ"),
                         ToolStyle::Normal,
                     )
                 };
@@ -237,6 +256,24 @@ impl App {
                     self.share_clicked();
                 }
             });
+            if roomy {
+                let style = if self.room.show_people {
+                    ToolStyle::Active
+                } else {
+                    ToolStyle::Normal
+                };
+                let response = button(ui, Icon::Users, "Mọi người", "Mọi người", style);
+                if waiting > 0 {
+                    badge(ui, &response, waiting);
+                }
+                if response.clicked() {
+                    if self.room.show_people {
+                        self.room.show_people = false;
+                    } else {
+                        self.open_people();
+                    }
+                }
+            }
             let style = if self.show_chat {
                 ToolStyle::Active
             } else {
@@ -244,19 +281,13 @@ impl App {
             };
             let response = button(ui, Icon::Chat, "Trò chuyện", "Trò chuyện", style);
             if unread > 0 {
-                let t = Tokens::of(ui);
-                let center = response.rect.right_top() + vec2(-12.0, 10.0);
-                ui.painter().circle_filled(center, 9.0, t.danger);
-                ui.painter().text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    unread.min(99).to_string(),
-                    font_bold(11.0),
-                    Color32::WHITE,
-                );
+                badge(ui, &response, unread);
             }
             if response.clicked() {
                 self.show_chat = !self.show_chat;
+                if self.show_chat {
+                    self.room.show_people = false;
+                }
                 self.ime.reset();
             }
             if button(ui, Icon::Leave, "Rời phòng", "Rời phòng", ToolStyle::Danger).clicked()
@@ -531,6 +562,20 @@ fn name_pill(ui: &mut Ui, tile: Rect, name: &str, mic_on: Option<bool>) {
     ui.painter().galley(at, galley, Color32::WHITE);
 }
 
+/// Count bubble in the top-right corner of a toolbar button.
+fn badge(ui: &Ui, response: &egui::Response, count: usize) {
+    let t = Tokens::of(ui);
+    let center = response.rect.right_top() + vec2(-12.0, 10.0);
+    ui.painter().circle_filled(center, 9.0, t.danger);
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        count.min(99).to_string(),
+        font_bold(11.0),
+        Color32::WHITE,
+    );
+}
+
 fn pill(ui: &mut Ui, fill: Color32, color: Color32, text: &str) {
     egui::Frame::new()
         .fill(fill)
@@ -547,6 +592,8 @@ fn pill(ui: &mut Ui, fill: Color32, color: Color32, text: &str) {
 
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod room_tests;
 
 #[cfg(test)]
 mod tests {

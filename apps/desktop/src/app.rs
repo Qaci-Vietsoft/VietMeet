@@ -11,9 +11,7 @@ use vietmeet_client::v1::{
     Conversation, ConversationKind, CreateConversation, DevSignIn, FakeV1Client, HttpV1Client,
     Message, MessageQuote, SearchQuery, SearchResults, Session as V1Session, User, V1Client, codes,
 };
-use vietmeet_client::{
-    ApiError, FakeClient, HttpMeetingClient, JoinRequest, Joined, Meeting, MeetingClient,
-};
+use vietmeet_client::{ApiError, FakeClient, HttpMeetingClient, Joined, Meeting, MeetingClient};
 
 use crate::chat::{ChatSession, ImeGuard};
 use crate::config::{AutoJoin, Config, Settings};
@@ -25,6 +23,9 @@ use crate::media::{
 };
 use crate::meetings::{FakeMeetings, MeetingDetail, MeetingsApi, PocMeetings};
 use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
+use crate::room::{
+    self, FakeRoom, JoinOutcome, LobbyStatus, PocRoom, Role, RoomApi, RoomSnapshot, RoomState,
+};
 use crate::search::{self, SearchState};
 use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
 use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
@@ -74,7 +75,13 @@ const FRAME_TIME: Duration = Duration::from_millis(33);
 /// Results of work done off the UI thread.
 pub(crate) enum Msg {
     Room(Result<Meeting, ApiError>),
-    Joined(Result<Joined, ApiError>),
+    Joined(Result<JoinOutcome, ApiError>),
+    /// My lobby request: still waiting, admitted (with media credentials) or denied.
+    LobbyStatus(Result<LobbyStatus, ApiError>),
+    /// Participants and reactions of the open meeting.
+    RoomPolled(Result<RoomSnapshot, ApiError>),
+    /// A room action finished: its error, then the reloaded room.
+    RoomActed(Option<ApiError>, Result<RoomSnapshot, ApiError>),
     Devices(Devices),
     Sources(Vec<Source>),
     SignedIn(Result<V1Session, ApiError>),
@@ -207,6 +214,11 @@ pub struct App {
     pub posts: PostsState,
     // M8 meetings and the Lịch tab (see meetings.rs: adapter until the server routes exist).
     pub meetings_api: Arc<dyn MeetingsApi>,
+    // M9/M10 lobby, roles, hand, reactions, layouts (see room.rs: adapter until the routes exist).
+    pub room_api: Arc<dyn RoomApi>,
+    /// Joins that do not need a session (the PoC start screen).
+    poc_room: Arc<dyn RoomApi>,
+    pub room: RoomState,
     pub calendar: CalendarState,
     /// The signed-in meeting being joined or attended (for its link and conversation).
     pub meeting: Option<MeetingDetail>,
@@ -268,6 +280,7 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
+        let poc_room: Arc<dyn RoomApi> = Arc::new(PocRoom::new(client.clone()));
         let meetings_api: Arc<dyn MeetingsApi> = if config.fake {
             // The media fixture knows one room.
             Arc::new(FakeMeetings::new(
@@ -281,6 +294,15 @@ impl App {
                 client.clone(),
                 &config.api_url,
             ))
+        };
+        let room_api: Arc<dyn RoomApi> = if config.fake {
+            Arc::new(FakeRoom::new(
+                v1.clone(),
+                meetings_api.clone(),
+                client.clone(),
+            ))
+        } else {
+            poc_room.clone()
         };
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
@@ -360,6 +382,9 @@ impl App {
             posts_api: Arc::new(V1Posts::new(v1.clone())),
             posts: PostsState::default(),
             meetings_api,
+            room_api,
+            poc_room,
+            room: RoomState::default(),
             calendar: CalendarState::default(),
             meeting: None,
             pending_join: None,
@@ -878,12 +903,31 @@ impl App {
     pub fn join(&mut self) {
         self.joining = true;
         self.join_error = None;
-        let client = self.client.clone();
-        let code = self.code.clone();
-        let request = JoinRequest {
-            display_name: self.settings.name.trim().to_owned(),
+        self.room = RoomState::default();
+        // Signed in: roles and lobby apply. Without a session only the PoC join exists.
+        let (api, token) = match &self.auth {
+            Some(auth) => (self.room_api.clone(), auth.token.clone()),
+            None => (self.poc_room.clone(), String::new()),
         };
-        self.spawn(async move { Msg::Joined(client.join(&code, request).await) });
+        let code = self.code.clone();
+        let name = self.settings.name.trim().to_owned();
+        self.spawn(async move { Msg::Joined(api.join(&token, &code, &name).await) });
+    }
+
+    pub(crate) fn token(&self) -> String {
+        self.auth
+            .as_ref()
+            .map(|a| a.token.clone())
+            .unwrap_or_default()
+    }
+
+    /// My role in the open meeting, when the server has roles.
+    pub fn my_role(&self) -> Option<Role> {
+        if !self.room.supported {
+            return None;
+        }
+        let user = &self.auth.as_ref()?.user.id;
+        room::me(&self.room.participants, user).map(|p| p.role)
     }
 
     fn connect(&mut self, joined: Joined) {
@@ -932,6 +976,13 @@ impl App {
         if let Some(session) = self.session.take() {
             session.send(Command::Leave);
         }
+        if self.auth.is_some() && matches!(self.screen, Screen::Meeting | Screen::PreJoin) {
+            // Lets the room end my visit (the real server learns it from LiveKit).
+            let (api, token, code) = (self.room_api.clone(), self.token(), self.code.clone());
+            self.runtime
+                .spawn(async move { api.left(&token, &code).await });
+        }
+        self.room = RoomState::default();
         self.chat = None;
         self.preview = None;
         self.devices = Devices::default();
@@ -1011,13 +1062,33 @@ impl App {
                     }
                 }
                 Msg::Joined(result) if self.screen == Screen::PreJoin => match result {
-                    Ok(joined) => self.connect(joined),
+                    Ok(JoinOutcome::Admitted(joined)) => self.connect(joined),
+                    Ok(JoinOutcome::Lobby { participant_id }) => {
+                        self.joining = false;
+                        self.room.waiting = Some(participant_id);
+                        self.room.last_poll = Some(Instant::now());
+                    }
                     Err(e) => {
                         self.joining = false;
-                        self.join_error = Some(error_text(&e));
+                        self.join_error = Some(match e.code.as_str() {
+                            room::LOBBY_DENIED | room::REMOVED => room::error_text(&e),
+                            _ => error_text(&e),
+                        });
                     }
                 },
                 Msg::Joined(_) => {}
+                Msg::LobbyStatus(result) => self.apply_lobby_status(result),
+                Msg::RoomPolled(result) => {
+                    self.room.polling = false;
+                    self.apply_room_snapshot(result);
+                }
+                Msg::RoomActed(error, result) => {
+                    self.room.polling = false;
+                    if let Some(e) = error {
+                        self.room.error = Some(room::error_text(&e));
+                    }
+                    self.apply_room_snapshot(result);
+                }
                 Msg::Devices(devices) => {
                     self.loading_devices = false;
                     self.devices = devices;
@@ -1129,6 +1200,152 @@ impl App {
         }
     }
 
+    fn apply_lobby_status(&mut self, result: Result<LobbyStatus, ApiError>) {
+        self.room.lobby_checking = false;
+        if self.room.waiting.is_none() || self.screen != Screen::PreJoin {
+            return;
+        }
+        match result {
+            Ok(LobbyStatus::Waiting) => {}
+            Ok(LobbyStatus::Admitted(joined)) => {
+                self.room.waiting = None;
+                self.joining = true;
+                self.connect(joined);
+            }
+            Ok(LobbyStatus::Denied) => {
+                self.room.waiting = None;
+                self.room.denied = true;
+            }
+            Err(e) => {
+                self.room.waiting = None;
+                self.join_error = Some(room::error_text(&e));
+            }
+        }
+    }
+
+    /// Leave the lobby screen and go back to the start.
+    pub fn cancel_wait(&mut self) {
+        self.leave();
+    }
+
+    pub(crate) fn apply_room_snapshot(&mut self, result: Result<RoomSnapshot, ApiError>) {
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(e) if e.code == crate::meetings::UNSUPPORTED => {
+                self.room.supported = false;
+                self.room.participants.clear();
+                return;
+            }
+            // Keep what is shown; the next poll tries again.
+            Err(_) => return,
+        };
+        self.room.supported = true;
+        self.room.cursor = self.room.cursor.max(snapshot.cursor);
+        self.room.participants = snapshot.participants;
+        let Some(role) = self.my_role() else { return };
+        let removed = self.auth.as_ref().is_some_and(|a| {
+            self.room
+                .participants
+                .iter()
+                .any(|p| p.user.id == a.user.id && p.state == room::ParticipantState::Removed)
+        });
+        if removed && self.screen == Screen::Meeting {
+            self.leave();
+            self.start_error = Some(room::error_text(&ApiError {
+                code: room::REMOVED.into(),
+            }));
+            return;
+        }
+        // Demoted while sharing: the share ends (the real server also revokes the grant).
+        if !role.can_share()
+            && let Some(session) = &self.session
+            && session.view().sharing
+        {
+            session.send(Command::StopShare);
+        }
+    }
+
+    /// Poll the room (and the lobby) every [`room::POLL_EVERY`] while a meeting is open.
+    pub(crate) fn room_tick(&mut self, ctx: &egui::Context) {
+        let due = self
+            .room
+            .last_poll
+            .is_none_or(|at| at.elapsed() >= room::POLL_EVERY);
+        match self.screen {
+            Screen::PreJoin if self.room.waiting.is_some() => {
+                ctx.request_repaint_after(room::POLL_EVERY);
+                if due
+                    && !self.room.lobby_checking
+                    && let Some(pid) = self.room.waiting.clone()
+                {
+                    self.room.lobby_checking = true;
+                    self.room.last_poll = Some(Instant::now());
+                    let (api, token, code) =
+                        (self.room_api.clone(), self.token(), self.code.clone());
+                    self.spawn(async move {
+                        Msg::LobbyStatus(api.lobby_status(&token, &code, &pid).await)
+                    });
+                }
+            }
+            Screen::Meeting if self.auth.is_some() && self.room.supported => {
+                ctx.request_repaint_after(room::POLL_EVERY);
+                if due && !self.room.polling {
+                    self.room.polling = true;
+                    self.room.last_poll = Some(Instant::now());
+                    let (api, token, code, cursor) = (
+                        self.room_api.clone(),
+                        self.token(),
+                        self.code.clone(),
+                        self.room.cursor,
+                    );
+                    self.spawn(
+                        async move { Msg::RoomPolled(api.poll(&token, &code, cursor).await) },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Run a room change, then reload the room.
+    pub(crate) fn room_act<Fut>(
+        &mut self,
+        op: impl FnOnce(Arc<dyn RoomApi>, String, String) -> Fut + Send + 'static,
+    ) where
+        Fut: Future<Output = Result<(), ApiError>> + Send + 'static,
+    {
+        self.room.error = None;
+        self.room.polling = true;
+        let (api, token, code, cursor) = (
+            self.room_api.clone(),
+            self.token(),
+            self.code.clone(),
+            self.room.cursor,
+        );
+        self.spawn(async move {
+            let error = op(api.clone(), token.clone(), code.clone()).await.err();
+            Msg::RoomActed(error, api.poll(&token, &code, cursor).await)
+        });
+    }
+
+    pub fn admit(&mut self, participant_id: String) {
+        self.room_act(move |api, t, c| async move { api.admit(&t, &c, &participant_id).await });
+    }
+
+    pub fn deny(&mut self, participant_id: String) {
+        self.room_act(move |api, t, c| async move { api.deny(&t, &c, &participant_id).await });
+    }
+
+    pub fn change_role(&mut self, participant_id: String, role: Role) {
+        self.room_act(
+            move |api, t, c| async move { api.set_role(&t, &c, &participant_id, role).await },
+        );
+    }
+
+    pub fn remove_participant(&mut self, participant_id: String) {
+        self.room_act(move |api, t, c| async move { api.remove(&t, &c, &participant_id).await });
+    }
+
     /// Move between pre-join and meeting as the media connection changes.
     fn follow_session(&mut self) {
         if self.screen != Screen::PreJoin {
@@ -1180,10 +1397,11 @@ impl App {
 impl eframe::App for App {
     // Nothing here schedules frames on a timer: capture threads, the session and
     // chat ask for a repaint when what is on screen changes.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
         self.follow_session();
         self.drive_autojoin();
+        self.room_tick(ctx);
         self.flush_draft_if_due();
         if self.settings != self.saved {
             self.saved = self.settings.clone();
@@ -1211,6 +1429,9 @@ impl eframe::App for App {
                 } else {
                     self.shell_screen(ui);
                 }
+            }
+            Screen::PreJoin if self.room.waiting.is_some() || self.room.denied => {
+                self.lobby_wait_screen(ui);
             }
             Screen::PreJoin => self.prejoin_screen(ui),
             Screen::Meeting => self.meeting_screen(ui),

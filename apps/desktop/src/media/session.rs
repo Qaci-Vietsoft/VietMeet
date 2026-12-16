@@ -71,6 +71,8 @@ pub struct View {
     pub local_video: Option<FrameSlot>,
     pub share: Option<Share>,
     pub sharing: bool,
+    /// The server took away the right to share the screen (role changed).
+    pub share_denied: bool,
     pub notice: Option<String>,
 }
 
@@ -172,6 +174,15 @@ fn options(source: TrackSource) -> TrackPublishOptions {
         source,
         ..Default::default()
     }
+}
+
+/// `TrackSource::SCREEN_SHARE` of the LiveKit protocol (the enum is not re-exported).
+const SCREEN_SHARE_SOURCE: i32 = 3;
+
+/// Whether a LiveKit permission update still lets me publish the screen: an empty source list
+/// means every source, otherwise `screen_share` must be in it.
+fn screen_allowed(can_publish: bool, sources: &[i32]) -> bool {
+    can_publish && (sources.is_empty() || sources.contains(&SCREEN_SHARE_SOURCE))
 }
 
 async fn publish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
@@ -539,6 +550,20 @@ async fn run(
                     log::info!("released a track of {}", participant.name());
                     slots.remove(sid.as_str());
                     meters.remove(sid.as_str());
+                }
+                Some(RoomEvent::ParticipantPermissionChanged { participant, permission }) => {
+                    if matches!(participant, Participant::Local(_))
+                        && let Some(permission) = permission
+                    {
+                        let allowed =
+                            screen_allowed(permission.can_publish, &permission.can_publish_sources);
+                        view.lock().unwrap().share_denied = !allowed;
+                        if !allowed && local.screen.is_some() {
+                            // A demoted presenter stops sharing at once.
+                            stop_share(&room, &mut local).await;
+                            notice(&view, "Bạn không còn quyền chia sẻ màn hình.");
+                        }
+                    }
                 }
                 Some(RoomEvent::ParticipantConnected(p)) => log::info!("{} joined", p.name()),
                 Some(RoomEvent::ParticipantDisconnected(p)) => log::info!("{} left", p.name()),

@@ -1339,6 +1339,7 @@ fn meeting_chat_uses_the_meeting_conversation_when_there_is_one() {
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
+            lobby: false,
         };
         (conv.summary.id.clone(), detail)
     };
