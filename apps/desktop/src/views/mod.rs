@@ -1,7 +1,11 @@
 mod activity;
 pub(crate) mod calendar;
+pub(crate) mod calls;
+#[cfg(test)]
+mod calls_tests;
 pub(crate) mod chat_panel;
 mod conversation;
+pub(crate) mod devices;
 mod meeting;
 pub(crate) mod new_chat;
 mod people;

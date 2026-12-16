@@ -35,6 +35,10 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(ds::GAP))
             .show(ui, |ui| {
+                if self.calls.current.is_some() {
+                    self.connecting_call(ui);
+                    return;
+                }
                 let area = ui.available_rect_before_wrap();
                 let tool = tool_size(false);
                 let card_edges = 2.0 * ds::PAD_COMPACT + 2.0;
@@ -76,6 +80,31 @@ impl App {
                     });
                 });
             });
+    }
+
+    /// A call skips the device check: show that it connects, or why it did not.
+    fn connecting_call(&mut self, ui: &mut Ui) {
+        let title = self.call_title();
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() / 3.0);
+            ui.label(
+                RichText::new(title)
+                    .font(font_bold(ds::TEXT_H2))
+                    .color(Tokens::of(ui).heading),
+            );
+            if let Some(error) = self.join_error {
+                banner(ui, Tone::Error, error);
+                if primary_button(ui, "Thử lại", 220.0).clicked() {
+                    self.retry_call();
+                }
+            } else {
+                ui.spinner();
+                ui.label("Đang kết nối cuộc gọi…");
+            }
+            if secondary_button(ui, "Kết thúc cuộc gọi", 220.0).clicked() {
+                self.leave();
+            }
+        });
     }
 
     fn preview_tile(&mut self, ui: &mut Ui, rect: Rect) {
@@ -179,8 +208,7 @@ impl App {
                 synthetic.then_some("Âm thử (giả lập)"),
                 "Không tìm thấy mic",
             ) {
-                self.microphone = index;
-                self.settings.microphone = Some(names[index].clone());
+                self.choose_microphone(index);
             }
             let names: Vec<String> = self.devices.cameras.iter().map(|d| d.0.clone()).collect();
             if let Some(index) = device_picker(
@@ -191,11 +219,11 @@ impl App {
                 synthetic.then_some("Hình thử (giả lập)"),
                 "Không tìm thấy camera",
             ) {
-                self.camera = index;
-                self.settings.camera = Some(names[index].clone());
-                self.update_preview();
+                self.choose_camera(index);
             }
         });
+
+        ui.add_enabled_ui(!self.joining, |ui| self.prejoin_audio_check(ui));
 
         let preview_failed = self.preview.as_ref().and_then(|p| p.error()).is_some();
         if !self.loading_devices && (preview_failed || !self.has_camera() || !self.has_microphone())
@@ -243,7 +271,7 @@ impl App {
 }
 
 /// Labelled drop-down; long device names are cut with "…".
-fn device_picker(
+pub(crate) fn device_picker(
     ui: &mut Ui,
     label: &str,
     names: &[String],

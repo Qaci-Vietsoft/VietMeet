@@ -2328,6 +2328,49 @@ mod tests {
 
     #[async_trait::async_trait]
     impl V1Client for ToggleableClient {
+        async fn place_call(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::PlaceCall,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Call> {
+            self.inner.place_call(token, request).await
+        }
+        async fn accept_call(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Joined> {
+            self.inner.accept_call(token, id).await
+        }
+        async fn decline_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.decline_call(token, id).await
+        }
+        async fn end_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.end_call(token, id).await
+        }
+        async fn calls(
+            &self,
+            token: &str,
+            query: vietmeet_client::v1::CallHistoryQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Call>> {
+            self.inner.calls(token, query).await
+        }
+        async fn speed_dial(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::UserRef>> {
+            self.inner.speed_dial(token).await
+        }
+        async fn add_speed_dial(&self, token: &str, user_id: &str) -> vietmeet_client::Result<()> {
+            self.inner.add_speed_dial(token, user_id).await
+        }
+        async fn remove_speed_dial(
+            &self,
+            token: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_speed_dial(token, user_id).await
+        }
         async fn dev_sign_in(
             &self,
             req: DevSignIn,

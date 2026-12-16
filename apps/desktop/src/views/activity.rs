@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Align2, Frame, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, pos2, vec2,
 };
-use vietmeet_client::v1::{ActivityFilter, ActivityItem};
+use vietmeet_client::v1::{ActivityFilter, ActivityItem, ActivityKind};
 
 use crate::activity::{self, FILTERS};
 use crate::app::{App, AppTab, ConversationTab};
@@ -124,6 +124,10 @@ impl App {
     pub fn open_activity_item(&mut self, item: &ActivityItem) {
         if let Some(sync) = &self.sync {
             sync.mark_activity_read(&item.id);
+        }
+        if item.kind == ActivityKind::MissedCall {
+            self.open_calls_tab();
+            return;
         }
         let Some(conversation_id) = item.conversation_id.clone() else {
             return;

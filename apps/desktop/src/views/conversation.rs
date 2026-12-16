@@ -244,6 +244,7 @@ impl App {
                 if ui.add(btn).clicked() {
                     self.show_pins = !self.show_pins;
                 }
+                self.chat_call_buttons(ui, &conv.summary.id, conv.summary.kind);
             });
         });
         ui.add_space(6.0);

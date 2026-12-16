@@ -74,6 +74,12 @@ pub struct AudioBus {
     pub recording: AtomicBool,
     /// The meeting microphone is on: a muted person is not recorded.
     pub mic_open: AtomicBool,
+    /// The meeting captures the microphone itself (noise suppression off) and feeds [`mic`].
+    ///
+    /// [`mic`]: AudioBus::mic
+    pub own_capture: AtomicBool,
+    /// What the others say while it does: the echo canceller's reference.
+    far_end: Mutex<Option<Mixer>>,
 }
 
 impl Default for AudioBus {
@@ -82,6 +88,8 @@ impl Default for AudioBus {
             mix: Default::default(),
             recording: AtomicBool::new(false),
             mic_open: AtomicBool::new(true),
+            own_capture: AtomicBool::new(false),
+            far_end: Mutex::new(None),
         }
     }
 }
@@ -89,15 +97,35 @@ impl Default for AudioBus {
 impl AudioBus {
     /// Audio of another participant.
     pub fn remote(&self, source: &str, samples: &[i16]) {
-        if self.recording.load(Ordering::Relaxed) {
-            self.mix.lock().unwrap().push(source, samples);
+        if let Some(far_end) = self.far_end.lock().unwrap().as_mut() {
+            far_end.push(source, samples);
         }
+        self.record(source, samples);
     }
 
     /// My own microphone.
     pub fn mic(&self, samples: &[i16]) {
         if self.mic_open.load(Ordering::Relaxed) {
-            self.remote("mic", samples);
+            self.record("mic", samples);
+        }
+    }
+
+    fn record(&self, source: &str, samples: &[i16]) {
+        if self.recording.load(Ordering::Relaxed) {
+            self.mix.lock().unwrap().push(source, samples);
+        }
+    }
+
+    /// Start or stop keeping what the others say for the echo canceller.
+    pub fn keep_far_end(&self, keep: bool) {
+        *self.far_end.lock().unwrap() = keep.then(Mixer::default);
+    }
+
+    /// The next `count` samples the speakers play.
+    pub fn far_end(&self, count: usize) -> Vec<i16> {
+        match self.far_end.lock().unwrap().as_mut() {
+            Some(far_end) => far_end.take(count),
+            None => vec![0; count],
         }
     }
 }

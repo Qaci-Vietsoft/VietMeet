@@ -45,10 +45,12 @@ pub struct RecordingState {
     /// The part of the window that is recorded.
     pub stage: Option<Rect>,
     pub bus: Arc<AudioBus>,
+    /// The recording takes my voice from the meeting's own capture.
+    pub mic_from_session: bool,
     pub checked_at: Option<Instant>,
     /// When the server accepted my recording: older answers about the notice are stale.
     confirmed: Option<Instant>,
-    mic: Option<Capture>,
+    pub(crate) mic: Option<Capture>,
     shot_at: Option<Instant>,
 }
 
@@ -203,15 +205,16 @@ impl App {
     }
 
     /// WebRTC keeps the device audio to itself, so the recording opens the microphone too.
-    fn open_recording_mic(&mut self) {
+    pub(crate) fn open_recording_mic(&mut self) {
         if self.config.synthetic || self.config.fake {
             return;
         }
-        let device = self
-            .devices
-            .microphones
-            .get(self.microphone)
-            .map(|(_, id)| id.as_str().to_owned());
+        // With noise suppression off the meeting's capture already feeds the recording.
+        if self.recording.bus.own_capture.load(Ordering::Relaxed) {
+            self.recording.mic_from_session = true;
+            return;
+        }
+        let device = self.microphone_name();
         let bus = self.recording.bus.clone();
         match Capture::start(device, move |frame| bus.mic(frame)) {
             Ok(mic) => self.recording.mic = Some(mic),

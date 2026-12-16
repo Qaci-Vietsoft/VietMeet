@@ -102,12 +102,7 @@ impl App {
                 AppTab::Settings => self.settings_pane(ui),
                 AppTab::Activity => self.activity_pane(ui, store.as_ref()),
                 AppTab::Teams => self.teams_content_pane(ui),
-                AppTab::Calls => empty_state(
-                    ui,
-                    Icon::Phone,
-                    "Cuộc gọi",
-                    "Lịch sử cuộc gọi và quay số nhanh sẽ có ở mốc tiếp theo.",
-                ),
+                AppTab::Calls => self.calls_pane(ui),
                 AppTab::Files => empty_state(
                     ui,
                     Icon::Folder,
@@ -190,6 +185,9 @@ impl App {
                 };
                 if app_bar_button(ui, icon, label, self.tab == tab, badge).clicked() {
                     self.tab = tab;
+                    if tab == AppTab::Calls {
+                        self.open_calls_tab();
+                    }
                     if matches!(tab, AppTab::Chat | AppTab::Teams)
                         && ui.ctx().content_rect().width() < COLLAPSE_WIDTH
                     {

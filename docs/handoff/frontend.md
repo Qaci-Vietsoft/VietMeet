@@ -1,4 +1,4 @@
-# Handoff: Frontend (M11 recording, M2 rich chat, M3 edit/delete/offline, M4 search, M5 activity, M6 teams, M7 posts/notes/links, M8 meetings/calendar, M9 lobby and roles, M10 in-meeting features)
+# Handoff: Frontend (M12 calls and devices, M11 recording, M2 rich chat, M3 edit/delete/offline, M4 search, M5 activity, M6 teams, M7 posts/notes/links, M8 meetings/calendar, M9 lobby and roles, M10 in-meeting features)
 
 ## Branches and PRs (each stacked on the previous; merge, never force-push)
 - M2 `XyzHuy/add-rich-chat-frontend`, PR #9 → `add-vietmeet-mvp`.
@@ -11,9 +11,12 @@
 - M9 `XyzHuy/add-lobby-roles-frontend` → M8 branch, PR #28 (`feat: add lobby and meeting roles UI`).
 - M10 `XyzHuy/add-in-meeting-features-frontend` → M9 branch (`feat: add in-meeting features UI`).
 
-- M11 `XyzHuy/add-recording-ui` → `XyzHuy/integrate-mvp` (it merges that branch and the Backend `XyzHuy/add-recording-notice-api`, PR #31).
+- M11 `XyzHuy/add-recording-ui` → `XyzHuy/integrate-mvp`, PR #34 (it merges that branch and the Backend `XyzHuy/add-recording-notice-api`, PR #31).
+- M12 `XyzHuy/add-calls-ui` → M11 branch (it merges `XyzHuy/add-calls-api`, PR #33, which contains #31, and `XyzHuy/integrate-mvp`).
 
 ## Done
+- M12: `views/calls.rs` (ringing and "Đang gọi" windows, call buttons in 1:1 and group chat headers, "Cuộc gọi" tab with speed dial, people/group search and history; `App::apply_call` is the one place a socket event or a poll changes call state). A connected call reuses the meeting screen (`calls.current`): no participant list, chat, hand, reactions or recording; leaving calls `end_call`. A missed-call Activity item opens the tab. `views/devices.rs` (speaker picker, "Thử loa", mic level meter, blocked-mic explanation, "Khử tiếng ồn", in-meeting "Thiết bị" window, list refresh every 3 s); `media/session.rs` switches devices and, with noise suppression off, captures the mic itself and runs `AudioProcessingModule` without NS. Header shows "Kết nối tốt" / "Mạng yếu" / "Mất kết nối" (a dot in very narrow windows). Uses the real `V1Client`.
+  Not checked: a call or device switch against a real server and LiveKit (test runs stop at the media connection), real devices (switching, unplug, meter, ring tone, echo quality with NS off), permission denial on a real OS (macOS may give silence instead of an error), Windows and macOS at run time. No OS notification for a ringing call (M15).
 - M11: `recording.rs` (mixer, `AudioBus`, VP8 + Opus + WebM writer on its own thread, disk-full), `media/audio_io.rs` (microphone and speaker outside WebRTC), `views/record.rs` (button "Ghi hình" for organizer and presenter, folder dialog, red banner in the meeting and on pre-join, saved-file window, stage capture through `Context::request_screenshot`). The notice goes up (`set_recording(true)`) before the file is written; the recording stops if the notice disappears, the role is lost or the meeting drops. Policy refusal is learned from the start call (`recording_disabled`).
   Not checked: a real window recording (stage capture runs only in a real `eframe` window), a real microphone, Windows and macOS at run time, a two-minute file in a desktop player. Known limits: the recorder's own microphone copy has no echo cancellation; if the mic choice id is not a PulseAudio name the default source is recorded.
 - M2: Markdown renderer (`markdown.rs`), mentions, reactions, reply-with-quote, pins.
@@ -41,7 +44,7 @@
 - Time zones: only whole-hour zones without daylight saving (`meetings::ZONES`); the calendar always shows `Asia/Ho_Chi_Minh`.
 - The `vietmeet://` protocol itself is registered by the installer (M16); `single_instance` only forwards links given as a command-line argument.
 - Posts: only the first 50 posts (newest activity) load; no "load older" paging yet. Threads load up to 200 replies.
-- Activity: kinds `file_comment`, `meeting_invite`, `meeting_changed` render a headline but have no open target (an invite could now open Lịch); `missed_call` has no call UI yet.
+- Activity: kinds `file_comment`, `meeting_invite`, `meeting_changed` render a headline but have no open target (an invite could now open Lịch); `missed_call` opens the Calls tab.
 - A message hit older than the loaded window does not scroll (the conversation pane has no "load around message" yet).
 - "Tệp" (files) group is not shown; arrives with M13.
 - `apps/desktop/tests/scenario/chat_m2_m4.rs` (test agent) are `todo!()` stubs and fail until PR #19 lands.
@@ -54,6 +57,7 @@ cargo fmt --all --check
 # Desktop needs system libs; use the CI image:
 sg docker -c "docker run --rm -v \"$PWD:/work\" -v \"$HOME/.cargo:/root/.cargo\" -w /work -e CARGO_HOME=/root/.cargo -e CC=clang-21 -e CXX=clang++-21 -e CARGO_TARGET_DIR=/work/target-docker vietmeet-desktop-ci:local cargo test --locked -p desktop --lib"
 ```
+Call tests: `views/calls_tests.rs` (several `App`s on one `FakeV1Client`, synthetic media).
 Same with `cargo test --locked --workspace` for everything.
 
 ## Gotchas
