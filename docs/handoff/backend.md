@@ -36,8 +36,10 @@
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`
 
 ## M13 verification and configuration
-- `scripts/dev.sh up && scripts/dev.sh test` runs the main MinIO flow, the HEAD/oversize check on a local MinIO object, and the caps flow against an isolated API on `API_FILES_CAPS_PORT` (18083 by default). The caps API has disposable PostgreSQL and MinIO state so counters start at zero on each run.
+- PR #36 stacks on PR #33. The fake-client, MinIO round-trip, HEAD validation, and isolated caps tests pass. Independent M13 scenario tests are pending. The full Linux workspace run encounters the 11 M2–M4 desktop scenario stubs inherited from the base branch.
+- `scripts/dev.sh up && scripts/dev.sh test` runs the main MinIO flow, the HEAD/oversize check on a local MinIO object, and the caps flow against an isolated API on `API_FILES_CAPS_PORT` (18083 by default). The caps API has disposable PostgreSQL and MinIO state so counters start at zero on each run. When working beside another Compose stack, set a separate project name, port set, and `VIETMEET_API_IMAGE` tag.
 - On the cloud test stack, R2 is disabled until `VIETMEET_R2_ENABLED=1`. It needs `VIETMEET_R2_ENDPOINT` (HTTPS S3 root), `VIETMEET_R2_BUCKET`, `VIETMEET_R2_ACCESS_KEY_ID` and `VIETMEET_R2_SECRET_ACCESS_KEY`. Use the dedicated private Standard bucket and one shared accounting database for its API instances. The account-wide R2 allowance includes any other workloads on the account. Keep the bucket private and the supplied credential restricted to that bucket. Local Compose supplies the equivalents under `VIETMEET_FILES_*`.
+- For either prefix, the limit suffixes are `MAX_FILE_BYTES`, `USER_MAX_BYTES`, `GLOBAL_MAX_BYTES`, `MONTHLY_MAX_CLASS_A`, `MONTHLY_MAX_CLASS_B`, `PRESIGN_TTL_SECONDS` and `UPLOADS_PER_USER_PER_MINUTE`. The values in design.md §3.11 are the defaults and upper bounds.
 - Reservations count toward all storage quotas until the API confirms deletion, including when storage is unreachable. The sweep retries cleanup. Files remain attached to historical messages if their storage retention expires.
 
 ## Gotchas

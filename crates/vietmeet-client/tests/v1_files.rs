@@ -492,6 +492,18 @@ async fn caps_enforced() {
             .code,
         codes::FILE_NOT_FOUND
     );
+    // The expired, unused ticket frees its reserved PUT slot once cleanup confirms deletion.
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            match begin(&other, &[4]).await {
+                Ok(_) => break,
+                Err(error) => assert_eq!(error.code, codes::QUOTA_EXCEEDED),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .expect("sweeper released an expired reservation");
 }
 
 async fn minio(

@@ -88,7 +88,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 13. M13 — Files: send (9.9)
 
 - [ ] 13.1 T: scenario tests for Send a file, Files tab
-- [ ] 13.2 B: MinIO bucket init, presigned upload and download, limits, quota, attachments, Files list; integration tests
+- [x] 13.2 B: MinIO bucket init, presigned upload and download, limits, quota, attachments, Files list; integration tests
 - [ ] 13.3 F: attach, progress, retry, file cards, Files tab; unit tests
 
 ## 14. M14 — Files: comments, preview, versions (9.9)

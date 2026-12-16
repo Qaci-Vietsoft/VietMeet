@@ -219,7 +219,7 @@ pub(super) async fn begin(
     let expires = now() + store.ttl;
     let version: i32 = sqlx::query_scalar(
         "INSERT INTO file_versions (file_id, version, object_key, size, mime, sha256, uploaded_by, expires_at, cleanup_at)
-         SELECT $1, next_version, $2 || next_version, $3, $4, $5, $6, $7, to_timestamp($7::bigint + 60)
+         SELECT $1, next_version, $2 || next_version, $3, $4, $5, $6, $7, to_timestamp($7::bigint)
          FROM (SELECT coalesce(max(version), 0) + 1 AS next_version FROM file_versions WHERE file_id = $1) n
          RETURNING version",
     ).bind(file).bind(format!("org/{}/file/{file}/v", auth.org_id))
@@ -277,9 +277,9 @@ pub(super) async fn upload(
     if body.len() != target.size as usize || digest(&body) != target.sha256 {
         return Err(Error::INVALID_REQUEST);
     }
-    validate_ticket(store, &path(file, version, "upload"), auth.user_id, &ticket)?;
     let mut tx = app.pool.begin().await?;
     let target = lookup(&mut tx, &auth, file, Some(version), true).await?;
+    validate_ticket(store, &path(file, version, "upload"), auth.user_id, &ticket)?;
     if target.state != "pending" {
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -577,6 +577,9 @@ async fn sweep_batch(app: &App, store: &Storage) -> Result<(), Error> {
         let target: Option<(Uuid, i32, String)> = sqlx::query_as(
             "SELECT file_id, version, object_key FROM file_versions
              WHERE cleanup_at <= clock_timestamp() AND state <> 'expired'
+               AND (state <> 'pending' OR cleanup_at + interval '60 seconds' <= clock_timestamp()
+                    OR EXISTS (SELECT 1 FROM file_put_reservations r
+                               WHERE r.file_id = file_versions.file_id AND r.version = file_versions.version))
              ORDER BY cleanup_at LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
         .fetch_optional(&mut *tx)
