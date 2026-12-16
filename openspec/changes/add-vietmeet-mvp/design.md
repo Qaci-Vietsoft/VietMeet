@@ -174,6 +174,8 @@ Details fixed in M10: hand endpoints return `200 Participant`, and redundant cha
 
 LiveKit posts to the root route `/livekit/webhook` with a signed JWT from the configured issuer and its SHA-256 claim covering the raw body. Attendance intervals are keyed by device identity and LiveKit participant SID. Retries and out-of-order delivery preserve the first join and last leave for that connection. CSV has one row per user, with UTC timestamps and total minutes (up to two decimal places) from the union of the user's connection intervals. If a connection is still open, the leave cell is blank and the duration includes time up to export. The organizer and admitted or voluntarily departed co-hosts can export. Simulcast and adaptive stream remain SDK settings.
 
+The same webhooks keep the participant list current when an app is closed or loses its network without calling `leave`: once a participant has no open connection they change from `admitted` to `left` (hand lowered); a new open connection changes `left` back to `admitted`. Both send `participant_changed`. Waiting, denied and removed participants are not touched, and LiveKit's own disconnect timeout sets the delay. A LiveKit Cloud deployment must have this webhook configured.
+
 ### 3.9 M11: recording
 
 `PUT /meetings/{code}/recording { active }` → `204`, `403 recording_disabled` by policy. `recording_by` is in `MeetingDetail`, so pre-join shows it. The API clears it on the recorder's `participant_left` webhook. The desktop records locally: the composed meeting view frames (wgpu readback at ≤ 15 fps) and the mixed remote + local audio, encoded VP8/Opus into WebM. The encoder choice (libvpx through `vpx-encode` or a bundled FFmpeg build) is the M11 spike; it needs a licence check before release.

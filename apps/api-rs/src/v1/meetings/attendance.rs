@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 use vietmeet_core::v1::{AttendanceRow, attendance_csv};
 
-use super::{FORBIDDEN, load};
+use super::{FORBIDDEN, follow_connections, load};
 use crate::{App, Error, v1::identity::Auth};
 
 #[derive(Deserialize)]
@@ -70,7 +70,7 @@ pub(crate) async fn webhook(
     }
     // Resolve the identity minted by our API in the signed room. Use the occurrence
     // time rather than delivery time. Repeated deliveries leave the same bounds.
-    sqlx::query(
+    let participant: Option<String> = sqlx::query_scalar(
         "WITH connection AS (
              SELECT m.id AS meeting_id, p.user_id, p.id AS participant_id
              FROM participant_devices d
@@ -91,15 +91,19 @@ pub(crate) async fn webhook(
          FROM connection
          ON CONFLICT (device_identity, connection_sid) DO UPDATE SET
              joined_at = LEAST(attendance.joined_at, EXCLUDED.joined_at),
-             left_at = GREATEST(attendance.left_at, EXCLUDED.left_at)",
+             left_at = GREATEST(attendance.left_at, EXCLUDED.left_at)
+         RETURNING participant_id",
     )
-    .bind(room.name)
+    .bind(&room.name)
     .bind(device.identity)
     .bind(device.sid)
     .bind(seconds)
     .bind(joining)
-    .execute(&app.pool)
+    .fetch_optional(&app.pool)
     .await?;
+    if let Some(participant) = participant {
+        follow_connections(&app, &room.name, &participant).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
