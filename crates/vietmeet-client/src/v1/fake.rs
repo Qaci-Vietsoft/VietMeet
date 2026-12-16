@@ -1284,6 +1284,32 @@ impl V1Client for FakeV1Client {
         self.exit(token, code)
     }
 
+    async fn meeting_participants(&self, token: &str, code: &str) -> Result<Vec<Participant>> {
+        self.roster(token, code)
+    }
+
+    async fn admit_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        self.decide(token, code, id, true)
+    }
+
+    async fn deny_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        self.decide(token, code, id, false)
+    }
+
+    async fn set_participant_role(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        role: MeetingRole,
+    ) -> Result<Participant> {
+        self.assign_role(token, code, id, role)
+    }
+
+    async fn remove_participant(&self, token: &str, code: &str, id: &str) -> Result<()> {
+        self.kick(token, code, id)
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut state = self.0.lock().unwrap();
         let user = state.user(state.signed_in(token)?)?.clone();

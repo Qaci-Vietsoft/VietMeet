@@ -148,6 +148,46 @@ impl MeetingState {
         users.extend(self.invitees.iter().cloned());
         users
     }
+
+    /// The caller's authority: the organizer always, others while admitted.
+    fn role_of(&self, user: &str) -> Option<MeetingRole> {
+        if self.organizer == user {
+            return Some(MeetingRole::Organizer);
+        }
+        self.seat(user)
+            .filter(|seat| seat.state == ParticipantState::Admitted)
+            .map(|seat| seat.role)
+    }
+
+    fn manager(&self, user: &str) -> Result<MeetingRole> {
+        self.role_of(user)
+            .filter(|role| role.can_manage())
+            .ok_or_else(forbidden)
+    }
+
+    fn managers(&self) -> Vec<String> {
+        let mut users = vec![self.organizer.clone()];
+        users.extend(
+            self.seats
+                .iter()
+                .filter(|seat| {
+                    seat.state == ParticipantState::Admitted && seat.role == MeetingRole::Cohost
+                })
+                .map(|seat| seat.user.clone()),
+        );
+        users
+    }
+
+    fn present(&self) -> Vec<String> {
+        let mut users = vec![self.organizer.clone()];
+        users.extend(
+            self.seats
+                .iter()
+                .filter(|seat| seat.state == ParticipantState::Admitted)
+                .map(|seat| seat.user.clone()),
+        );
+        users
+    }
 }
 
 impl Fixture {
@@ -197,6 +237,25 @@ impl Fixture {
         }
     }
 
+    fn participant_view(&self, seat: &Seat) -> Participant {
+        Participant {
+            id: seat.id.clone(),
+            user: self.user_ref(&seat.user),
+            role: seat.role,
+            state: seat.state,
+            hand_raised_at: None,
+        }
+    }
+
+    fn waiting_of(&self, meeting: &MeetingState) -> Vec<Participant> {
+        meeting
+            .seats
+            .iter()
+            .filter(|seat| seat.state == ParticipantState::Lobby)
+            .map(|seat| self.participant_view(seat))
+            .collect()
+    }
+
     fn push(&self, users: &[String], event: ServerEvent) {
         for user in users {
             self.publish(user, FixturePush::Event(event.clone()));
@@ -208,6 +267,27 @@ impl Fixture {
             meeting: Box::new(self.meeting_view(meeting, &meeting.organizer)),
         };
         self.push(users, event);
+    }
+
+    fn push_lobby(&self, meeting: &MeetingState) {
+        self.push(
+            &meeting.managers(),
+            ServerEvent::LobbyChanged {
+                code: meeting.code.clone(),
+                waiting: self.waiting_of(meeting),
+            },
+        );
+    }
+
+    fn push_participant(&self, meeting: &MeetingState, id: &str) {
+        let seat = meeting.seats.iter().find(|seat| seat.id == id).unwrap();
+        self.push(
+            &meeting.present(),
+            ServerEvent::ParticipantChanged {
+                code: meeting.code.clone(),
+                participant: self.participant_view(seat),
+            },
+        );
     }
 
     fn meeting_activity(
@@ -543,6 +623,12 @@ impl FakeV1Client {
         if meeting.cancelled {
             return Ok(());
         }
+        let waiting: Vec<String> = meeting
+            .seats
+            .iter()
+            .filter(|seat| seat.state == ParticipantState::Lobby)
+            .map(|seat| seat.user.clone())
+            .collect();
         let meeting = state.meetings.get_mut(code).unwrap();
         meeting.cancelled = true;
         for seat in &mut meeting.seats {
@@ -551,6 +637,16 @@ impl FakeV1Client {
                 ParticipantState::Admitted => ParticipantState::Left,
                 other => other,
             };
+        }
+        for user in &waiting {
+            state.push(
+                std::slice::from_ref(user),
+                ServerEvent::LobbyDecision {
+                    code: code.into(),
+                    admitted: false,
+                    joined: None,
+                },
+            );
         }
         let meeting = &state.meetings[code];
         let (title, invited, circle) = (
@@ -610,6 +706,7 @@ impl FakeV1Client {
             Some((id, _, _)) => id.clone(),
             None => state.next_id(),
         };
+        let was = existing.as_ref().map(|(_, _, state)| *state);
         let meeting = state.meetings.get_mut(code).unwrap();
         match meeting.seats.iter_mut().find(|seat| seat.id == id) {
             Some(seat) => {
@@ -625,6 +722,8 @@ impl FakeV1Client {
         }
         let device = format!("d{}", state.tick());
         if !admit {
+            let meeting = &state.meetings[code];
+            state.push_lobby(meeting);
             return Ok(JoinResult::Lobby(LobbyTicket { participant_id: id }));
         }
         if state.join_meeting_room(&room, &user, false) {
@@ -632,6 +731,18 @@ impl FakeV1Client {
             state.publish_events(&room, from, true);
         }
         let meeting = &state.meetings[code];
+        if was != Some(ParticipantState::Admitted) {
+            state.push_participant(meeting, &id);
+        }
+        if role.can_manage() && !state.waiting_of(meeting).is_empty() {
+            state.push(
+                std::slice::from_ref(&user),
+                ServerEvent::LobbyChanged {
+                    code: code.into(),
+                    waiting: state.waiting_of(meeting),
+                },
+            );
+        }
         let seat = meeting.seats.iter().find(|seat| seat.id == id).unwrap();
         Ok(JoinResult::Admitted(Self::placeholder(code, seat, &device)))
     }
@@ -647,9 +758,198 @@ impl FakeV1Client {
         match meeting.seats[index].state {
             ParticipantState::Lobby => {
                 meeting.seats.remove(index);
+                let meeting = &state.meetings[code];
+                state.push_lobby(meeting);
             }
-            ParticipantState::Admitted => meeting.seats[index].state = ParticipantState::Left,
+            ParticipantState::Admitted => {
+                meeting.seats[index].state = ParticipantState::Left;
+                let id = meeting.seats[index].id.clone();
+                let meeting = &state.meetings[code];
+                state.push_participant(meeting, &id);
+            }
             _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn roster(&self, token: &str, code: &str) -> Result<Vec<Participant>> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let meeting = state.meeting_for(user, code)?;
+        let role = meeting.role_of(user).ok_or_else(forbidden)?;
+        let mut seats: Vec<&Seat> = meeting
+            .seats
+            .iter()
+            .filter(|seat| match seat.state {
+                ParticipantState::Admitted => true,
+                ParticipantState::Lobby => role.can_manage(),
+                _ => false,
+            })
+            .collect();
+        seats.sort_by_key(|seat| seat.role != MeetingRole::Organizer);
+        Ok(seats
+            .into_iter()
+            .map(|seat| state.participant_view(seat))
+            .collect())
+    }
+
+    pub(super) fn decide(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        admit: bool,
+    ) -> Result<Participant> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let meeting = state.meeting_for(&user, code)?;
+        meeting.manager(&user)?;
+        if meeting.cancelled {
+            return Err(error(codes::MEETING_CANCELLED));
+        }
+        let seat = meeting
+            .seats
+            .iter()
+            .find(|seat| seat.id == id)
+            .ok_or_else(|| error(codes::PARTICIPANT_NOT_FOUND))?;
+        let target = if admit {
+            ParticipantState::Admitted
+        } else {
+            ParticipantState::Denied
+        };
+        if seat.state == target {
+            return Ok(state.participant_view(seat));
+        }
+        if seat.state != ParticipantState::Lobby {
+            return Err(error(codes::NOT_IN_LOBBY));
+        }
+        let (waiting_user, room) = (seat.user.clone(), meeting.room.clone());
+        let state_tick = state.tick();
+        let meeting = state.meetings.get_mut(code).unwrap();
+        let seat = meeting.seats.iter_mut().find(|seat| seat.id == id).unwrap();
+        seat.state = target;
+        let device = format!("d{}", state_tick);
+        let joined = admit.then(|| Self::placeholder(code, seat, &device));
+        state.push(
+            std::slice::from_ref(&waiting_user),
+            ServerEvent::LobbyDecision {
+                code: code.into(),
+                admitted: admit,
+                joined,
+            },
+        );
+        if admit && state.join_meeting_room(&room, &waiting_user, false) {
+            let from = state.rooms[&room].events.len() - 1;
+            state.publish_events(&room, from, true);
+        }
+        let meeting = &state.meetings[code];
+        state.push_lobby(meeting);
+        if admit {
+            state.push_participant(meeting, id);
+        }
+        let seat = meeting.seats.iter().find(|seat| seat.id == id).unwrap();
+        Ok(state.participant_view(seat))
+    }
+
+    pub(super) fn assign_role(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        role: MeetingRole,
+    ) -> Result<Participant> {
+        if role == MeetingRole::Organizer {
+            return Err(invalid());
+        }
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let meeting = state.meeting_for(&user, code)?;
+        let caller = meeting.manager(&user)?;
+        let seat = meeting
+            .seats
+            .iter()
+            .find(|seat| seat.id == id)
+            .ok_or_else(|| error(codes::PARTICIPANT_NOT_FOUND))?;
+        let current = seat.role;
+        if current == MeetingRole::Organizer
+            || ((current == MeetingRole::Cohost || role == MeetingRole::Cohost)
+                && caller != MeetingRole::Organizer)
+        {
+            return Err(forbidden());
+        }
+        let was_lobby = seat.state == ParticipantState::Lobby;
+        if current != role {
+            let meeting = state.meetings.get_mut(code).unwrap();
+            meeting
+                .seats
+                .iter_mut()
+                .find(|seat| seat.id == id)
+                .unwrap()
+                .role = role;
+            let meeting = &state.meetings[code];
+            if was_lobby {
+                state.push_lobby(meeting);
+            } else {
+                state.push_participant(meeting, id);
+            }
+        }
+        let meeting = &state.meetings[code];
+        let seat = meeting.seats.iter().find(|seat| seat.id == id).unwrap();
+        Ok(state.participant_view(seat))
+    }
+
+    pub(super) fn kick(&self, token: &str, code: &str, id: &str) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let meeting = state.meeting_for(&user, code)?;
+        let caller = meeting.manager(&user)?;
+        let seat = meeting
+            .seats
+            .iter()
+            .find(|seat| seat.id == id)
+            .ok_or_else(|| error(codes::PARTICIPANT_NOT_FOUND))?;
+        if seat.user == user {
+            return Err(invalid());
+        }
+        if seat.role == MeetingRole::Organizer
+            || (seat.role == MeetingRole::Cohost && caller != MeetingRole::Organizer)
+        {
+            return Err(forbidden());
+        }
+        let (target, previous) = (seat.user.clone(), seat.state);
+        let next = match previous {
+            ParticipantState::Admitted => ParticipantState::Removed,
+            ParticipantState::Lobby => ParticipantState::Denied,
+            _ => return Ok(()),
+        };
+        let meeting = state.meetings.get_mut(code).unwrap();
+        meeting
+            .seats
+            .iter_mut()
+            .find(|seat| seat.id == id)
+            .unwrap()
+            .state = next;
+        let meeting = &state.meetings[code];
+        if previous == ParticipantState::Admitted {
+            state.push_participant(meeting, id);
+            let seat = meeting.seats.iter().find(|seat| seat.id == id).unwrap();
+            state.push(
+                std::slice::from_ref(&target),
+                ServerEvent::ParticipantChanged {
+                    code: code.into(),
+                    participant: state.participant_view(seat),
+                },
+            );
+        } else {
+            state.push(
+                std::slice::from_ref(&target),
+                ServerEvent::LobbyDecision {
+                    code: code.into(),
+                    admitted: false,
+                    joined: None,
+                },
+            );
+            state.push_lobby(meeting);
         }
         Ok(())
     }

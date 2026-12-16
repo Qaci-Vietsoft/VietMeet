@@ -111,6 +111,19 @@ pub(super) fn routes() -> Router<App> {
         )
         .route("/meetings/{code}/join", post(meetings::join))
         .route("/meetings/{code}/leave", post(meetings::leave))
+        .route("/meetings/{code}/participants", get(meetings::participants))
+        .route(
+            "/meetings/{code}/participants/{id}",
+            patch(meetings::set_role).delete(meetings::remove),
+        )
+        .route(
+            "/meetings/{code}/participants/{id}/admit",
+            post(meetings::admit),
+        )
+        .route(
+            "/meetings/{code}/participants/{id}/deny",
+            post(meetings::deny),
+        )
         .route("/ws", get(socket::upgrade))
 }
 

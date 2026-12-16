@@ -1,8 +1,8 @@
-//! M8 meetings (design.md §3.8). A meeting is a row of `meetings` with a
+//! M8 meetings and M9 lobby and roles (design.md §3.8). A meeting is a row of `meetings` with a
 //! conversation of kind `meeting` for its chat. The organizer and the invitees are members of that
-//! conversation from the start; anyone else who enters becomes a member when admitted.
-//! LiveKit grants are issued only for participants who may enter and follow the role.
-use std::collections::BTreeSet;
+//! conversation from the start; anyone else who is admitted becomes a member when admitted.
+//! LiveKit grants are issued only for admitted participants and follow the role.
+use std::{collections::BTreeSet, time::Duration};
 
 use axum::{
     Json,
@@ -25,7 +25,9 @@ use super::{
 use crate::{App, Error};
 
 const ROOM_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::ROOM_NOT_FOUND);
+const PARTICIPANT_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::PARTICIPANT_NOT_FOUND);
 const MEETING_CANCELLED: Error = Error(StatusCode::CONFLICT, codes::MEETING_CANCELLED);
+const NOT_IN_LOBBY: Error = Error(StatusCode::CONFLICT, codes::NOT_IN_LOBBY);
 const MAX_LIST: i64 = 500;
 
 /// `$1` base URL for links, `$2` org, `$3` viewer. Only people who organize or are invited see
@@ -49,6 +51,13 @@ const DETAIL: &str = "
                          FROM users r WHERE r.id = m.recording_by))
     FROM meetings m JOIN users o ON o.id = m.organizer_id
     WHERE m.org_id = $2 AND m.kind IN ('instant', 'scheduled')";
+
+const PARTICIPANT: &str = "
+    SELECT jsonb_build_object(
+        'id', p.id, 'user', jsonb_build_object('id', u.id, 'display_name', u.display_name),
+        'role', p.role, 'state', p.state, 'hand_raised_at', p.hand_raised_at)
+    FROM participants p JOIN users u ON u.id = p.user_id
+    WHERE p.room_code = $1";
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
 
@@ -107,6 +116,26 @@ async fn detail(
     Ok(detail)
 }
 
+async fn participant(db: &mut PgConnection, code: &str, id: &str) -> Result<Participant, Error> {
+    let sql = format!("{PARTICIPANT} AND p.id = $2");
+    let SqlJson(participant) = sqlx::query_scalar::<_, SqlJson<Participant>>(&sql)
+        .bind(code)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(PARTICIPANT_NOT_FOUND)?;
+    Ok(participant)
+}
+
+async fn waiting(db: &mut PgConnection, code: &str) -> Result<Vec<Participant>, Error> {
+    let sql = format!("{PARTICIPANT} AND p.state = 'lobby' ORDER BY p.created_at, p.id");
+    let rows = sqlx::query_scalar::<_, SqlJson<Participant>>(&sql)
+        .bind(code)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
 fn role_text(role: MeetingRole) -> &'static str {
     match role {
         MeetingRole::Organizer => "organizer",
@@ -134,6 +163,60 @@ fn lobby_text(mode: LobbyMode) -> &'static str {
     }
 }
 
+/// The caller's authority in the meeting: the organizer always, others only while admitted.
+async fn role_of(
+    db: &mut PgConnection,
+    meeting: &Meeting,
+    user: Uuid,
+) -> Result<Option<MeetingRole>, Error> {
+    if meeting.organizer_id == user {
+        return Ok(Some(MeetingRole::Organizer));
+    }
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM participants WHERE room_code = $1 AND user_id = $2 AND state = 'admitted'",
+    )
+    .bind(&meeting.code)
+    .bind(user)
+    .fetch_optional(db)
+    .await?;
+    role.as_deref().map(parse_role).transpose()
+}
+
+async fn manager_of(
+    db: &mut PgConnection,
+    meeting: &Meeting,
+    user: Uuid,
+) -> Result<MeetingRole, Error> {
+    match role_of(db, meeting, user).await? {
+        Some(role) if role.can_manage() => Ok(role),
+        _ => Err(FORBIDDEN),
+    }
+}
+
+/// The organizer and the admitted co-hosts.
+async fn managers(db: &mut PgConnection, meeting: &Meeting) -> Result<Vec<Uuid>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT $2 UNION SELECT user_id FROM participants
+         WHERE room_code = $1 AND state = 'admitted' AND role = 'cohost'",
+    )
+    .bind(&meeting.code)
+    .bind(meeting.organizer_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// The organizer and everyone admitted.
+async fn present(db: &mut PgConnection, meeting: &Meeting) -> Result<Vec<Uuid>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT $2 UNION SELECT user_id FROM participants
+         WHERE room_code = $1 AND state = 'admitted'",
+    )
+    .bind(&meeting.code)
+    .bind(meeting.organizer_id)
+    .fetch_all(db)
+    .await?)
+}
+
 /// The organizer and the invitees.
 async fn circle(db: &mut PgConnection, meeting: &Meeting) -> Result<Vec<Uuid>, Error> {
     Ok(sqlx::query_scalar(
@@ -145,6 +228,19 @@ async fn circle(db: &mut PgConnection, meeting: &Meeting) -> Result<Vec<Uuid>, E
     .await?)
 }
 
+/// LiveKit calls to make after the commit.
+enum Op {
+    SetRole {
+        room: String,
+        identity: String,
+        role: MeetingRole,
+    },
+    Remove {
+        room: String,
+        identity: String,
+    },
+}
+
 type Room = (Vec<(Uuid, ServerEvent)>, Vec<ServerEvent>);
 
 /// What to publish and do once the transaction is committed.
@@ -153,6 +249,7 @@ struct Outbox {
     rooms: Vec<Room>,
     removed: Vec<(Uuid, Uuid)>,
     pushes: Vec<(Uuid, ServerEvent)>,
+    ops: Vec<Op>,
 }
 
 impl Outbox {
@@ -162,7 +259,8 @@ impl Outbox {
         }
     }
 
-    fn send(self, app: &App) {
+    /// Publish, then return the LiveKit calls.
+    fn send(self, app: &App) -> Vec<Op> {
         for (updates, events) in self.rooms {
             chat::publish(app, updates, events);
         }
@@ -177,6 +275,29 @@ impl Outbox {
         }
         for (user, event) in self.pushes {
             app.hub.publish(user, Push::from(event));
+        }
+        self.ops
+    }
+}
+
+/// Apply role changes and removals in LiveKit. The database is already updated, so a failure is
+/// retried and then only logged: a removed device cannot rejoin because its next token needs the
+/// lobby, and a token lives two minutes.
+async fn run(app: &App, ops: Vec<Op>) {
+    for op in ops {
+        for attempt in 0..3 {
+            let result = match &op {
+                Op::SetRole {
+                    room,
+                    identity,
+                    role,
+                } => app.livekit.set_role(room, identity, *role).await,
+                Op::Remove { room, identity } => app.livekit.remove(room, identity).await,
+            };
+            if result.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200 * (attempt + 1))).await;
         }
     }
 }
@@ -600,8 +721,12 @@ pub(super) async fn update(
     );
     tx.commit().await?;
     activity::publish(&app, items);
-    out.send(&app);
-    drop(write);
+    run(&app, {
+        let ops = out.send(&app);
+        drop(write);
+        ops
+    })
+    .await;
     Ok(Json(updated))
 }
 
@@ -623,12 +748,37 @@ pub(super) async fn cancel(
         .execute(&mut *tx)
         .await?;
     let mut out = Outbox::default();
-    sqlx::query(
-        "UPDATE participants SET state = 'denied' WHERE room_code = $1 AND state = 'lobby'",
+    // Everyone in the call is disconnected, everyone in the lobby is turned away.
+    let devices: Vec<String> = sqlx::query_scalar(
+        "SELECT d.identity FROM participant_devices d
+         JOIN participants p ON p.room_code = d.room_code AND p.id = d.participant_id
+         WHERE p.room_code = $1 AND p.state = 'admitted'",
     )
     .bind(&meeting.code)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+    out.ops
+        .extend(devices.into_iter().map(|identity| Op::Remove {
+            room: meeting.code.clone(),
+            identity,
+        }));
+    let turned_away: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE participants SET state = 'denied' WHERE room_code = $1 AND state = 'lobby'
+         RETURNING user_id",
+    )
+    .bind(&meeting.code)
+    .fetch_all(&mut *tx)
+    .await?;
+    for user in turned_away {
+        out.to(
+            &[user],
+            &ServerEvent::LobbyDecision {
+                code: meeting.code.clone(),
+                admitted: false,
+                joined: None,
+            },
+        );
+    }
     sqlx::query("DELETE FROM participant_devices WHERE room_code = $1 AND pending")
         .bind(&meeting.code)
         .execute(&mut *tx)
@@ -663,8 +813,9 @@ pub(super) async fn cancel(
     );
     tx.commit().await?;
     activity::publish(&app, items);
-    out.send(&app);
+    let ops = out.send(&app);
     drop(write);
+    run(&app, ops).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -799,6 +950,30 @@ pub(super) async fn join(
             .livekit
             .token(&code, &identity, &auth.user.display_name, role)?;
         join_chat(&mut tx, auth.org_id, &meeting, auth.user_id, &mut out).await?;
+        if was != Some("admitted") {
+            let changed = participant(&mut tx, &code, &participant_id).await?;
+            let audience = present(&mut tx, &meeting).await?;
+            out.to(
+                &audience,
+                &ServerEvent::ParticipantChanged {
+                    code: code.clone(),
+                    participant: changed,
+                },
+            );
+        }
+        if role.can_manage() {
+            // A manager who arrives sees who has been waiting.
+            let list = waiting(&mut tx, &code).await?;
+            if !list.is_empty() {
+                out.to(
+                    &[auth.user_id],
+                    &ServerEvent::LobbyChanged {
+                        code: code.clone(),
+                        waiting: list,
+                    },
+                );
+            }
+        }
         JoinResult::Admitted(Joined {
             participant_id,
             livekit_url: app.livekit.public_url.clone(),
@@ -811,11 +986,21 @@ pub(super) async fn join(
             .execute(&mut *tx)
             .await?;
         new_device(&mut tx, &code, &participant_id, true).await?;
+        let list = waiting(&mut tx, &code).await?;
+        let audience = managers(&mut tx, &meeting).await?;
+        out.to(
+            &audience,
+            &ServerEvent::LobbyChanged {
+                code: code.clone(),
+                waiting: list,
+            },
+        );
         JoinResult::Lobby(LobbyTicket { participant_id })
     };
     tx.commit().await?;
-    out.send(&app);
+    let ops = out.send(&app);
     drop(write);
+    run(&app, ops).await;
     Ok(Json(result))
 }
 
@@ -826,7 +1011,7 @@ pub(super) async fn leave(
     Path(code): Path<String>,
 ) -> Result<StatusCode, Error> {
     let (write, mut tx) = begin_write(&app, &auth).await?;
-    lock(&mut tx, auth.org_id, &code).await?;
+    let meeting = lock(&mut tx, auth.org_id, &code).await?;
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT id, state FROM participants WHERE room_code = $1 AND user_id = $2 FOR UPDATE",
     )
@@ -834,6 +1019,7 @@ pub(super) async fn leave(
     .bind(auth.user_id)
     .fetch_optional(&mut *tx)
     .await?;
+    let mut out = Outbox::default();
     match row {
         Some((id, state)) if state == "lobby" => {
             sqlx::query(
@@ -848,6 +1034,15 @@ pub(super) async fn leave(
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
+            let list = waiting(&mut tx, &code).await?;
+            let audience = managers(&mut tx, &meeting).await?;
+            out.to(
+                &audience,
+                &ServerEvent::LobbyChanged {
+                    code: code.clone(),
+                    waiting: list,
+                },
+            );
         }
         Some((id, state)) if state == "admitted" => {
             sqlx::query("UPDATE participants SET state = 'left' WHERE room_code = $1 AND id = $2")
@@ -855,10 +1050,359 @@ pub(super) async fn leave(
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
+            let changed = participant(&mut tx, &code, &id).await?;
+            let audience = present(&mut tx, &meeting).await?;
+            out.to(
+                &audience,
+                &ServerEvent::ParticipantChanged {
+                    code: code.clone(),
+                    participant: changed,
+                },
+            );
         }
         _ => {}
     }
     tx.commit().await?;
+    let ops = out.send(&app);
     drop(write);
+    run(&app, ops).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn participants(
+    State(app): State<App>,
+    auth: Auth,
+    Path(code): Path<String>,
+) -> Result<Json<Vec<Participant>>, Error> {
+    let mut db = app.pool.acquire().await?;
+    let meeting = load(&mut db, auth.org_id, &code, "").await?;
+    let Some(role) = role_of(&mut db, &meeting, auth.user_id).await? else {
+        return Err(FORBIDDEN);
+    };
+    // The lobby list is for the people who admit.
+    let states = if role.can_manage() {
+        "('lobby', 'admitted')"
+    } else {
+        "('admitted')"
+    };
+    let sql = format!(
+        "{PARTICIPANT} AND p.state IN {states}
+         ORDER BY (p.role = 'organizer') DESC, p.created_at, p.id"
+    );
+    let rows = sqlx::query_scalar::<_, SqlJson<Participant>>(&sql)
+        .bind(&code)
+        .fetch_all(&mut *db)
+        .await?;
+    Ok(Json(rows.into_iter().map(|row| row.0).collect()))
+}
+
+pub(super) async fn admit(
+    State(app): State<App>,
+    auth: Auth,
+    Path((code, id)): Path<(String, String)>,
+) -> Result<Json<Participant>, Error> {
+    decide(app, auth, code, id, true).await
+}
+
+pub(super) async fn deny(
+    State(app): State<App>,
+    auth: Auth,
+    Path((code, id)): Path<(String, String)>,
+) -> Result<Json<Participant>, Error> {
+    decide(app, auth, code, id, false).await
+}
+
+async fn decide(
+    app: App,
+    auth: Auth,
+    code: String,
+    id: String,
+    admit: bool,
+) -> Result<Json<Participant>, Error> {
+    let (write, mut tx) = begin_write(&app, &auth).await?;
+    let meeting = lock(&mut tx, auth.org_id, &code).await?;
+    manager_of(&mut tx, &meeting, auth.user_id).await?;
+    if meeting.cancelled {
+        return Err(MEETING_CANCELLED);
+    }
+    let (user, name, role, state): (Uuid, String, String, String) = sqlx::query_as(
+        "SELECT user_id, display_name, role, state FROM participants
+         WHERE room_code = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(&code)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PARTICIPANT_NOT_FOUND)?;
+    let target = if admit { "admitted" } else { "denied" };
+    if state == target {
+        let same = participant(&mut tx, &code, &id).await?;
+        return Ok(Json(same));
+    }
+    if state != "lobby" {
+        return Err(NOT_IN_LOBBY);
+    }
+    sqlx::query("UPDATE participants SET state = $3 WHERE room_code = $1 AND id = $2")
+        .bind(&code)
+        .bind(&id)
+        .bind(target)
+        .execute(&mut *tx)
+        .await?;
+    let pending: Option<String> = sqlx::query_scalar(
+        "SELECT identity FROM participant_devices
+         WHERE room_code = $1 AND participant_id = $2 AND pending
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&code)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM participant_devices WHERE room_code = $1 AND participant_id = $2 AND pending",
+    )
+    .bind(&code)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    let mut out = Outbox::default();
+    let decision = if admit {
+        let identity = match pending {
+            Some(identity) => {
+                sqlx::query(
+                    "INSERT INTO participant_devices (identity, room_code, participant_id)
+                     VALUES ($1, $2, $3)",
+                )
+                .bind(&identity)
+                .bind(&code)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+                identity
+            }
+            None => new_device(&mut tx, &code, &id, false).await?,
+        };
+        let token = app
+            .livekit
+            .token(&code, &identity, &name, parse_role(&role)?)?;
+        join_chat(&mut tx, auth.org_id, &meeting, user, &mut out).await?;
+        ServerEvent::LobbyDecision {
+            code: code.clone(),
+            admitted: true,
+            joined: Some(Joined {
+                participant_id: id.clone(),
+                livekit_url: app.livekit.public_url.clone(),
+                livekit_token: token,
+            }),
+        }
+    } else {
+        ServerEvent::LobbyDecision {
+            code: code.clone(),
+            admitted: false,
+            joined: None,
+        }
+    };
+    out.to(&[user], &decision);
+    let list = waiting(&mut tx, &code).await?;
+    let audience = managers(&mut tx, &meeting).await?;
+    out.to(
+        &audience,
+        &ServerEvent::LobbyChanged {
+            code: code.clone(),
+            waiting: list,
+        },
+    );
+    let changed = participant(&mut tx, &code, &id).await?;
+    if admit {
+        let audience = present(&mut tx, &meeting).await?;
+        out.to(
+            &audience,
+            &ServerEvent::ParticipantChanged {
+                code: code.clone(),
+                participant: changed.clone(),
+            },
+        );
+    }
+    tx.commit().await?;
+    let ops = out.send(&app);
+    drop(write);
+    run(&app, ops).await;
+    Ok(Json(changed))
+}
+
+async fn devices(db: &mut PgConnection, code: &str, id: &str) -> Result<Vec<String>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT identity FROM participant_devices
+         WHERE room_code = $1 AND participant_id = $2 AND NOT pending",
+    )
+    .bind(code)
+    .bind(id)
+    .fetch_all(db)
+    .await?)
+}
+
+pub(super) async fn set_role(
+    State(app): State<App>,
+    auth: Auth,
+    Path((code, id)): Path<(String, String)>,
+    Body(request): Body<SetParticipantRole>,
+) -> Result<Json<Participant>, Error> {
+    if request.role == MeetingRole::Organizer {
+        return Err(Error::INVALID_REQUEST);
+    }
+    let (write, mut tx) = begin_write(&app, &auth).await?;
+    let meeting = lock(&mut tx, auth.org_id, &code).await?;
+    let caller = manager_of(&mut tx, &meeting, auth.user_id).await?;
+    let (current, state): (String, String) = sqlx::query_as(
+        "SELECT role, state FROM participants WHERE room_code = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(&code)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PARTICIPANT_NOT_FOUND)?;
+    let current = parse_role(&current)?;
+    // Only the organizer makes or unmakes co-hosts; nobody changes the organizer.
+    if current == MeetingRole::Organizer
+        || ((current == MeetingRole::Cohost || request.role == MeetingRole::Cohost)
+            && caller != MeetingRole::Organizer)
+    {
+        return Err(FORBIDDEN);
+    }
+    let mut out = Outbox::default();
+    if current != request.role {
+        sqlx::query("UPDATE participants SET role = $3 WHERE room_code = $1 AND id = $2")
+            .bind(&code)
+            .bind(&id)
+            .bind(role_text(request.role))
+            .execute(&mut *tx)
+            .await?;
+        if state == "admitted" {
+            for identity in devices(&mut tx, &code, &id).await? {
+                out.ops.push(Op::SetRole {
+                    room: code.clone(),
+                    identity,
+                    role: request.role,
+                });
+            }
+        }
+    }
+    let changed = participant(&mut tx, &code, &id).await?;
+    if current != request.role {
+        let mut audience = present(&mut tx, &meeting).await?;
+        if state == "lobby" {
+            audience = managers(&mut tx, &meeting).await?;
+        }
+        out.to(
+            &audience,
+            &ServerEvent::ParticipantChanged {
+                code: code.clone(),
+                participant: changed.clone(),
+            },
+        );
+    }
+    tx.commit().await?;
+    let ops = out.send(&app);
+    drop(write);
+    run(&app, ops).await;
+    Ok(Json(changed))
+}
+
+pub(super) async fn remove(
+    State(app): State<App>,
+    auth: Auth,
+    Path((code, id)): Path<(String, String)>,
+) -> Result<StatusCode, Error> {
+    let (write, mut tx) = begin_write(&app, &auth).await?;
+    let meeting = lock(&mut tx, auth.org_id, &code).await?;
+    let caller = manager_of(&mut tx, &meeting, auth.user_id).await?;
+    let (user, role, state): (Uuid, String, String) = sqlx::query_as(
+        "SELECT user_id, role, state FROM participants WHERE room_code = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(&code)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PARTICIPANT_NOT_FOUND)?;
+    let role = parse_role(&role)?;
+    if user == auth.user_id {
+        // Leaving has its own call.
+        return Err(Error::INVALID_REQUEST);
+    }
+    if role == MeetingRole::Organizer
+        || (role == MeetingRole::Cohost && caller != MeetingRole::Organizer)
+    {
+        return Err(FORBIDDEN);
+    }
+    let mut out = Outbox::default();
+    match state.as_str() {
+        "admitted" => {
+            sqlx::query(
+                "UPDATE participants SET state = 'removed' WHERE room_code = $1 AND id = $2",
+            )
+            .bind(&code)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            for identity in devices(&mut tx, &code, &id).await? {
+                out.ops.push(Op::Remove {
+                    room: code.clone(),
+                    identity,
+                });
+            }
+            let changed = participant(&mut tx, &code, &id).await?;
+            let audience = present(&mut tx, &meeting).await?;
+            out.to(
+                &audience,
+                &ServerEvent::ParticipantChanged {
+                    code: code.clone(),
+                    participant: changed.clone(),
+                },
+            );
+            out.to(
+                &[user],
+                &ServerEvent::ParticipantChanged {
+                    code: code.clone(),
+                    participant: changed,
+                },
+            );
+        }
+        "lobby" => {
+            // Removing someone who is waiting turns them away.
+            sqlx::query(
+                "UPDATE participants SET state = 'denied' WHERE room_code = $1 AND id = $2",
+            )
+            .bind(&code)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM participant_devices WHERE room_code = $1 AND participant_id = $2 AND pending")
+                .bind(&code)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            out.to(
+                &[user],
+                &ServerEvent::LobbyDecision {
+                    code: code.clone(),
+                    admitted: false,
+                    joined: None,
+                },
+            );
+            let list = waiting(&mut tx, &code).await?;
+            let audience = managers(&mut tx, &meeting).await?;
+            out.to(
+                &audience,
+                &ServerEvent::LobbyChanged {
+                    code: code.clone(),
+                    waiting: list,
+                },
+            );
+        }
+        _ => {}
+    }
+    tx.commit().await?;
+    let ops = out.send(&app);
+    drop(write);
+    run(&app, ops).await;
     Ok(StatusCode::NO_CONTENT)
 }

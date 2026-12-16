@@ -153,6 +153,7 @@ dependencies = [
  "axum",
  "chrono",
  "jsonwebtoken",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",

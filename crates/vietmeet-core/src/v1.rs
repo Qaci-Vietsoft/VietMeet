@@ -61,7 +61,9 @@ pub mod codes {
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
     pub const RATE_LIMITED: &str = "rate_limited";
     pub const ROOM_NOT_FOUND: &str = "room_not_found";
+    pub const PARTICIPANT_NOT_FOUND: &str = "participant_not_found";
     pub const MEETING_CANCELLED: &str = "meeting_cancelled";
+    pub const NOT_IN_LOBBY: &str = "not_in_lobby";
     pub const INTERNAL_ERROR: &str = "internal_error";
 }
 
@@ -421,6 +423,23 @@ pub enum ServerEvent {
     /// A meeting the user organizes or is invited to was created or changed (M8).
     MeetingUpdated {
         meeting: Box<MeetingDetail>,
+    },
+    /// The lobby of a meeting changed; to its organizer and co-hosts (M9). `waiting` is the full list.
+    LobbyChanged {
+        code: String,
+        waiting: Vec<Participant>,
+    },
+    /// The organizer decided on the user's lobby request (M9). `joined` is set when admitted.
+    LobbyDecision {
+        code: String,
+        admitted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined: Option<Joined>,
+    },
+    /// A participant's role or state changed; to the meeting's admitted participants (M9).
+    ParticipantChanged {
+        code: String,
+        participant: Participant,
     },
     Error {
         code: String,
@@ -874,16 +893,6 @@ pub enum MeetingRole {
     Attendee,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ParticipantState {
-    Lobby,
-    Admitted,
-    Denied,
-    Removed,
-    Left,
-}
-
 impl MeetingRole {
     /// Organizer, co-host and presenter may share a screen.
     pub fn can_share(self) -> bool {
@@ -894,4 +903,30 @@ impl MeetingRole {
     pub fn can_manage(self) -> bool {
         matches!(self, Self::Organizer | Self::Cohost)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticipantState {
+    Lobby,
+    Admitted,
+    Denied,
+    Removed,
+    Left,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Participant {
+    pub id: String,
+    pub user: UserRef,
+    pub role: MeetingRole,
+    pub state: ParticipantState,
+    /// Raised hand (M10).
+    pub hand_raised_at: Option<String>,
+}
+
+/// `PATCH /meetings/{code}/participants/{id}` body. `organizer` cannot be assigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetParticipantRole {
+    pub role: MeetingRole,
 }

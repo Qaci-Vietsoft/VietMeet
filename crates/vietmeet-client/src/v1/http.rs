@@ -69,7 +69,11 @@ impl HttpV1Client {
             } else if path.first() == Some(&"channels") {
                 codes::CHANNEL_NOT_FOUND
             } else if path.first() == Some(&"meetings") {
-                codes::ROOM_NOT_FOUND
+                if path.get(2) == Some(&"participants") {
+                    codes::PARTICIPANT_NOT_FOUND
+                } else {
+                    codes::ROOM_NOT_FOUND
+                }
             } else {
                 codes::CONVERSATION_NOT_FOUND
             };
@@ -570,6 +574,55 @@ impl V1Client for HttpV1Client {
 
     async fn leave_meeting(&self, token: &str, code: &str) -> Result<()> {
         empty(self.request(Method::POST, &["meetings", code, "leave"], token)?).await
+    }
+
+    async fn meeting_participants(&self, token: &str, code: &str) -> Result<Vec<Participant>> {
+        json(self.request(Method::GET, &["meetings", code, "participants"], token)?).await
+    }
+
+    async fn admit_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        json(self.request(
+            Method::POST,
+            &["meetings", code, "participants", id, "admit"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn deny_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        json(self.request(
+            Method::POST,
+            &["meetings", code, "participants", id, "deny"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn set_participant_role(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        role: MeetingRole,
+    ) -> Result<Participant> {
+        json(
+            self.request(
+                Method::PATCH,
+                &["meetings", code, "participants", id],
+                token,
+            )?
+            .json(&SetParticipantRole { role }),
+        )
+        .await
+    }
+
+    async fn remove_participant(&self, token: &str, code: &str, id: &str) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["meetings", code, "participants", id],
+            token,
+        )?)
+        .await
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

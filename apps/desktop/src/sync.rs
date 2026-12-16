@@ -825,8 +825,11 @@ async fn handle_server_event(
         ServerEvent::ActivityCreated { .. } | ServerEvent::ActivityRead { .. } => {}
         // Teams UI arrives with task 6.3.
         ServerEvent::TeamUpserted { .. } | ServerEvent::TeamRemoved { .. } => {}
-        // Lịch UI arrives with the Frontend M8 task.
-        ServerEvent::MeetingUpdated { .. } => {}
+        // Lịch and meeting UI arrive with the Frontend M8/M9 tasks.
+        ServerEvent::MeetingUpdated { .. }
+        | ServerEvent::LobbyChanged { .. }
+        | ServerEvent::LobbyDecision { .. }
+        | ServerEvent::ParticipantChanged { .. } => {}
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }

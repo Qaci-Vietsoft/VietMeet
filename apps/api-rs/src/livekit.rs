@@ -1,21 +1,25 @@
-//! LiveKit access tokens (design.md §3.8).
+//! LiveKit: access tokens and the room-service calls the API makes (design.md §3.8).
 //! All configuration comes from the environment (`LIVEKIT_PUBLIC_URL`, `LIVEKIT_API_KEY`,
-//! `LIVEKIT_API_SECRET`).
-use std::time::{SystemTime, UNIX_EPOCH};
+//! `LIVEKIT_API_SECRET`, optional `LIVEKIT_URL` for the API's own route to the server).
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jsonwebtoken::{EncodingKey, Header, encode};
 use serde::Serialize;
+use serde_json::json;
 use vietmeet_core::v1::MeetingRole;
 
 use crate::Error;
 
 /// Token lifetime. The client connects right after receiving it.
 const TOKEN_TTL_SECS: u64 = 300;
+const ADMIN_TTL_SECS: u64 = 60;
 
 pub(crate) struct LiveKit {
     pub public_url: String,
+    api_url: String,
     api_key: String,
     signing_key: EncodingKey,
+    http: reqwest::Client,
 }
 
 #[derive(Serialize)]
@@ -34,6 +38,8 @@ struct VideoGrant<'a> {
     room: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     room_join: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    room_admin: bool,
     can_publish: bool,
     can_subscribe: bool,
     can_publish_data: bool,
@@ -49,6 +55,15 @@ fn token_sources(role: MeetingRole) -> Vec<&'static str> {
     sources
 }
 
+/// The same set as the enum names of the room-service protocol.
+fn service_sources(role: MeetingRole) -> Vec<&'static str> {
+    let mut sources = vec!["CAMERA", "MICROPHONE"];
+    if role.can_share() {
+        sources.extend(["SCREEN_SHARE", "SCREEN_SHARE_AUDIO"]);
+    }
+    sources
+}
+
 fn now() -> Result<u64, Error> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -60,10 +75,22 @@ impl LiveKit {
     pub(crate) fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} is not set"));
         let public_url = var("LIVEKIT_PUBLIC_URL")?;
+        // The API may reach the server on another address than clients do (Compose).
+        let api_url = std::env::var("LIVEKIT_URL").unwrap_or_else(|_| public_url.clone());
+        let api_url = api_url
+            .replacen("wss://", "https://", 1)
+            .replacen("ws://", "http://", 1)
+            .trim_end_matches('/')
+            .to_owned();
         Ok(Self {
             public_url,
+            api_url,
             api_key: var("LIVEKIT_API_KEY")?,
             signing_key: EncodingKey::from_secret(var("LIVEKIT_API_SECRET")?.as_bytes()),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
         })
     }
 
@@ -89,12 +116,88 @@ impl LiveKit {
             video: VideoGrant {
                 room,
                 room_join: true,
+                room_admin: false,
                 can_publish: true,
                 can_subscribe: true,
                 can_publish_data: false,
                 can_publish_sources: token_sources(role),
             },
         })
+    }
+
+    async fn call(&self, method: &str, room: &str, body: serde_json::Value) -> Result<(), Error> {
+        let now = now()?;
+        let token = self.sign(&Claims {
+            iss: &self.api_key,
+            sub: "vietmeet-api",
+            name: "",
+            nbf: now,
+            exp: now + ADMIN_TTL_SECS,
+            video: VideoGrant {
+                room,
+                room_join: false,
+                room_admin: true,
+                can_publish: false,
+                can_subscribe: false,
+                can_publish_data: false,
+                can_publish_sources: Vec::new(),
+            },
+        })?;
+        let response = self
+            .http
+            .post(format!(
+                "{}/twirp/livekit.RoomService/{method}",
+                self.api_url
+            ))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| {
+                eprintln!("LiveKit {method} could not be sent");
+                Error::INTERNAL
+            })?;
+        let status = response.status();
+        // A device that is not connected (yet) is not an error.
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        eprintln!("LiveKit {method} failed ({status})");
+        Err(Error::INTERNAL)
+    }
+
+    /// Apply a new role to a connected device: a demoted presenter stops sharing.
+    pub(crate) async fn set_role(
+        &self,
+        room: &str,
+        identity: &str,
+        role: MeetingRole,
+    ) -> Result<(), Error> {
+        self.call(
+            "UpdateParticipant",
+            room,
+            json!({
+                "room": room,
+                "identity": identity,
+                "permission": {
+                    "can_subscribe": true,
+                    "can_publish": true,
+                    "can_publish_data": false,
+                    "can_publish_sources": service_sources(role),
+                },
+            }),
+        )
+        .await
+    }
+
+    /// Disconnect a device.
+    pub(crate) async fn remove(&self, room: &str, identity: &str) -> Result<(), Error> {
+        self.call(
+            "RemoveParticipant",
+            room,
+            json!({ "room": room, "identity": identity }),
+        )
+        .await
     }
 }
 
@@ -114,6 +217,8 @@ mod tests {
             MeetingRole::Presenter,
         ] {
             assert!(token_sources(role).contains(&"screen_share"));
+            assert!(service_sources(role).contains(&"SCREEN_SHARE"));
         }
+        assert!(!service_sources(MeetingRole::Attendee).contains(&"SCREEN_SHARE_AUDIO"));
     }
 }

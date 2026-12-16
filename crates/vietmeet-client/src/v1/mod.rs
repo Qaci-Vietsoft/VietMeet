@@ -184,10 +184,31 @@ pub trait V1Client: Send + Sync {
     ) -> Result<MeetingDetail>;
     /// `DELETE /meetings/{code}`: organizer only; cancels (idempotent) and disconnects everyone.
     async fn cancel_meeting(&self, token: &str, code: &str) -> Result<()>;
-    /// `POST /meetings/{code}/join`: media credentials, or a place in the lobby.
+    /// `POST /meetings/{code}/join`: media credentials, or a place in the lobby. The caller's
+    /// answer to a lobby ticket arrives as `lobby_decision`; joining again after an admit also
+    /// returns credentials.
     async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult>;
     /// `POST /meetings/{code}/leave`: leave, or stop waiting in the lobby. Idempotent.
     async fn leave_meeting(&self, token: &str, code: &str) -> Result<()>;
+    /// `GET /meetings/{code}/participants`: people in the meeting (and the lobby, for the
+    /// organizer and co-hosts), organizer first. `forbidden` unless the caller is admitted.
+    async fn meeting_participants(&self, token: &str, code: &str) -> Result<Vec<Participant>>;
+    /// `POST /meetings/{code}/participants/{id}/admit`: organizer or co-host.
+    async fn admit_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant>;
+    /// `POST /meetings/{code}/participants/{id}/deny`: organizer or co-host.
+    async fn deny_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant>;
+    /// `PATCH /meetings/{code}/participants/{id}`: organizer or co-host; only the organizer makes
+    /// or unmakes co-hosts; `organizer` cannot be assigned.
+    async fn set_participant_role(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        role: MeetingRole,
+    ) -> Result<Participant>;
+    /// `DELETE /meetings/{code}/participants/{id}`: organizer or co-host removes someone; they
+    /// pass the lobby to come back.
+    async fn remove_participant(&self, token: &str, code: &str, id: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 
