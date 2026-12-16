@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod media;
 pub mod search;
 pub mod sync;
+pub mod teams;
 pub mod theme;
 pub mod views;
 pub mod widgets;

@@ -10,6 +10,7 @@ pub(crate) mod shell;
 mod shell_tests;
 mod signin;
 mod start;
+pub(crate) mod teams;
 
 use eframe::egui::{self, Sense, Ui, vec2};
 

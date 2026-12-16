@@ -815,3 +815,166 @@ fn activity_read_on_another_device_updates_this_one() {
         .snapshot();
     assert_eq!(snap.activity.unread, 0);
 }
+
+fn settle(harness: &mut Harness<'static, ShellHarness>, done: impl Fn(&App) -> bool) {
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+        if done(harness.state().app.as_ref().unwrap()) {
+            break;
+        }
+    }
+    harness.run_steps(2);
+}
+
+fn app_mut<'a>(harness: &'a mut Harness<'static, ShellHarness>) -> &'a mut App {
+    harness.state_mut().app.as_mut().unwrap()
+}
+
+#[test]
+fn teams_create_team_add_members_and_open_a_channel_conversation() {
+    let mut harness = open_shell(vec2(1200.0, 760.0), true);
+    harness.get_by_role_and_label(Role::Button, "Nhóm").click();
+    settle(&mut harness, |a| a.teams.loaded);
+    harness.get_by_label("Bạn chưa thuộc nhóm nào.");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm đầu tiên")
+        .click();
+    harness.run_steps(3);
+    app_mut(&mut harness).team_dialog.name = "Dự án Hoa".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm")
+        .click();
+    settle(&mut harness, |a| !a.teams.teams.is_empty());
+    {
+        let app = harness.state().app.as_ref().unwrap();
+        assert_eq!(
+            app.team_dialog.kind,
+            crate::views::teams::TeamDialogKind::Closed
+        );
+        assert_eq!(app.teams.teams[0].name, "Dự án Hoa");
+        assert_eq!(app.teams.channels[&app.teams.teams[0].id][0].name, "Chung");
+    }
+    harness.get_by_role_and_label(Role::Button, "Kênh Chung");
+
+    // Members: the owner adds Linh and Đức.
+    harness
+        .get_by_role_and_label(Role::Button, "Thành viên")
+        .click();
+    settle(&mut harness, |a| !a.team_people.results.is_empty());
+    for name in ["Linh Phạm", "Đức Trần"] {
+        harness
+            .get_by_role_and_label(Role::Button, &format!("Thêm {name}"))
+            .click();
+        settle(&mut harness, |_| false);
+    }
+    assert_eq!(
+        harness.state().app.as_ref().unwrap().teams.teams[0]
+            .members
+            .len(),
+        3
+    );
+    harness.get_by_label_contains("Chủ nhóm");
+
+    // A new channel of three people has a conversation: the chat view opens on it.
+    harness
+        .get_by_role_and_label(Role::Button, "Quay lại")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Thêm kênh")
+        .click();
+    harness.run_steps(3);
+    app_mut(&mut harness).team_dialog.name = "Thiết kế".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo kênh")
+        .click();
+    settle(&mut harness, |a| a.teams.selected.is_some());
+    settle(&mut harness, |a| {
+        a.selected_conversation.is_some() && a.teams.selected.is_some()
+    });
+    let app = harness.state().app.as_ref().unwrap();
+    let (_, channel) = app.teams.selected_channel().unwrap();
+    assert_eq!(channel.name, "Thiết kế");
+    assert_eq!(
+        app.selected_conversation.as_deref(),
+        Some(channel.id.as_str())
+    );
+    assert!(harness.get_all_by_label("# Thiết kế").count() >= 2); // channel strip + chat header
+}
+
+#[test]
+fn teams_private_channel_is_marked_and_duplicate_name_is_refused() {
+    let mut harness = open_shell(vec2(1200.0, 760.0), true);
+    harness.get_by_role_and_label(Role::Button, "Nhóm").click();
+    settle(&mut harness, |a| a.teams.loaded);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm đầu tiên")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).team_dialog.name = "Nhóm Sen".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm")
+        .click();
+    settle(&mut harness, |a| !a.teams.teams.is_empty());
+
+    harness
+        .get_by_role_and_label(Role::Button, "Thêm kênh")
+        .click();
+    harness.run_steps(2);
+    {
+        let a = app_mut(&mut harness);
+        a.team_dialog.name = "Ban điều hành".into();
+        a.team_dialog.private = true;
+    }
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo kênh")
+        .click();
+    settle(&mut harness, |a| a.teams.selected.is_some());
+    harness.get_by_role_and_label(Role::Button, "Kênh Ban điều hành, riêng tư");
+
+    // Same name in another case: the server says already_exists and the dialog stays open.
+    harness
+        .get_by_role_and_label(Role::Button, "Thêm kênh")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).team_dialog.name = "ban điều hành".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo kênh")
+        .click();
+    settle(&mut harness, |a| a.team_dialog.error.is_some());
+    harness.get_by_label("Tên này đã được dùng trong nhóm. Hãy chọn tên khác.");
+}
+
+#[test]
+fn teams_last_owner_cannot_leave() {
+    let mut harness = open_shell(vec2(1200.0, 760.0), true);
+    harness.get_by_role_and_label(Role::Button, "Nhóm").click();
+    settle(&mut harness, |a| a.teams.loaded);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm đầu tiên")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).team_dialog.name = "Nhóm Sen".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm")
+        .click();
+    settle(&mut harness, |a| !a.teams.teams.is_empty());
+    harness
+        .get_by_role_and_label(Role::Button, "Thành viên")
+        .click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(Role::Button, "Rời nhóm")
+        .click();
+    settle(&mut harness, |a| a.team_dialog.error.is_some());
+    harness.get_by_label("Nhóm phải có ít nhất một chủ nhóm.");
+    assert_eq!(harness.state().app.as_ref().unwrap().teams.teams.len(), 1);
+}

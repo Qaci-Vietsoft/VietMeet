@@ -1,4 +1,5 @@
 //! Screen state and the transitions between start, pre-join and meeting.
+use std::future::Future;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,9 @@ use crate::media::{
 };
 use crate::search::{self, SearchState};
 use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
+use crate::teams::{self, Channel, FakeTeams, Team, TeamsState};
 use crate::views::new_chat::NewChatDialog;
+use crate::views::teams::{PeoplePicker, TeamDialog};
 use crate::widgets::Textures;
 use crate::{fonts, theme};
 
@@ -74,6 +77,13 @@ enum Msg {
     DirectoryUsers(String, Result<Vec<User>, ApiError>),
     ConversationCreated(Result<Conversation, ApiError>),
     SearchDone(String, Result<SearchResults, ApiError>),
+    /// A Teams change finished: its error, the team/channel to select, and the reloaded list.
+    TeamsDone(
+        Option<ApiError>,
+        Option<(String, Option<String>)>,
+        Result<Vec<(Team, Vec<Channel>)>, ApiError>,
+    ),
+    TeamPeople(String, Result<Vec<User>, ApiError>),
 }
 
 #[derive(Default)]
@@ -171,6 +181,12 @@ pub struct App {
     pub show_account_menu: bool,
     pub new_chat: NewChatDialog,
 
+    // M6 teams and channels (see teams.rs: adapter until the server routes exist).
+    pub teams_api: Arc<FakeTeams>,
+    pub teams: TeamsState,
+    pub team_dialog: TeamDialog,
+    pub team_people: PeoplePicker,
+
     // M2 rich chat UI state.
     pub replying_to: Option<MessageQuote>,
     pub show_pins: bool,
@@ -242,7 +258,7 @@ impl App {
         Ok(Self {
             runtime,
             client,
-            v1,
+            v1: v1.clone(),
             code_input: config.room.clone().unwrap_or_default(),
             autojoin: config.autojoin,
             config,
@@ -292,6 +308,10 @@ impl App {
             activity_filter: Default::default(),
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
+            teams_api: Arc::new(FakeTeams::new(v1.clone())),
+            teams: TeamsState::default(),
+            team_dialog: TeamDialog::default(),
+            team_people: PeoplePicker::default(),
             replying_to: None,
             show_pins: false,
             reaction_picker_for: None,
@@ -356,6 +376,10 @@ impl App {
         self.search_query.clear();
         self.search.reset();
         self.new_chat.reset();
+        self.teams = TeamsState::default();
+        self.team_dialog = TeamDialog::default();
+        self.team_people = PeoplePicker::default();
+        self.activity_filter = Default::default();
         self.signing_in = false;
         self.signin_error = None;
         self.tab = AppTab::Chat;
@@ -506,6 +530,100 @@ impl App {
                 self.submit_new_chat();
             }
         }
+    }
+
+    /// Reload teams and channels (first visit to Nhóm, and after every change).
+    pub fn reload_teams(&mut self) {
+        self.teams_mutate(|_, _| async { Ok(None) });
+    }
+
+    /// Run a Teams change, then reload the list. `op` returns the team (and channel) to select.
+    pub fn teams_mutate<Fut>(
+        &mut self,
+        op: impl FnOnce(Arc<FakeTeams>, String) -> Fut + Send + 'static,
+    ) where
+        Fut: Future<Output = Result<Option<(String, Option<String>)>, ApiError>> + Send + 'static,
+    {
+        let Some(auth) = &self.auth else { return };
+        self.teams.loading = true;
+        self.team_dialog.busy = true;
+        let api = self.teams_api.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let (op_error, select) = match op(api.clone(), token.clone()).await {
+                Ok(select) => (None, select),
+                Err(e) => (Some(e), None),
+            };
+            let loaded = teams::load_all(&*api, &token).await;
+            Msg::TeamsDone(op_error, select, loaded)
+        });
+    }
+
+    fn apply_teams_done(
+        &mut self,
+        op_error: Option<ApiError>,
+        select: Option<(String, Option<String>)>,
+        loaded: Result<Vec<(Team, Vec<Channel>)>, ApiError>,
+    ) {
+        self.teams.loading = false;
+        self.team_dialog.busy = false;
+        match loaded {
+            Ok(list) => {
+                // Channels made on the fake come with a conversation for the chat store.
+                if let Some(sync) = &self.sync {
+                    for (_, channels) in &list {
+                        for c in channels {
+                            if let Some(conv) = self.teams_api.take_conversation(&c.id) {
+                                sync.register_conversation(conv);
+                            }
+                        }
+                    }
+                }
+                self.teams.apply(list);
+                self.teams.error = None;
+            }
+            Err(e) => {
+                self.teams.loaded = true;
+                self.teams.error = Some(teams::error_text(&e));
+            }
+        }
+        match op_error {
+            Some(e) => self.team_dialog.error = Some(teams::error_text(&e)),
+            None => {
+                self.team_dialog.close();
+                if let Some((team_id, channel_id)) = select {
+                    self.teams.expanded.insert(team_id.clone());
+                    if let Some(channel_id) = channel_id {
+                        self.select_channel(&team_id, &channel_id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Open a channel in the content pane (its conversation is the chat view).
+    pub fn select_channel(&mut self, team_id: &str, channel_id: &str) {
+        self.teams.members_of = None;
+        self.teams.selected = Some((team_id.to_owned(), channel_id.to_owned()));
+        let known = self
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.snapshot().conversations.contains_key(channel_id));
+        if known {
+            self.select_conversation(channel_id.to_owned());
+            self.conv_tab = ConversationTab::Messages;
+        }
+    }
+
+    pub fn search_team_people(&mut self, query: String) {
+        let Some(auth) = &self.auth else { return };
+        self.team_people.loading = true;
+        let v1 = self.v1.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let res = v1.users(&token, &query, Some(50)).await;
+            Msg::TeamPeople(query, res)
+        });
     }
 
     pub fn open_new_chat(&mut self) {
@@ -907,6 +1025,17 @@ impl App {
                             Err(_) => self.search.source = search::Source::Device,
                         }
                     }
+                }
+                Msg::TeamPeople(query, result) => {
+                    if self.team_people.last_queried.as_deref() == Some(query.as_str()) {
+                        self.team_people.loading = false;
+                        if let Ok(users) = result {
+                            self.team_people.results = users;
+                        }
+                    }
+                }
+                Msg::TeamsDone(op_error, select, loaded) => {
+                    self.apply_teams_done(op_error, select, loaded);
                 }
                 Msg::ConversationCreated(result) => {
                     self.new_chat.creating = false;

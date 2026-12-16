@@ -60,8 +60,9 @@ impl App {
             )
             .show(ui, |ui| self.app_bar(ui, total_unread, activity_unread));
 
-        // Collapsible list pane (320 px) for Trò chuyện.
-        let show_list = self.tab == AppTab::Chat && (!narrow || self.list_pane_open);
+        // Collapsible list pane (320 px) for Trò chuyện and Nhóm.
+        let show_list =
+            matches!(self.tab, AppTab::Chat | AppTab::Teams) && (!narrow || self.list_pane_open);
         if show_list {
             let pane_width = if narrow {
                 (window_width - APP_BAR_WIDTH).clamp(220.0, LIST_PANE_WIDTH)
@@ -78,7 +79,9 @@ impl App {
                         .inner_margin(Margin::same(12)),
                 )
                 .show(ui, |ui| {
-                    if let Some(store) = &store {
+                    if self.tab == AppTab::Teams {
+                        self.teams_list_pane(ui);
+                    } else if let Some(store) = &store {
                         self.chat_list_pane(ui, store, narrow);
                     }
                 });
@@ -96,12 +99,7 @@ impl App {
                 AppTab::Calendar => self.calendar_poc_pane(ui),
                 AppTab::Settings => self.settings_pane(ui),
                 AppTab::Activity => self.activity_pane(ui, store.as_ref()),
-                AppTab::Teams => empty_state(
-                    ui,
-                    Icon::Users,
-                    "Nhóm",
-                    "Danh sách nhóm và kênh làm việc sẽ có ở mốc tiếp theo.",
-                ),
+                AppTab::Teams => self.teams_content_pane(ui, store.as_ref()),
                 AppTab::Calls => empty_state(
                     ui,
                     Icon::Phone,
@@ -125,6 +123,8 @@ impl App {
         self.search_tick(ui.ctx());
         self.search_results_panel(ui, store.as_ref());
 
+        self.team_dialog_window(ui);
+
         // New chat dialog.
         if self.new_chat.open {
             self.new_chat_dialog(ui);
@@ -134,7 +134,7 @@ impl App {
     fn shell_top_bar(&mut self, ui: &mut Ui, narrow: bool) {
         let t = Tokens::of(ui);
         ui.horizontal_centered(|ui| {
-            if narrow && self.tab == AppTab::Chat {
+            if narrow && matches!(self.tab, AppTab::Chat | AppTab::Teams) {
                 let label = if self.list_pane_open {
                     "Ẩn danh sách trò chuyện"
                 } else {
@@ -187,7 +187,9 @@ impl App {
                 };
                 if app_bar_button(ui, icon, label, self.tab == tab, badge).clicked() {
                     self.tab = tab;
-                    if tab == AppTab::Chat && ui.ctx().content_rect().width() < COLLAPSE_WIDTH {
+                    if matches!(tab, AppTab::Chat | AppTab::Teams)
+                        && ui.ctx().content_rect().width() < COLLAPSE_WIDTH
+                    {
                         self.list_pane_open = true;
                     }
                 }
