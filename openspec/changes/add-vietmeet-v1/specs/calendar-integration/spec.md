@@ -1,14 +1,5 @@
 ## ADDED Requirements
 
-### Requirement: In-app Meetings Schedule view [Wave: MVP]
-
-The desktop client SHALL provide a `Lịch họp` (Calendar / Meetings) navigation tab listing upcoming and past VietMeet meetings with local timezone display (`Asia/Ho_Chi_Minh` default), one-click "Tham gia" (`vietmeet://join/{code}`), copy join link, and quick meeting creation.
-
-#### Scenario: Joining a scheduled meeting from the Calendar tab
-
-- **WHEN** a user clicks "Tham gia" on an upcoming meeting card in the `Lịch họp` tab
-- **THEN** VietMeet opens the pre-join screen for that meeting code with meeting title and participant list loaded.
-
 ### Requirement: VietCalendar Room Provisioning API (pairwise-sub safe) [Wave: Beta]
 
 The backend SHALL expose an authenticated room provisioning API (`POST /integrations/calendar/rooms`, `PATCH/DELETE /integrations/calendar/rooms/{external_event_id}`) that allows VietCalendar to attach, update, and cancel VietMeet online meeting rooms on calendar events. Correlation SHALL use `external_event_id` and verified organizer email—never F-Eco pairwise `sub`.

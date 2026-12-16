@@ -13,7 +13,9 @@ The VietSoft productivity suite (F-Eco ecosystem) needs a native desktop online 
 
 ## What Changes
 
-This specification defines the complete v1 target product across 13 capabilities, phased across **PoC → MVP (Wave 1) → Beta → GA**, adhering to VietSoft and F-Eco rules:
+> **Note (2026-12-16):** The MVP (Wave 1) scope has moved to [`add-vietmeet-mvp`](../add-vietmeet-mvp/proposal.md). This change now holds the **Beta and GA** post-MVP backlog only.
+
+This specification defines the Beta and GA post-MVP backlog across 11 capabilities:
 
 - **Native desktop & F-Eco integration:** Rust + `egui`/`eframe` (`wgpu`) desktop app for Windows and macOS (Linux nice-to-have), F-SDK SSO (launch code + PKCE), OS keychain token storage, `FECO_APP_DATA_DIR` offline cache and local version history, TUF-only updates via F-Launcher.
 - **Messaging & structured collaboration:** 1:1/group Chat with rich formatting, reactions, replies/threads, Vietnamese full-text search, and offline send queue; Teams & Channels with threaded posts, announcements, tabs, files, and channel notes.
@@ -41,7 +43,6 @@ This specification defines the complete v1 target product across 13 capabilities
   - `screen-share`
   - `recording-transcripts`
   - `files`
-  - `notifications`
   - `calendar-integration`
   - `admin-policies`
 

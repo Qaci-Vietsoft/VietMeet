@@ -97,7 +97,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 | `presence_changed` | `{ "user_id", "presence": Presence }` | M15 |
 | `error` | `{ "code" }` | M1 |
 
-`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment }` (M14). The socket only carries events for conversations where the user is a current member.
+`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }`, `title_updated { title }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment }` (M14). The socket only carries events for conversations where the user is a current member.
 
 **Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
 
@@ -110,7 +110,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 | `GET /me` | — | `User` |
 | `GET /users?q=&limit=` | — | `[User]` of the caller's org, `q` matched unaccented on name and email |
 | `GET /users/{id}` | — | `User`; `404 user_not_found` |
-| `GET /conversations` | — | `[ConversationSummary]` for kinds `direct`, `group` (channels from M6, meetings from M8), most recent activity first |
+| `GET /conversations` | Optional `?limit=` | `[ConversationSummary]` for kinds `direct`, `group` (channels from M6, meetings from M8), most recent activity first. Omit `limit` to fetch all memberships for reconnect. |
 | `POST /conversations` | `CreateConversation { kind: "direct" or "group", member_ids, title? }` | `201 Conversation`, or `200` with the existing one for a repeated `direct`; `404 user_not_found`; `422 limit_reached` over 250 others |
 | `GET /conversations/{id}` | — | `Conversation` (summary + `members: [User]`); `404 conversation_not_found` for non-members too |
 | `PATCH /conversations/{id}` | `{ title }` | `Conversation` (group only) |
@@ -355,9 +355,9 @@ Each milestone is sized for one Backend and one Frontend worker in about one day
 
 ## 6. Risks and open decisions (owner)
 
-1. **9.3 is late.** Planned 10–17/12 with 13.5 person-days; M1–M4 finish 20/12 at best. Either accept the slip into 9.2/9.4 or move rows 10–11 (offline queue, search) after 9.4.
-2. **One large change.** This change spans 17 milestones; the process prefers 2–3 day changes. Proposal: approve this change as the MVP spec and plan, then split apply work into one change per milestone (`add-chat-core`, `add-chat-rich`, …) that copies the relevant requirements, or apply this change milestone by milestone with one PR each. Owner picks.
-3. **`add-vietmeet-v1`.** Its MVP section overlaps this change. Narrow it to Beta/GA or close it.
+1. **9.3 is late (decided 16/12).** Accept the slip (M1–M4 end about 20/12) and keep the milestone order.
+2. **One large change (decided 16/12).** Keep ONE change `add-vietmeet-mvp` and apply it milestone by milestone with one PR per milestone.
+3. **`add-vietmeet-v1` (decided 16/12).** Remove its MVP part (now covered by `add-vietmeet-mvp`) and keep only its Beta/GA parts as the post-MVP backlog.
 4. **F-SDK and F-Eco APIs.** WBS 9.11 has 0.25 person-days. The F-SDK crate, test issuer and F-Eco notification and webhook signature formats are not in this repo. Until they arrive, dev sign-in carries all milestones and M15/M16/M17 use stubs.
 5. **Organisation and admin source.** The MVP needs an org per user and an admin flag. Assumed: org from the F-Eco token claim, admin from F-Eco role or a server config list. Needs confirmation.
 6. **Recording encoder and PDF renderer licences** (M11, M14) need a check before 9.14.

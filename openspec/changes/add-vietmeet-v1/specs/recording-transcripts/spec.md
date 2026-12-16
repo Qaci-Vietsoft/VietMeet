@@ -1,14 +1,5 @@
 ## ADDED Requirements
 
-### Requirement: Local-first meeting recording with mandatory consent banner [Wave: MVP]
-
-The desktop client SHALL allow authorized roles (Host, Co-host, or Presenter when permitted by policy) to record meetings locally as `.webm` or `.mp4` files saved in `FECO_APP_DATA_DIR/recordings` (or a user-selected directory), and SHALL broadcast a recording-started signal so every participant sees a persistent, unmistakable recording banner before capture begins.
-
-#### Scenario: Starting a local recording notifies all participants
-
-- **WHEN** the meeting host clicks "Bắt đầu ghi hình"
-- **THEN** the API broadcasts a recording state event to the room, all participants see a red "Cuộc họp đang được ghi hình" banner with a Leave option, and the host's client writes the local recording file until stopped.
-
 ### Requirement: OS voice dictation and read-aloud accessibility [Wave: Beta]
 
 The desktop client SHALL integrate with native operating system voice dictation and text-to-speech read-aloud APIs so users can dictate chat messages or have selected messages read aloud.

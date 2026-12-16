@@ -16,23 +16,28 @@ pub(crate) fn error(code: &str) -> ApiError {
     ApiError { code: code.into() }
 }
 
+pub(crate) fn transport(server: &str) -> Result<(Url, Client)> {
+    let base = Url::parse(server).map_err(|_| error("invalid_url"))?;
+    if !matches!(base.scheme(), "http" | "https")
+        || base.host().is_none()
+        || base.path() != "/"
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err(error("invalid_url"));
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| error("transport_error"))?;
+    Ok((base, client))
+}
+
 impl HttpMeetingClient {
     /// Construct from the server root, e.g. http://127.0.0.1:18080.
     pub fn new(server: &str) -> Result<Self> {
-        let base = Url::parse(server).map_err(|_| error("invalid_url"))?;
-        if !matches!(base.scheme(), "http" | "https")
-            || base.host().is_none()
-            || base.path() != "/"
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err(error("invalid_url"));
-        }
-        let client = Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| error("transport_error"))?;
+        let (base, client) = transport(server)?;
         Ok(Self { client, base })
     }
 

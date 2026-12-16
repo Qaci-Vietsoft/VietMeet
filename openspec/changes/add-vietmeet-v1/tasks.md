@@ -9,19 +9,6 @@ Implementation, contracts and verification for 0.1–0.5 are tracked in [add-vie
 - [ ] 0.4 Implement desktop/window screen capture via `livekit::webrtc::desktop_capturer` and verify macOS ScreenCaptureKit / Windows DXGI capture.
 - [ ] 0.5 Implement basic PostgreSQL + WebSocket meeting chat and run Vietnamese IME QA (Windows Unikey/Telex, macOS Telex/VNI) on `egui` composer.
 
-## Milestone 1: MVP (Wave 1 — Core Desktop Teams Counterpart)
-
-- [ ] 1.1 **Identity & F-Eco SSO:** Integrate Rust F-SDK (`FECO_LAUNCH_CODE` + PKCE fallback), OS keychain token storage, `FECO_APP_DATA_DIR` per-account isolation, and F-Eco webhooks (`consent.revoked`, `user.deleted`).
-- [ ] 1.2 **Presence & Activity:** Implement status states (Available, Busy, Do Not Disturb, Away, Offline), custom status message, and Activity feed with unread counters and @mention filtering.
-- [ ] 1.3 **Chat (1:1 & Group):** Rich Markdown formatting, emoji reactions, threaded replies, message edit/delete with local version history, pinned messages, drafts, Vietnamese unaccented search, and offline SQLite cache + FIFO send queue.
-- [ ] 1.4 **Teams & Channels:** Team creation/membership, standard & private channels, threaded channel posts, announcements, channel Files tab, and basic channel Wiki/Notes with local version history.
-- [ ] 1.5 **Meetings Core:** Instant & scheduled meetings, `https://<host>/m/{code}` and `vietmeet://join/{code}` links, pre-join device check, Lobby (waiting room) with Host/Co-host/Presenter/Attendee roles, Gallery & Active Speaker layouts, hand raise, live reactions, meeting chat, and attendance CSV export.
-- [ ] 1.6 **Calls & Media Devices:** 1:1 & group VoIP calls, call history, speed dial, camera/mic/speaker hot-swap, AEC/NS audio controls, and network quality indicator.
-- [ ] 1.7 **Screen Share & Local Recording:** Full screen/window share, local WebM/MP4 recording with mandatory visible consent banner for all participants.
-- [ ] 1.8 **Files (S0 & S1):** Upload/send files in chat and channels (S0), inline file comments (S1), unified Files view, image/PDF preview, and size/type guardrails.
-- [ ] 1.9 **Notifications & Spell-Check:** Native OS notifications with deep-link click focus, per-channel mute, Do Not Disturb, F-Eco notification forwarding, and suite Vietnamese spell-check integration.
-- [ ] 1.10 **Admin & F-Launcher Packaging:** Basic org policies (lobby defaults, recording permission, no third-party code execution), `integrations/f-eco/f-app.toml`, Authenticode/Developer ID signing, `f-dev validate`/`pack` (zero built-in updater).
-
 ## Milestone 2: Beta (Wave 2 — Collaboration Depth & VietCalendar)
 
 - [ ] 2.1 **VietCalendar Integration:** Implement `POST/PATCH/DELETE /api/v1/integrations/calendar/rooms` (correlated by `external_event_id` + verified email), in-app Calendar view synced with VietCalendar, and one-click `vietmeet://join/{code}` launch.
