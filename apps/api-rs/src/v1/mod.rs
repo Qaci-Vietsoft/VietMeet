@@ -1,0 +1,89 @@
+mod chat;
+mod identity;
+mod socket;
+
+use axum::{
+    Json, Router,
+    extract::{FromRequest, FromRequestParts, Request, rejection::QueryRejection},
+    http::{StatusCode, request::Parts},
+    routing::{delete, get, post, put},
+};
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+use vietmeet_core::v1::codes;
+
+use crate::{App, Error};
+
+const INVALID_TOKEN: Error = Error(StatusCode::UNAUTHORIZED, codes::INVALID_TOKEN);
+const USER_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::USER_NOT_FOUND);
+const CONVERSATION_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::CONVERSATION_NOT_FOUND);
+const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, codes::FORBIDDEN);
+const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
+
+pub(super) use socket::LocalHub;
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/auth/dev", post(identity::dev_sign_in))
+        .route("/auth/logout", post(identity::logout))
+        .route("/me", get(identity::me))
+        .route("/users", get(identity::users))
+        .route("/users/{id}", get(identity::user))
+        .route("/conversations", get(chat::list).post(chat::create))
+        .route("/conversations/{id}", get(chat::get).patch(chat::rename))
+        .route("/conversations/{id}/members", post(chat::add_members))
+        .route(
+            "/conversations/{id}/members/{user_id}",
+            delete(chat::remove_member),
+        )
+        .route(
+            "/conversations/{id}/messages",
+            get(chat::messages).post(chat::send),
+        )
+        .route("/conversations/{id}/events", get(chat::events))
+        .route("/conversations/{id}/read", put(chat::read))
+        .route("/ws", get(socket::upgrade))
+}
+
+struct Body<T>(T);
+
+impl<T: DeserializeOwned> FromRequest<App> for Body<T> {
+    type Rejection = Error;
+
+    async fn from_request(request: Request, app: &App) -> Result<Self, Error> {
+        Json::<T>::from_request(request, app)
+            .await
+            .map(|Json(value)| Self(value))
+            .map_err(|error| match error.status() {
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    Error(StatusCode::PAYLOAD_TOO_LARGE, codes::PAYLOAD_TOO_LARGE)
+                }
+                _ => Error::INVALID_REQUEST,
+            })
+    }
+}
+
+struct Params<T>(T);
+
+impl<T: DeserializeOwned + Send> FromRequestParts<App> for Params<T> {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Error> {
+        axum::extract::Query::<T>::from_request_parts(parts, app)
+            .await
+            .map(|axum::extract::Query(value)| Self(value))
+            .map_err(|_: QueryRejection| Error::INVALID_REQUEST)
+    }
+}
+
+fn parse_id(id: &str, error: Error) -> Result<Uuid, Error> {
+    Uuid::parse_str(id).map_err(|_| error)
+}
+
+fn limit(value: Option<u32>) -> i64 {
+    value.unwrap_or(50).min(200).into()
+}
+
+fn cursor(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}

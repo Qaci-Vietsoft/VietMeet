@@ -180,6 +180,15 @@ fn events_page_item() {
         },
         json!({"seq": 8, "event": {"kind": "message_deleted", "message_id": "m1"}}),
     );
+    assert_wire(
+        &Event {
+            seq: 9,
+            event: ConversationEvent::TitleUpdated {
+                title: "Dự án Mai".into(),
+            },
+        },
+        json!({"seq": 9, "event": {"kind": "title_updated", "title": "Dự án Mai"}}),
+    );
 }
 
 #[test]

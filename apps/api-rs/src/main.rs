@@ -22,6 +22,9 @@ struct App {
     pool: PgPool,
     livekit: Arc<LiveKit>,
     chat_updates: tokio::sync::watch::Sender<()>,
+    dev_auth: bool,
+    hub: Arc<v1::LocalHub>,
+    chat_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct LiveKit {
@@ -176,6 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&pool).await?;
     let app = Router::new()
+        .nest("/api/v1", v1::routes())
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/v1/meetings", post(create))
         .route("/api/v1/meetings/{code}", get(lookup))
@@ -186,9 +190,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             pool,
             livekit,
             chat_updates: tokio::sync::watch::Sender::new(()),
+            dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
+            hub: Arc::default(),
+            chat_writes: Arc::default(),
         });
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    let port = env::var("VIETMEET_PORT").unwrap_or_else(|_| "8080".into());
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
 mod chat;
+mod v1;
