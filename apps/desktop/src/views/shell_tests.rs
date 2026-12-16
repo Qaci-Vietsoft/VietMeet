@@ -994,6 +994,34 @@ fn teams_last_owner_cannot_leave() {
     assert_eq!(harness.state().app.as_ref().unwrap().teams.teams.len(), 1);
 }
 
+#[test]
+fn teams_member_actions_fit_the_default_window() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    harness.get_by_role_and_label(Role::Button, "Nhóm").click();
+    settle(&mut harness, |a| a.teams.loaded);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm đầu tiên")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).team_dialog.name = "Nhóm Sen".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm")
+        .click();
+    settle(&mut harness, |a| !a.teams.teams.is_empty());
+    harness
+        .get_by_role_and_label(Role::Button, "Thành viên")
+        .click();
+    harness.run_steps(3);
+    let leave = harness
+        .get_by_role_and_label(Role::Button, "Rời nhóm")
+        .rect();
+    assert!(
+        leave.right() <= 1100.0,
+        "member actions overflow the window: {leave:?}"
+    );
+}
+
 /// Create a team, open its `Chung` channel and wait for the channel data.
 fn open_general_channel() -> Harness<'static, ShellHarness> {
     let mut harness = open_shell(vec2(1200.0, 760.0), true);
