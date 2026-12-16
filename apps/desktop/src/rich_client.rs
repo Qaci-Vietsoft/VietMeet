@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use chrono::Utc;
 use vietmeet_client::{
     ApiError, Result,
     v1::{Message, codes},
@@ -35,6 +36,11 @@ pub trait RichChatClient: Send + Sync {
         message_id: &str,
     ) -> Result<()>;
     async fn pinned_messages(&self, token: &str, conversation_id: &str) -> Result<Vec<Message>>;
+    /// `PATCH /api/v1/messages/{id}` `{ "body": ... }` (M3, author only; 409 if deleted).
+    /// Returns the `edited_at` timestamp (RFC 3339 UTC).
+    async fn edit_message(&self, token: &str, message_id: &str, body: &str) -> Result<String>;
+    /// `DELETE /api/v1/messages/{id}` (M3, idempotent, author only).
+    async fn delete_message(&self, token: &str, message_id: &str) -> Result<()>;
 }
 
 /// Percent-encode a single URL path segment (RFC 3986 unreserved characters pass through).
@@ -183,6 +189,36 @@ impl RichChatClient for HttpRichClient {
             Err(parse_error(res).await)
         }
     }
+
+    async fn edit_message(&self, token: &str, message_id: &str, body: &str) -> Result<String> {
+        let url = format!("{}/api/v1/messages/{message_id}", self.base);
+        let res = self
+            .http
+            .patch(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await
+            .map_err(transport_err)?;
+        if res.status().is_success() {
+            let msg = res.json::<Message>().await.map_err(transport_err)?;
+            Ok(msg.edited_at.unwrap_or_else(|| Utc::now().to_rfc3339()))
+        } else {
+            Err(parse_error(res).await)
+        }
+    }
+
+    async fn delete_message(&self, token: &str, message_id: &str) -> Result<()> {
+        let url = format!("{}/api/v1/messages/{message_id}", self.base);
+        let res = self
+            .http
+            .delete(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(transport_err)?;
+        Self::check_empty(res).await
+    }
 }
 
 /// In-memory fake implementation for `VIETMEET_FAKE=1` and desktop unit tests.
@@ -261,6 +297,19 @@ impl RichChatClient for FakeRichClient {
 
     async fn pinned_messages(&self, _token: &str, _conversation_id: &str) -> Result<Vec<Message>> {
         Ok(Vec::new())
+    }
+
+    async fn edit_message(&self, _token: &str, _message_id: &str, body: &str) -> Result<String> {
+        if body.trim().is_empty() {
+            return Err(ApiError {
+                code: codes::INVALID_REQUEST.to_owned(),
+            });
+        }
+        Ok(Utc::now().to_rfc3339())
+    }
+
+    async fn delete_message(&self, _token: &str, _message_id: &str) -> Result<()> {
+        Ok(())
     }
 }
 

@@ -27,6 +27,11 @@ enum MessageAction {
     Reply { quote: MessageQuote },
     SetPin { message_id: String, pin: bool },
     JumpTo { message_id: String },
+    StartEdit { message_id: String, body: String },
+    SaveEdit { message_id: String, body: String },
+    CancelEdit,
+    Delete { message_id: String },
+    OpenVersionHistory { message_id: String },
 }
 
 impl App {
@@ -110,7 +115,11 @@ impl App {
             .show(ui, |ui| {
                 match store.status {
                     SyncStatus::Reconnecting => {
-                        banner(ui, Tone::Warn, "Mất kết nối máy chủ. Đang kết nối lại…");
+                        banner(
+                            ui,
+                            Tone::Warn,
+                            "Đang ngoại tuyến — hiển thị tin nhắn đã lưu trên máy. Tin nhắn mới sẽ được gửi khi có mạng.",
+                        );
                         ui.add_space(8.0);
                     }
                     SyncStatus::SessionRevoked => {
@@ -149,6 +158,11 @@ impl App {
 
                 if self.show_pins {
                     self.pinned_list_panel(ui, &conv_id, conv);
+                    ui.add_space(8.0);
+                }
+
+                if let Some(history_msg_id) = self.version_history_for.clone() {
+                    self.version_history_panel(ui, conv, &history_msg_id);
                     ui.add_space(8.0);
                 }
 
@@ -459,6 +473,7 @@ impl App {
             }
         }
 
+        let before_draft = self.chat_draft.clone();
         let submitted = ime_composer(
             ui,
             "v1_chat_composer",
@@ -473,8 +488,66 @@ impl App {
             let reply_to_id = self.replying_to.take().map(|q| q.message_id);
             sync.send_rich(conv_id, &self.chat_draft, reply_to_id, mentions);
             self.chat_draft.clear();
+            self.draft_dirty_since = None;
             self.mention_selection = 0;
+        } else if self.chat_draft != before_draft {
+            self.draft_dirty_since = Some((conv_id.to_owned(), Instant::now()));
+            ui.ctx().request_repaint_after(Duration::from_millis(520));
         }
+    }
+
+    fn version_history_panel(&mut self, ui: &mut Ui, conv: &ConversationState, message_id: &str) {
+        let t = Tokens::of(ui);
+        let Some(msg) = conv.messages.iter().find(|m| m.id == message_id) else {
+            self.version_history_for = None;
+            return;
+        };
+        if msg.deleted {
+            self.version_history_for = None;
+            return;
+        }
+        let previous = self
+            .local_store
+            .as_ref()
+            .map(|ls| ls.list_message_versions(message_id))
+            .unwrap_or_default();
+
+        Frame::new()
+            .fill(t.card)
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(ds::RADIUS)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Lịch sử chỉnh sửa ({})", previous.len() + 1))
+                            .font(font_bold(ds::TEXT_SMALL))
+                            .color(t.heading),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Đóng").clicked() {
+                            self.version_history_for = None;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(("version_history", message_id))
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        // Current version first.
+                        let current_ts =
+                            msg.edited_at.as_deref().unwrap_or(msg.created_at.as_str());
+                        version_row(ui, "Hiện tại", current_ts, &msg.body);
+                        ui.add_space(4.0);
+                        // Stored previous versions newest first.
+                        for (idx, ver) in previous.iter().enumerate() {
+                            let label = format!("Phiên bản trước #{}", previous.len() - idx);
+                            version_row(ui, &label, &ver.recorded_at, &ver.body);
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
     }
 
     fn message_list(&mut self, ui: &mut Ui, conv: &ConversationState, me_id: &str) {
@@ -491,6 +564,7 @@ impl App {
         let highlighted_id = self.highlighted_message.as_ref().map(|(id, _)| id.as_str());
         let mut scroll_target = self.scroll_to_message.clone();
         let picker_for = self.reaction_picker_for.clone();
+        let mut editing = self.editing_message.clone();
 
         egui::ScrollArea::vertical()
             .id_salt(("v1_messages", &conv.summary.id))
@@ -538,6 +612,9 @@ impl App {
                     let show_sent = mine && last_own_id == Some(msg.id.as_str());
                     let is_highlighted = highlighted_id == Some(msg.id.as_str());
                     let picker_open = picker_for.as_deref() == Some(msg.id.as_str());
+                    let edit_buf = editing
+                        .as_mut()
+                        .and_then(|(id, buf)| if id == &msg.id { Some(buf) } else { None });
                     let response = message_bubble(
                         ui,
                         msg,
@@ -545,6 +622,7 @@ impl App {
                         show_sent,
                         is_highlighted,
                         picker_open,
+                        edit_buf,
                         &mut actions,
                     );
                     if scroll_target.as_deref() == Some(msg.id.as_str()) {
@@ -567,6 +645,7 @@ impl App {
             });
 
         self.scroll_to_message = scroll_target;
+        self.editing_message = editing;
 
         for action in actions {
             match action {
@@ -594,6 +673,38 @@ impl App {
                 MessageAction::JumpTo { message_id } => {
                     self.scroll_to_message = Some(message_id.clone());
                     self.highlighted_message = Some((message_id, Instant::now()));
+                }
+                MessageAction::StartEdit { message_id, body } => {
+                    self.editing_message = Some((message_id, body));
+                }
+                MessageAction::SaveEdit { message_id, body } => {
+                    if let Some(sync) = &self.sync {
+                        sync.edit_message(&conv.summary.id, &message_id, &body);
+                    }
+                    self.editing_message = None;
+                }
+                MessageAction::CancelEdit => {
+                    self.editing_message = None;
+                }
+                MessageAction::Delete { message_id } => {
+                    if let Some(sync) = &self.sync {
+                        sync.delete_message(&conv.summary.id, &message_id);
+                    }
+                    if self.editing_message.as_ref().map(|(id, _)| id.as_str())
+                        == Some(message_id.as_str())
+                    {
+                        self.editing_message = None;
+                    }
+                    if self.version_history_for.as_deref() == Some(message_id.as_str()) {
+                        self.version_history_for = None;
+                    }
+                }
+                MessageAction::OpenVersionHistory { message_id } => {
+                    if self.version_history_for.as_deref() == Some(message_id.as_str()) {
+                        self.version_history_for = None;
+                    } else {
+                        self.version_history_for = Some(message_id);
+                    }
                 }
             }
         }
@@ -645,6 +756,37 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool) -> egui::Response {
     response
 }
 
+fn version_row(ui: &mut Ui, label: &str, timestamp: &str, body: &str) {
+    let t = Tokens::of(ui);
+    Frame::new()
+        .fill(t.muted_bg)
+        .corner_radius(ds::RADIUS_SM)
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(label)
+                        .font(font_bold(ds::TEXT_BADGE))
+                        .color(t.primary_strong),
+                );
+                ui.label(
+                    RichText::new(timestamp)
+                        .font(font_regular(ds::TEXT_BADGE))
+                        .color(t.muted_fg),
+                );
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(body)
+                        .font(font_regular(ds::TEXT_SMALL))
+                        .color(t.fg),
+                )
+                .wrap(),
+            );
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn message_bubble(
     ui: &mut Ui,
     msg: &Message,
@@ -652,6 +794,7 @@ fn message_bubble(
     show_sent: bool,
     highlighted: bool,
     picker_open: bool,
+    edit_buf: Option<&mut String>,
     actions: &mut Vec<MessageAction>,
 ) -> egui::Response {
     let t = Tokens::of(ui);
@@ -736,7 +879,7 @@ fn message_bubble(
                             ui.add_space(4.0);
                         }
 
-                        // Message body (deleted placeholder or Markdown).
+                        // Message body (deleted placeholder, inline edit box, or Markdown).
                         if msg.deleted {
                             ui.add(
                                 egui::Label::new(
@@ -746,6 +889,24 @@ fn message_bubble(
                                 )
                                 .wrap(),
                             );
+                        } else if let Some(buf) = edit_buf {
+                            ui.add(
+                                egui::TextEdit::multiline(buf)
+                                    .desired_rows(2)
+                                    .desired_width(max_w - 24.0),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Lưu").clicked() {
+                                    actions.push(MessageAction::SaveEdit {
+                                        message_id: msg.id.clone(),
+                                        body: buf.clone(),
+                                    });
+                                }
+                                if ui.small_button("Hủy").clicked() {
+                                    actions.push(MessageAction::CancelEdit);
+                                }
+                            });
                         } else {
                             render_markdown(ui, &msg.body, &msg.mentions, color);
                         }
@@ -785,10 +946,15 @@ fn message_bubble(
                         if !msg.deleted {
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
-                                if msg.edited_at.is_some() {
-                                    ui.label(
-                                        RichText::new("Đã chỉnh sửa").small().color(t.muted_fg),
-                                    );
+                                if msg.edited_at.is_some()
+                                    && ui
+                                        .small_button("Đã chỉnh sửa")
+                                        .on_hover_text("Xem lịch sử chỉnh sửa")
+                                        .clicked()
+                                {
+                                    actions.push(MessageAction::OpenVersionHistory {
+                                        message_id: msg.id.clone(),
+                                    });
                                 }
                                 if show_sent {
                                     ui.label(RichText::new("Đã gửi").small().color(t.muted_fg));
@@ -814,6 +980,19 @@ fn message_bubble(
                                         message_id: msg.id.clone(),
                                         pin: !msg.pinned,
                                     });
+                                }
+                                if mine {
+                                    if ui.small_button("Sửa").clicked() {
+                                        actions.push(MessageAction::StartEdit {
+                                            message_id: msg.id.clone(),
+                                            body: msg.body.clone(),
+                                        });
+                                    }
+                                    if ui.small_button("Xóa").clicked() {
+                                        actions.push(MessageAction::Delete {
+                                            message_id: msg.id.clone(),
+                                        });
+                                    }
                                 }
                             });
                         }

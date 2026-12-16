@@ -16,13 +16,14 @@ use vietmeet_client::{
 
 use crate::chat::{ChatSession, ImeGuard};
 use crate::config::{AutoJoin, Config, Settings};
+use crate::local_store::LocalStore;
 use crate::media::{
     screen::{self, ShareTarget, Source},
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
 use crate::rich_client::{FakeRichClient, HttpRichClient, RichChatClient};
-use crate::sync::SyncSession;
+use crate::sync::{BackoffConfig, SyncSession};
 use crate::views::new_chat::NewChatDialog;
 use crate::widgets::Textures;
 use crate::{fonts, theme};
@@ -174,6 +175,12 @@ pub struct App {
     pub mention_selection: usize,
     pub scroll_to_message: Option<String>,
     pub highlighted_message: Option<(String, Instant)>,
+
+    // M3 offline store, drafts, edit, and version history state.
+    pub local_store: Option<LocalStore>,
+    pub draft_dirty_since: Option<(String, Instant)>,
+    pub editing_message: Option<(String, String)>,
+    pub version_history_for: Option<String>,
 }
 
 impl App {
@@ -291,6 +298,10 @@ impl App {
             mention_selection: 0,
             scroll_to_message: None,
             highlighted_message: None,
+            local_store: None,
+            draft_dirty_since: None,
+            editing_message: None,
+            version_history_for: None,
         })
     }
 
@@ -320,6 +331,7 @@ impl App {
     }
 
     pub fn sign_out(&mut self) {
+        self.flush_draft_now();
         if let Some(auth) = self.auth.take() {
             let v1 = self.v1.clone();
             self.runtime.spawn(async move {
@@ -327,9 +339,13 @@ impl App {
             });
         }
         self.sync = None;
+        self.local_store = None;
         self.selected_conversation = None;
         self.chat_draft.clear();
         self.chat_ime.reset();
+        self.draft_dirty_since = None;
+        self.editing_message = None;
+        self.version_history_for = None;
         self.replying_to = None;
         self.show_pins = false;
         self.reaction_picker_for = None;
@@ -341,6 +357,54 @@ impl App {
         self.signing_in = false;
         self.signin_error = None;
         self.tab = AppTab::Chat;
+    }
+
+    /// Persist the current conversation's draft immediately (used on switch, sign-out, or send).
+    pub fn flush_draft_now(&mut self) {
+        if let Some((conv_id, _)) = self.draft_dirty_since.take() {
+            if let Some(ls) = &self.local_store {
+                ls.save_draft(&conv_id, &self.chat_draft);
+            }
+        } else if let Some(conv_id) = &self.selected_conversation
+            && let Some(ls) = &self.local_store
+        {
+            ls.save_draft(conv_id, &self.chat_draft);
+        }
+    }
+
+    /// Persist dirty draft 500 ms after the last keystroke (design.md §3.4).
+    pub fn flush_draft_if_due(&mut self) {
+        if let Some((conv_id, since)) = &self.draft_dirty_since
+            && since.elapsed() >= Duration::from_millis(500)
+        {
+            let conv_id = conv_id.clone();
+            self.draft_dirty_since = None;
+            if let Some(ls) = &self.local_store {
+                ls.save_draft(&conv_id, &self.chat_draft);
+            }
+        }
+    }
+
+    /// Switch the active conversation, saving the old draft and restoring the new one.
+    pub fn select_conversation(&mut self, conv_id: String) {
+        if self.selected_conversation.as_deref() == Some(conv_id.as_str()) {
+            return;
+        }
+        self.flush_draft_now();
+        self.replying_to = None;
+        self.reaction_picker_for = None;
+        self.show_pins = false;
+        self.mention_selection = 0;
+        self.editing_message = None;
+        self.version_history_for = None;
+        self.selected_conversation = Some(conv_id.clone());
+        self.chat_draft = self
+            .local_store
+            .as_ref()
+            .and_then(|ls| ls.load_draft(&conv_id))
+            .unwrap_or_default();
+        self.chat_ime.reset();
+        self.draft_dirty_since = None;
     }
 
     pub fn open_new_chat(&mut self) {
@@ -642,6 +706,7 @@ impl App {
     pub(crate) fn drive_for_test(&mut self) {
         self.receive();
         self.follow_session();
+        self.flush_draft_if_due();
     }
 
     fn receive(&mut self) {
@@ -697,14 +762,21 @@ impl App {
                         Ok(session) => {
                             self.settings.name = session.user.display_name.clone();
                             self.settings.email = session.user.email.clone();
-                            let sync = SyncSession::start_with_rich(
+                            let local_store =
+                                LocalStore::open(&self.config.data_dir, &session.user.id)
+                                    .map_err(|e| log::warn!("failed to open local cache.db: {e}"))
+                                    .ok();
+                            let sync = SyncSession::start_full(
                                 self.runtime.handle(),
                                 self.v1.clone(),
                                 self.rich.clone(),
                                 session.token.clone(),
                                 session.user.clone(),
                                 self.repaint.clone(),
+                                BackoffConfig::default(),
+                                local_store.clone(),
                             );
+                            self.local_store = local_store;
                             self.auth = Some(AuthState {
                                 token: session.token,
                                 user: session.user,
@@ -734,7 +806,7 @@ impl App {
                             if let Some(sync) = &self.sync {
                                 sync.register_conversation(conv);
                             }
-                            self.selected_conversation = Some(id);
+                            self.select_conversation(id);
                             self.tab = AppTab::Chat;
                             self.conv_tab = ConversationTab::Messages;
                             self.new_chat.reset();
@@ -803,6 +875,7 @@ impl eframe::App for App {
         self.receive();
         self.follow_session();
         self.drive_autojoin();
+        self.flush_draft_if_due();
         if self.settings != self.saved {
             self.saved = self.settings.clone();
             self.settings.save(&self.config.data_dir);

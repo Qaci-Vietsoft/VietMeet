@@ -17,7 +17,11 @@ use crate::{fonts, theme};
 fn test_config() -> Config {
     Config {
         api_url: String::new(),
-        data_dir: std::env::temp_dir().join(format!("vietmeet-shell-test-{}", std::process::id())),
+        data_dir: std::env::temp_dir().join(format!(
+            "vietmeet-shell-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        )),
         synthetic: true,
         fake: true,
         name: Some("Anh Nguyễn".into()),
@@ -370,4 +374,96 @@ fn rich_chat_reactions_reply_quote_pins_and_mention_popup() {
         draft.starts_with("Chào @[Linh Phạm](") && draft.ends_with(") "),
         "mention should be inserted into draft, got: {draft:?}"
     );
+}
+
+#[test]
+fn edit_version_history_delete_and_draft_switch() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm")
+        .click();
+    harness.run_steps(3);
+
+    // Edit the seeded message twice.
+    for new_text in ["Chào Linh lần 2!", "Chào Linh lần 3!"] {
+        harness.get_by_role_and_label(Role::Button, "Sửa").click();
+        harness.run_steps(2);
+        if let Some((_, buf)) = &mut harness.state_mut().app.as_mut().unwrap().editing_message {
+            *buf = new_text.to_owned();
+        }
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Button, "Lưu").click();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(15));
+            harness.run_steps(2);
+            let done = harness.state().app.as_ref().is_some_and(|a| {
+                a.sync.as_ref().is_some_and(|s| {
+                    s.snapshot()
+                        .conversations
+                        .values()
+                        .any(|c| c.messages.iter().any(|m| m.body == new_text))
+                })
+            });
+            if done {
+                break;
+            }
+        }
+    }
+
+    // Open version history panel via "Đã chỉnh sửa".
+    harness
+        .get_by_role_and_label(Role::Button, "Đã chỉnh sửa")
+        .click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .app
+            .as_ref()
+            .unwrap()
+            .version_history_for
+            .is_some()
+    );
+    assert!(
+        harness.query_by_label("Lịch sử chỉnh sửa (3)").is_some(),
+        "version history should list current + 2 previous versions"
+    );
+
+    // Draft saved on conversation switch and restored when switching back.
+    harness.state_mut().app.as_mut().unwrap().chat_draft = "Bản nháp cho Linh".into();
+    harness
+        .get_by_role_and_label(Role::Button, "Dự án Sen")
+        .click();
+    harness.run_steps(2);
+    assert!(
+        harness.state().app.as_ref().unwrap().chat_draft.is_empty(),
+        "group chat should start with empty draft"
+    );
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm")
+        .click();
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().app.as_ref().unwrap().chat_draft,
+        "Bản nháp cho Linh"
+    );
+
+    // Delete message and verify placeholder + cleared versions.
+    harness.get_by_role_and_label(Role::Button, "Xóa").click();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+        let deleted = harness.state().app.as_ref().is_some_and(|a| {
+            a.sync.as_ref().is_some_and(|s| {
+                s.snapshot()
+                    .conversations
+                    .values()
+                    .any(|c| c.messages.iter().any(|m| m.deleted))
+            })
+        });
+        if deleted {
+            break;
+        }
+    }
+    assert!(harness.query_by_label("Tin nhắn đã bị xóa").is_some());
 }
