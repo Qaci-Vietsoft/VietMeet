@@ -108,13 +108,78 @@ impl LocalStore {
                 body TEXT NOT NULL,
                 recorded_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS note_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_versions_channel
+                ON note_versions (channel_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_message_versions_msg
-                ON message_versions (message_id, id DESC);",
+                ON message_versions (message_id, id DESC);
+            CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
+                body,
+                message_id UNINDEXED,
+                conversation_id UNINDEXED,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );",
         )?;
-        Ok(Self {
+        let store = Self {
             path,
             conn: Arc::new(Mutex::new(conn)),
-        })
+        };
+        store.backfill_search_index();
+        Ok(store)
+    }
+
+    /// Index messages cached before the FTS table existed (runs only when the index is empty).
+    fn backfill_search_index(&self) {
+        let conn = self.conn.lock().unwrap();
+        let indexed: i64 = conn
+            .query_row("SELECT count(*) FROM message_fts", [], |r| r.get(0))
+            .unwrap_or(0);
+        if indexed > 0 {
+            return;
+        }
+        let rows: Vec<String> = conn
+            .prepare("SELECT message_json FROM messages")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| r.get::<_, String>(0))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        for json in rows {
+            if let Ok(msg) = serde_json::from_str::<Message>(&json) {
+                index_message(&conn, &msg);
+            }
+        }
+    }
+
+    /// Search cached messages on this device. Every word of `query` must match, ignoring case,
+    /// diacritics and `đ`; newest first.
+    pub fn search_messages(&self, query: &str, limit: usize) -> Vec<Message> {
+        let Some(expr) = crate::search::fts_query(query) else {
+            return Vec::new();
+        };
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT m.message_json FROM message_fts
+             JOIN messages m ON m.id = message_fts.message_id
+             WHERE message_fts MATCH ?1
+             ORDER BY json_extract(m.message_json, '$.created_at') DESC, m.seq DESC
+             LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![expr, limit as i64], |r| r.get::<_, String>(0))
+            .map(|rows| {
+                rows.flatten()
+                    .filter_map(|json| serde_json::from_str(&json).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn path(&self) -> &Path {
@@ -246,6 +311,10 @@ impl LocalStore {
             "DELETE FROM drafts WHERE conversation_id = ?1",
             [conversation_id],
         );
+        let _ = conn.execute(
+            "DELETE FROM message_fts WHERE conversation_id = ?1",
+            [conversation_id],
+        );
     }
 
     pub fn upsert_message(&self, msg: &Message) {
@@ -261,6 +330,7 @@ impl LocalStore {
                  message_json = excluded.message_json",
             params![msg.id, msg.conversation_id, msg.seq as i64, msg_json],
         );
+        index_message(&conn, msg);
     }
 
     /// Persist a full conversation snapshot (summary, members, cursor, and all messages).
@@ -434,6 +504,43 @@ impl LocalStore {
         rows.flatten().collect()
     }
 
+    /// Keep a channel note body (the text of `version`) on this device. Saving the same
+    /// version twice is a no-op.
+    pub fn record_note_version(
+        &self,
+        channel_id: &str,
+        version: u64,
+        body: &str,
+        recorded_at: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO note_versions (channel_id, version, body, recorded_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM note_versions WHERE channel_id = ?1 AND version = ?2)",
+            params![channel_id, version as i64, body, recorded_at],
+        );
+    }
+
+    /// The note versions this device kept for `channel_id`, newest first:
+    /// `(version, body, recorded_at)`.
+    pub fn list_note_versions(&self, channel_id: &str) -> Vec<(u64, String, String)> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT version, body, recorded_at FROM note_versions
+             WHERE channel_id = ?1 ORDER BY version DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([channel_id], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get(1)?, row.get(2)?))
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
     /// Delete all stored local versions of `message_id` (called on `message_deleted`).
     pub fn delete_message_versions(&self, message_id: &str) {
         let conn = self.conn.lock().unwrap();
@@ -442,6 +549,18 @@ impl LocalStore {
             [message_id],
         );
     }
+}
+
+/// Replace the FTS row of `msg`: deleted messages and empty bodies are not indexed.
+fn index_message(conn: &Connection, msg: &Message) {
+    let _ = conn.execute("DELETE FROM message_fts WHERE message_id = ?1", [&msg.id]);
+    if msg.deleted || msg.body.trim().is_empty() {
+        return;
+    }
+    let _ = conn.execute(
+        "INSERT INTO message_fts (body, message_id, conversation_id) VALUES (?1, ?2, ?3)",
+        params![crate::search::fold(&msg.body), msg.id, msg.conversation_id],
+    );
 }
 
 #[cfg(test)]
@@ -457,6 +576,21 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn note_versions_are_kept_once_per_version() {
+        let dir = temp_dir("note-versions");
+        let store = LocalStore::open(&dir, "acct").unwrap();
+        store.record_note_version("c1", 1, "một", "2026-12-17T01:00:00Z");
+        store.record_note_version("c1", 1, "một (lặp)", "2026-12-17T01:00:01Z");
+        store.record_note_version("c1", 2, "hai", "2026-12-17T02:00:00Z");
+        store.record_note_version("c2", 1, "khác", "2026-12-17T02:00:00Z");
+        let versions = store.list_note_versions("c1");
+        assert_eq!(versions.len(), 2);
+        assert_eq!((versions[0].0, versions[0].1.as_str()), (2, "hai"));
+        assert_eq!((versions[1].0, versions[1].1.as_str()), (1, "một"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn sample_user(id: &str, name: &str) -> User {
@@ -593,5 +727,79 @@ mod tests {
         store.delete_message_versions("m1");
         assert!(store.list_message_versions("m1").is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn store_with(bodies: &[(&str, &str, &str)]) -> (PathBuf, LocalStore) {
+        let dir = temp_dir("fts");
+        let store = LocalStore::open(&dir, "account-A").unwrap();
+        for (i, (id, conv, body)) in bodies.iter().enumerate() {
+            store.upsert_message(&sample_message(id, conv, i as u64 + 1, body));
+        }
+        (dir, store)
+    }
+
+    fn ids(hits: Vec<Message>) -> Vec<String> {
+        hits.into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn fts_finds_messages_without_diacritics_and_case() {
+        let (_dir, store) = store_with(&[
+            ("m1", "c1", "Biên bản họp tuần này"),
+            ("m2", "c1", "Lịch họp dự án Sen"),
+            ("m3", "c2", "Đã đến đúng giờ"),
+        ]);
+        assert_eq!(ids(store.search_messages("bien ban hop", 20)), ["m1"]);
+        assert_eq!(ids(store.search_messages("BIÊN BẢN", 20)), ["m1"]);
+        assert_eq!(ids(store.search_messages("hop du an", 20)), ["m2"]);
+        // Newest first, prefix match.
+        assert_eq!(ids(store.search_messages("hop", 20)), ["m2", "m1"]);
+        assert!(store.search_messages("xyz", 20).is_empty());
+        assert!(store.search_messages("  ", 20).is_empty());
+    }
+
+    #[test]
+    fn fts_folds_d_stroke_both_ways() {
+        let (_dir, store) = store_with(&[("m1", "c1", "Đã duyệt"), ("m2", "c1", "da gui")]);
+        assert_eq!(ids(store.search_messages("da", 20)), ["m2", "m1"]);
+        assert_eq!(ids(store.search_messages("đã duyệt", 20)), ["m1"]);
+        assert_eq!(ids(store.search_messages("DA DUYET", 20)), ["m1"]);
+    }
+
+    #[test]
+    fn fts_follows_edit_delete_and_chat_removal() {
+        let (_dir, store) = store_with(&[("m1", "c1", "họp sáng"), ("m2", "c2", "họp chiều")]);
+        // Edit: old text no longer matches, new text does.
+        let mut edited = sample_message("m1", "c1", 1, "đi cafe");
+        edited.edited_at = Some("2026-12-16T10:00:00Z".into());
+        store.upsert_message(&edited);
+        assert_eq!(ids(store.search_messages("hop", 20)), ["m2"]);
+        assert_eq!(ids(store.search_messages("cafe", 20)), ["m1"]);
+        // Delete.
+        let mut gone = sample_message("m1", "c1", 1, "");
+        gone.deleted = true;
+        store.upsert_message(&gone);
+        assert!(store.search_messages("cafe", 20).is_empty());
+        // Chat removed from the device.
+        store.delete_conversation("c2");
+        assert!(store.search_messages("hop", 20).is_empty());
+    }
+
+    #[test]
+    fn fts_index_is_per_account_and_rebuilt_for_old_caches() {
+        let dir = temp_dir("fts-account");
+        let a = LocalStore::open(&dir, "account-A").unwrap();
+        a.upsert_message(&sample_message("m1", "c1", 1, "Biên bản họp"));
+        let b = LocalStore::open(&dir, "account-B").unwrap();
+        assert!(b.search_messages("bien ban", 20).is_empty());
+        // Simulate a cache written before the index existed.
+        a.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM message_fts", [])
+            .unwrap();
+        assert!(a.search_messages("bien ban", 20).is_empty());
+        let a2 = LocalStore::open(&dir, "account-A").unwrap();
+        assert_eq!(ids(a2.search_messages("bien ban", 20)), ["m1"]);
     }
 }

@@ -32,44 +32,44 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 4. M4 — Search (9.3)
 
 - [ ] 4.1 T: scenario tests for Vietnamese unaccented search
-- [ ] 4.2 B: `unaccent`/`pg_trgm` indexes and `/search`; integration tests
-- [ ] 4.3 F: search UI and FTS5 index; unit tests
+- [x] 4.2 B: `unaccent`/`pg_trgm` indexes and `/search`; integration tests
+- [x] 4.3 F: search UI and FTS5 index; unit tests
 
 ## 5. M5 — Activity (9.2)
 
 - [ ] 5.1 T: scenario tests for Activity feed, Open the source, Activity filters, Activity read state
-- [ ] 5.2 B: activity table, creation in source transactions, endpoints, events; integration tests
-- [ ] 5.3 F: Activity tab, filters, badge, navigation; unit tests
+- [x] 5.2 B: activity table, creation in source transactions, endpoints, events; integration tests
+- [x] 5.3 F: Activity tab, filters, badge, navigation; unit tests
 
 ## 6. M6 — Teams and channels (9.4)
 
 - [ ] 6.1 T: scenario tests for Create a team, Team membership and roles, Standard channels, Private channels
-- [ ] 6.2 B: teams, members, channels, visibility rules; integration tests
-- [ ] 6.3 F: Teams list, dialogs, member management, channel view; unit tests
+- [x] 6.2 B: teams, members, channels, visibility rules; integration tests
+- [x] 6.3 F: Teams list, dialogs, member management, channel view; unit tests
 
 ## 7. M7 — Posts, Notes, links (9.4)
 
 - [ ] 7.1 T: scenario tests for Threaded channel posts, Announcements, Lock replies, Channel Notes tab, Pinned links
-- [ ] 7.2 B: posts, replies, lock, notes, links; integration tests
-- [ ] 7.3 F: Posts tab, announcement composer, Notes editor, link tabs; unit tests
+- [x] 7.2 B: posts, replies, lock, notes, links; integration tests
+- [x] 7.3 F: Posts tab, announcement composer, Notes editor, link tabs; unit tests
 
 ## 8. M8 — Meetings and calendar (9.5)
 
 - [ ] 8.1 T: scenario tests for Meet now, Schedule a meeting, Meetings calendar tab, Join by link or code, Meeting chat history, modified Display-name meeting entry
-- [ ] 8.2 B: meetings migration, signed-in join, scheduling endpoints, meeting conversation, PoC chat routes removed; integration tests
-- [ ] 8.3 F: Lịch tab, schedule dialog, Meet now, deep-link handler, meeting chat panel; unit tests
+- [x] 8.2 B: meetings migration, signed-in join, scheduling endpoints, meeting conversation, PoC chat routes removed; integration tests
+- [x] 8.3 F: Lịch tab, schedule dialog, Meet now, deep-link handler, meeting chat panel; unit tests
 
 ## 9. M9 — Lobby and roles (9.5)
 
 - [ ] 9.1 T: scenario tests for Meeting roles, Presenter-only sharing, Lobby
-- [ ] 9.2 B: participant states, admit/deny/remove/role, grants, LiveKit RoomService; integration tests
-- [ ] 9.3 F: lobby screens, participant panel, role menu, share rules; unit tests
+- [x] 9.2 B: participant states, admit/deny/remove/role, grants, LiveKit RoomService; integration tests
+- [x] 9.3 F: lobby screens, participant panel, role menu, share rules; unit tests
 
 ## 10. M10 — In-meeting features (9.5)
 
 - [ ] 10.1 T: scenario tests for Audio and video quality on weak networks, Video layouts, Raise hand, Live reactions, Attendance report
-- [ ] 10.2 B: hand, reactions, LiveKit webhook, attendance CSV; integration tests
-- [ ] 10.3 F: layouts, simulcast and adaptive stream, hand queue, floating reactions, network notice; unit tests
+- [x] 10.2 B: hand, reactions, LiveKit webhook, attendance CSV; integration tests
+- [x] 10.3 F: layouts, simulcast and adaptive stream, hand queue, floating reactions, network notice; unit tests
 
 ## 11. M11 — Recording (9.6)
 

@@ -1,5 +1,9 @@
 # VietMeet PoC: cách chạy và giới hạn đã biết
 
+> Tài liệu lịch sử của PoC. Từ bản MVP, ứng dụng yêu cầu đăng nhập: màn hình bắt đầu theo mã phòng,
+> `scripts/poc-demo.sh`, `VIETMEET_ROOM` và `VIETMEET_AUTOJOIN` đã được bỏ. Để chạy bản hiện tại, xem
+> [moi-truong-review.md](moi-truong-review.md).
+
 PoC (Milestone 0) gồm ứng dụng desktop (`apps/desktop`), API (`apps/api-rs`) và stack cục bộ
 (PostgreSQL, LiveKit, Redis, MinIO). Thiết kế: [design.md](../openspec/changes/add-vietmeet-poc/design.md).
 
@@ -8,17 +12,8 @@ PoC (Milestone 0) gồm ứng dụng desktop (`apps/desktop`), API (`apps/api-rs
 Cần Docker, Rust stable và `curl`.
 
 ```sh
-scripts/poc-demo.sh          # bật stack, mở 3 ứng dụng vào cùng một phòng mới
-scripts/poc-demo.sh 4        # 1–9 ứng dụng (phạm vi PoC là 2–4 người)
-scripts/poc-demo.sh 3 --real # ứng dụng đầu tiên dùng camera và mic thật
+scripts/review-env.sh
 ```
-
-Mặc định script dùng **hình và tiếng giả lập**, không mở camera hay mic. Ctrl+C đóng các ứng
-dụng; tắt stack bằng `docker compose -f infra/docker-compose.yml down`.
-
-Với `--real`, cửa sổ đầu tiên dừng ở màn hình chuẩn bị (đã điền sẵn tên và mã phòng) để xem
-trước hình và chọn thiết bị rồi mới bấm **Tham gia**. Các ứng dụng giả lập vào phòng ở trạng
-thái tắt mic, nên không có âm thử phát ra loa.
 
 Chạy riêng một ứng dụng:
 
@@ -32,7 +27,7 @@ cargo run --release -p desktop
 Clang 21+, `pkg-config`, gói phát triển GLib (`libglib2.0-dev`). Đặt `CC=clang-21 CXX=clang++-21`.
 Nếu không có quyền cài toàn hệ thống, có thể giải nén LLVM và các gói `.deb` vào `.toolchain/`
 (đã gitignore) và viết `.toolchain/env.sh` đặt `PATH`, `CC`, `CXX`, `LIBCLANG_PATH`,
-`PKG_CONFIG_PATH`; `poc-demo.sh` tự nạp file này. Windows và macOS không cần bước này.
+`PKG_CONFIG_PATH`, rồi nạp file đó trước khi build. Windows và macOS không cần bước này.
 
 ## Biến môi trường của ứng dụng
 
@@ -41,8 +36,7 @@ Nếu không có quyền cài toàn hệ thống, có thể giải nén LLVM và
 | `VIETMEET_API_URL` | Địa chỉ API, mặc định `http://127.0.0.1:18080` |
 | `VIETMEET_DATA_DIR` | Thư mục cài đặt; đặt khác nhau cho mỗi ứng dụng chạy cùng máy |
 | `VIETMEET_SYNTHETIC_MEDIA=1` | **Chỉ để thử**: hình chuyển động và âm thử, không mở thiết bị; tiếng nhận được không phát ra loa |
-| `VIETMEET_NAME`, `VIETMEET_ROOM` | Điền sẵn tên và mã phòng (dùng cho thử nghiệm) |
-| `VIETMEET_AUTOJOIN=1\|prejoin` | Tự tham gia, hoặc dừng ở màn hình chuẩn bị |
+| `VIETMEET_NAME`, `VIETMEET_EMAIL` | Điền sẵn tên và email ở màn hình đăng nhập (dùng cho thử nghiệm) |
 | `VIETMEET_MIC_OFF=1` | Bắt đầu với mic tắt |
 | `VIETMEET_THEME=light\|dark` | Giao diện sáng hoặc tối |
 | `VIETMEET_FAKE=1` | Chỉ để dựng giao diện khi không có máy chủ (không kết nối media) |

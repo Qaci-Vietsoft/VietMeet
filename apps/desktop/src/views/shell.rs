@@ -8,6 +8,7 @@ use eframe::egui::{
 use crate::app::{App, AppTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::{self, Icon};
+use crate::markdown::plain_text;
 use crate::sync::{ChatStore, ConversationState};
 use crate::theme::{Tokens, ds};
 use crate::widgets::{elided, icon_button, initials, primary_button, secondary_button};
@@ -33,8 +34,11 @@ impl App {
         let t = Tokens::of(ui);
         let window_width = ui.ctx().content_rect().width();
         let narrow = window_width < COLLAPSE_WIDTH;
+        self.poll_sync_events();
+        self.open_pending_join();
         let store = self.sync.as_ref().map(|s| s.snapshot());
         let total_unread = store.as_ref().map_or(0, ChatStore::total_unread);
+        let activity_unread = store.as_ref().map_or(0, |s| s.activity.unread);
 
         // Top bar: brand / sidebar toggle, search, theme toggle, user avatar.
         egui::Panel::top("shell_topbar")
@@ -57,10 +61,11 @@ impl App {
                     .stroke(Stroke::new(1.0, t.border))
                     .inner_margin(Margin::symmetric(4, 8)),
             )
-            .show(ui, |ui| self.app_bar(ui, total_unread));
+            .show(ui, |ui| self.app_bar(ui, total_unread, activity_unread));
 
-        // Collapsible list pane (320 px) for Trò chuyện.
-        let show_list = self.tab == AppTab::Chat && (!narrow || self.list_pane_open);
+        // Collapsible list pane (320 px) for Trò chuyện and Nhóm.
+        let show_list =
+            matches!(self.tab, AppTab::Chat | AppTab::Teams) && (!narrow || self.list_pane_open);
         if show_list {
             let pane_width = if narrow {
                 (window_width - APP_BAR_WIDTH).clamp(220.0, LIST_PANE_WIDTH)
@@ -77,7 +82,9 @@ impl App {
                         .inner_margin(Margin::same(12)),
                 )
                 .show(ui, |ui| {
-                    if let Some(store) = &store {
+                    if self.tab == AppTab::Teams {
+                        self.teams_list_pane(ui);
+                    } else if let Some(store) = &store {
                         self.chat_list_pane(ui, store, narrow);
                     }
                 });
@@ -92,20 +99,10 @@ impl App {
                         self.conversation_pane(ui, store);
                     }
                 }
-                AppTab::Calendar => self.calendar_poc_pane(ui),
+                AppTab::Calendar => self.calendar_pane(ui),
                 AppTab::Settings => self.settings_pane(ui),
-                AppTab::Activity => empty_state(
-                    ui,
-                    Icon::Bell,
-                    "Hoạt động",
-                    "Thông báo nhắc tên, phản hồi và cuộc gọi nhỡ sẽ hiển thị tại đây.",
-                ),
-                AppTab::Teams => empty_state(
-                    ui,
-                    Icon::Users,
-                    "Nhóm",
-                    "Danh sách nhóm và kênh làm việc sẽ có ở mốc tiếp theo.",
-                ),
+                AppTab::Activity => self.activity_pane(ui, store.as_ref()),
+                AppTab::Teams => self.teams_content_pane(ui),
                 AppTab::Calls => empty_state(
                     ui,
                     Icon::Phone,
@@ -125,6 +122,13 @@ impl App {
             self.account_menu_window(ui);
         }
 
+        // Search results (M4).
+        self.search_tick(ui.ctx());
+        self.search_results_panel(ui, store.as_ref());
+
+        self.team_dialog_window(ui);
+        self.schedule_dialog_window(ui);
+
         // New chat dialog.
         if self.new_chat.open {
             self.new_chat_dialog(ui);
@@ -134,7 +138,7 @@ impl App {
     fn shell_top_bar(&mut self, ui: &mut Ui, narrow: bool) {
         let t = Tokens::of(ui);
         ui.horizontal_centered(|ui| {
-            if narrow && self.tab == AppTab::Chat {
+            if narrow && matches!(self.tab, AppTab::Chat | AppTab::Teams) {
                 let label = if self.list_pane_open {
                     "Ẩn danh sách trò chuyện"
                 } else {
@@ -158,28 +162,38 @@ impl App {
                 }
                 self.theme_toggle(ui);
 
-                // Search input (M1 shell placeholder; online/offline search arrives in M4).
+                // Search input (M4): results open in a list under the box.
                 let search_width = (ui.available_width() - 24.0).clamp(140.0, 380.0);
                 if search_width >= 140.0 {
-                    ui.add(
+                    let response = ui.add(
                         egui::TextEdit::singleline(&mut self.search_query)
                             .hint_text(RichText::new("Tìm kiếm…").color(t.muted_fg))
                             .margin(Margin::symmetric(12, 10))
                             .desired_width(search_width)
                             .min_size(vec2(search_width, ds::TAP_TARGET)),
                     );
+                    self.search_rect = Some(response.rect);
+                    if response.changed() {
+                        self.search.changed_at = Some(std::time::Instant::now());
+                    }
                 }
             });
         });
     }
 
-    fn app_bar(&mut self, ui: &mut Ui, total_unread: u64) {
+    fn app_bar(&mut self, ui: &mut Ui, total_unread: u64, activity_unread: u64) {
         ui.vertical_centered(|ui| {
             for (tab, icon, label) in TOP_TABS {
-                let badge = if tab == AppTab::Chat { total_unread } else { 0 };
+                let badge = match tab {
+                    AppTab::Chat => total_unread,
+                    AppTab::Activity => activity_unread,
+                    _ => 0,
+                };
                 if app_bar_button(ui, icon, label, self.tab == tab, badge).clicked() {
                     self.tab = tab;
-                    if tab == AppTab::Chat && ui.ctx().content_rect().width() < COLLAPSE_WIDTH {
+                    if matches!(tab, AppTab::Chat | AppTab::Teams)
+                        && ui.ctx().content_rect().width() < COLLAPSE_WIDTH
+                    {
                         self.list_pane_open = true;
                     }
                 }
@@ -461,7 +475,7 @@ fn chat_list_row(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let title = conv.display_title(me_id);
-    let unread = conv.unread_count();
+    let unread = conv.unread_count(me_id);
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &title));
 
     let fill = if selected {
@@ -513,9 +527,9 @@ fn chat_list_row(
         Some(m) if m.deleted => "Tin nhắn đã bị xóa".to_owned(),
         Some(m) => {
             if conv.summary.kind == vietmeet_client::v1::ConversationKind::Group {
-                format!("{}: {}", m.author.display_name, m.excerpt)
+                format!("{}: {}", m.author.display_name, plain_text(&m.excerpt))
             } else {
-                m.excerpt.clone()
+                plain_text(&m.excerpt)
             }
         }
         None => "Chưa có tin nhắn".to_owned(),
