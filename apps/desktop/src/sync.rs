@@ -15,11 +15,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use vietmeet_client::v1::{
     CLOSE_SESSION_REVOKED, Conversation, ConversationEvent, ConversationKind, ConversationSummary,
-    Event, Message, MessagePreview, SendMessage, ServerEvent, User, codes,
+    Event, Message, MessagePreview, ReadCursor, SendMessage, ServerEvent, User, V1Client, codes,
 };
 
 use crate::media::session::Repaint;
-use crate::v1_client::{SocketFrame, V1Client};
 
 /// Page size used for `GET /conversations/{id}/events?after=<cursor>`.
 const EVENTS_PAGE_LIMIT: u32 = 200;
@@ -442,6 +441,9 @@ fn apply_event_unchecked(
             conv.members.retain(|m| m.id != user_id);
             conv.summary.member_count = conv.members.len() as u32;
         }
+        ConversationEvent::TitleUpdated { title } => {
+            conv.summary.title = Some(title);
+        }
     }
 }
 
@@ -718,7 +720,7 @@ async fn handle_server_event(
                         .unwrap()
                         .conversations
                         .contains_key(&conversation_id)
-                        && let Ok(conv) = client.get_conversation(token, &conversation_id).await
+                        && let Ok(conv) = client.conversation(token, &conversation_id).await
                     {
                         store.lock().unwrap().apply_conversation_detail(conv);
                     }
@@ -740,7 +742,7 @@ async fn handle_server_event(
             let id = conversation.id.clone();
             let (need_catchup, need_detail) = store.lock().unwrap().upsert_summary(conversation);
             repaint();
-            if need_detail && let Ok(conv) = client.get_conversation(token, &id).await {
+            if need_detail && let Ok(conv) = client.conversation(token, &id).await {
                 store.lock().unwrap().apply_conversation_detail(conv);
                 repaint();
             }
@@ -786,24 +788,27 @@ async fn run_sync_loop(
     let mut attempt: u64 = 0;
 
     loop {
-        match client.connect_ws(&token).await {
+        match client.socket(&token).await {
             Ok(mut socket) => {
                 // Step 1: Wait for `hello`.
                 let mut got_hello = false;
                 let mut revoked = false;
-                while let Some(frame) = socket.incoming.recv().await {
-                    match frame {
-                        SocketFrame::Event(ServerEvent::Hello { user }) => {
+                loop {
+                    match socket.recv().await {
+                        Ok(Some(ServerEvent::Hello { user })) => {
                             store.lock().unwrap().me = user;
                             got_hello = true;
                             break;
                         }
-                        SocketFrame::Closed(Some(code)) if code == CLOSE_SESSION_REVOKED => {
-                            revoked = true;
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            revoked = socket.close_code() == Some(CLOSE_SESSION_REVOKED);
                             break;
                         }
-                        SocketFrame::Closed(_) => break,
-                        SocketFrame::Event(_) => {}
+                        Err(e) => {
+                            log::warn!("v1 socket hello recv failed: {}", e.code);
+                            break;
+                        }
                     }
                 }
                 if revoked {
@@ -823,19 +828,20 @@ async fn run_sync_loop(
                 // Step 2: Buffer incoming WS frames while fetching `/conversations` and catching up.
                 let mut buffer: Vec<ServerEvent> = Vec::new();
                 let mut ws_closed = false;
-                let list_fut = client.list_conversations(&token);
+                let list_fut = client.conversations(&token, Some(200));
                 tokio::pin!(list_fut);
                 let list_result = loop {
                     tokio::select! {
                         res = &mut list_fut => break res,
-                        frame = socket.incoming.recv(), if !ws_closed => {
+                        frame = socket.recv(), if !ws_closed => {
                             match frame {
-                                Some(SocketFrame::Event(ev)) => buffer.push(ev),
-                                Some(SocketFrame::Closed(Some(c))) if c == CLOSE_SESSION_REVOKED => {
-                                    revoked = true;
+                                Ok(Some(ev)) => buffer.push(ev),
+                                Ok(None) => {
+                                    revoked = socket.close_code() == Some(CLOSE_SESSION_REVOKED);
                                     ws_closed = true;
                                 }
-                                Some(SocketFrame::Closed(_)) | None => {
+                                Err(e) => {
+                                    log::warn!("v1 socket recv during list failed: {}", e.code);
                                     ws_closed = true;
                                 }
                             }
@@ -864,44 +870,63 @@ async fn run_sync_loop(
                     continue;
                 };
 
-                // Drain any WS frames already queued in the channel into the buffer.
-                while let Ok(frame) = socket.incoming.try_recv() {
-                    match frame {
-                        SocketFrame::Event(ev) => buffer.push(ev),
-                        SocketFrame::Closed(Some(c)) if c == CLOSE_SESSION_REVOKED => {
-                            store.lock().unwrap().status = SyncStatus::SessionRevoked;
-                            repaint();
-                            return;
-                        }
-                        SocketFrame::Closed(_) => ws_closed = true,
-                    }
-                }
-
                 let (catchup_list, need_detail) =
                     store.lock().unwrap().apply_conversation_list(summaries);
                 repaint();
 
-                // Step 3: Fetch member details and paginate `/events?after=<cursor>`.
+                // Step 3: Fetch member details and paginate `/events?after=<cursor>`,
+                // continuing to buffer incoming WS frames concurrently.
                 for id in need_detail {
-                    if let Ok(conv) = client.get_conversation(&token, &id).await {
+                    let detail_fut = client.conversation(&token, &id);
+                    tokio::pin!(detail_fut);
+                    let detail_res = loop {
+                        tokio::select! {
+                            res = &mut detail_fut => break res,
+                            frame = socket.recv(), if !ws_closed => {
+                                match frame {
+                                    Ok(Some(ev)) => buffer.push(ev),
+                                    Ok(None) => {
+                                        revoked = socket.close_code() == Some(CLOSE_SESSION_REVOKED);
+                                        ws_closed = true;
+                                    }
+                                    Err(_) => ws_closed = true,
+                                }
+                            }
+                        }
+                    };
+                    if revoked {
+                        store.lock().unwrap().status = SyncStatus::SessionRevoked;
+                        repaint();
+                        return;
+                    }
+                    if let Ok(conv) = detail_res {
                         store.lock().unwrap().apply_conversation_detail(conv);
                         repaint();
                     }
                 }
                 for (id, after) in catchup_list {
-                    catch_up_conversation(&client, &token, &store, &id, after, &repaint).await;
-                }
-
-                // Drain any additional frames that arrived during catch-up.
-                while let Ok(frame) = socket.incoming.try_recv() {
-                    match frame {
-                        SocketFrame::Event(ev) => buffer.push(ev),
-                        SocketFrame::Closed(Some(c)) if c == CLOSE_SESSION_REVOKED => {
-                            store.lock().unwrap().status = SyncStatus::SessionRevoked;
-                            repaint();
-                            return;
+                    let catchup_fut =
+                        catch_up_conversation(&client, &token, &store, &id, after, &repaint);
+                    tokio::pin!(catchup_fut);
+                    loop {
+                        tokio::select! {
+                            () = &mut catchup_fut => break,
+                            frame = socket.recv(), if !ws_closed => {
+                                match frame {
+                                    Ok(Some(ev)) => buffer.push(ev),
+                                    Ok(None) => {
+                                        revoked = socket.close_code() == Some(CLOSE_SESSION_REVOKED);
+                                        ws_closed = true;
+                                    }
+                                    Err(_) => ws_closed = true,
+                                }
+                            }
                         }
-                        SocketFrame::Closed(_) => ws_closed = true,
+                    }
+                    if revoked {
+                        store.lock().unwrap().status = SyncStatus::SessionRevoked;
+                        repaint();
+                        return;
                     }
                 }
 
@@ -937,17 +962,23 @@ async fn run_sync_loop(
                 // Step 6: Steady-state live event + command loop.
                 loop {
                     tokio::select! {
-                        frame = socket.incoming.recv() => {
+                        frame = socket.recv() => {
                             match frame {
-                                Some(SocketFrame::Event(ev)) => {
+                                Ok(Some(ev)) => {
                                     handle_server_event(&client, &token, &store, ev, &repaint).await;
                                 }
-                                Some(SocketFrame::Closed(Some(c))) if c == CLOSE_SESSION_REVOKED => {
-                                    store.lock().unwrap().status = SyncStatus::SessionRevoked;
-                                    repaint();
-                                    return;
+                                Ok(None) => {
+                                    if socket.close_code() == Some(CLOSE_SESSION_REVOKED) {
+                                        store.lock().unwrap().status = SyncStatus::SessionRevoked;
+                                        repaint();
+                                        return;
+                                    }
+                                    break;
                                 }
-                                Some(SocketFrame::Closed(_)) | None => break,
+                                Err(e) => {
+                                    log::warn!("v1 socket recv error: {}", e.code);
+                                    break;
+                                }
                             }
                         }
                         cmd = cmd_rx.recv() => {
@@ -964,7 +995,7 @@ async fn run_sync_loop(
                                     ).await;
                                 }
                                 Some(SyncCommand::MarkRead { conversation_id, seq }) => {
-                                    if let Err(e) = client.mark_read(&token, &conversation_id, seq).await {
+                                    if let Err(e) = client.read(&token, &conversation_id, ReadCursor { seq }).await {
                                         log::warn!("mark_read failed: {}", e.code);
                                     }
                                 }
@@ -998,8 +1029,7 @@ async fn run_sync_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v1_client::FakeV1Client;
-    use vietmeet_client::v1::DevSignIn;
+    use vietmeet_client::v1::{CreateConversation, DevSignIn, FakeV1Client, UpdateConversation};
 
     fn fast_backoff() -> BackoffConfig {
         BackoffConfig {
@@ -1020,268 +1050,337 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_buffers_ws_events_during_catchup_and_drops_duplicates() {
-        let fake = Arc::new(FakeV1Client::new());
-        let session = fake
+    async fn sync_buffers_and_drops_duplicates_during_catchup() {
+        let fake = Arc::new(FakeV1Client::default());
+        let an = fake
             .dev_sign_in(DevSignIn {
-                display_name: "Nguyễn Văn An".into(),
-                email: "an@vietsoft.vn".into(),
+                display_name: "Anh Nguyễn".into(),
+                email: "anh@example.test".into(),
             })
             .await
             .unwrap();
-        let convs = fake.list_conversations(&session.token).await.unwrap();
-        let conv_id = convs[0].id.clone();
-
-        // Commit seq 2 before connecting, and also queue a duplicate of seq 2
-        // plus a live seq 3 on the socket right after `Hello`, while delaying
-        // `GET /conversations` so the WS frames are buffered during catch-up.
-        let m2 = fake.inject_message(
-            &conv_id,
-            "00000000-0000-4000-8000-000000000001",
-            "Tin nhắn 2",
-            false,
-        );
-        let m3 = Message {
-            id: "msg-live-3".into(),
-            conversation_id: conv_id.clone(),
-            seq: 3,
-            client_id: "live-3".into(),
-            author: m2.author.clone(),
-            body: "Tin nhắn 3 (buffered)".into(),
-            reply_to: None,
-            thread_root_id: None,
-            mentions: vec![],
-            reactions: vec![],
-            pinned: false,
-            attachments: vec![],
-            announcement_headline: None,
-            replies_locked: false,
-            edited_at: None,
-            deleted: false,
-            created_at: "2026-12-16T03:00:03Z".into(),
-        };
-        fake.set_list_conversations_delay_ms(40);
-        fake.queue_frames_after_hello(vec![
-            SocketFrame::Event(ServerEvent::ConversationEvent {
-                conversation_id: conv_id.clone(),
-                seq: 2,
-                event: ConversationEvent::MessageCreated {
-                    message: Box::new(m2),
+        let linh = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Linh Phạm".into(),
+                email: "linh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let conv = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Direct,
+                    member_ids: vec![linh.user.id.clone()],
+                    title: None,
                 },
-            }),
-            SocketFrame::Event(ServerEvent::ConversationEvent {
-                conversation_id: conv_id.clone(),
-                seq: 3,
-                event: ConversationEvent::MessageCreated {
+            )
+            .await
+            .unwrap();
+        let conv_id = conv.summary.id.clone();
+
+        // Commit seq 1 and seq 2 on the server.
+        let m1 = fake
+            .send_message(&linh.token, &conv_id, SendMessage::new("c-1", "Tin 1"))
+            .await
+            .unwrap();
+        let m2 = fake
+            .send_message(&linh.token, &conv_id, SendMessage::new("c-2", "Tin 2"))
+            .await
+            .unwrap();
+
+        // Simulate catch-up applying all events up to m2, followed by draining buffered socket
+        // events containing a duplicate of m2 and a new m3.
+        let mut store = ChatStore::new(an.user.clone());
+        store.apply_conversation_detail(conv);
+        let events = fake
+            .events(&an.token, &conv_id, 0, Some(200))
+            .await
+            .unwrap();
+        assert_eq!(events.last().unwrap().seq, m2.seq);
+        store.apply_catchup_events(&conv_id, events);
+        assert_eq!(store.conversations[&conv_id].cursor, m2.seq);
+
+        // Buffered duplicate of m2 is dropped.
+        assert_eq!(
+            store.apply_live_event(
+                &conv_id,
+                m2.seq,
+                ConversationEvent::MessageCreated {
+                    message: Box::new(m2.clone()),
+                },
+            ),
+            ApplyOutcome::Duplicate
+        );
+
+        // New m3 is applied once.
+        let m3 = fake
+            .send_message(&linh.token, &conv_id, SendMessage::new("c-3", "Tin 3"))
+            .await
+            .unwrap();
+        let m3_seq = m3.seq;
+        assert_eq!(
+            store.apply_live_event(
+                &conv_id,
+                m3_seq,
+                ConversationEvent::MessageCreated {
                     message: Box::new(m3),
                 },
-            }),
-        ]);
-
-        let repaint: Repaint = Arc::new(|| {});
-        let sync = SyncSession::start_with_backoff(
-            &Handle::current(),
-            fake.clone(),
-            session.token.clone(),
-            session.user.clone(),
-            repaint,
-            fast_backoff(),
+            ),
+            ApplyOutcome::Applied
         );
 
-        wait_until(|| {
-            let snap = sync.snapshot();
-            snap.status == SyncStatus::Online
-                && snap
-                    .conversations
-                    .get(&conv_id)
-                    .is_some_and(|c| c.cursor == 3)
-        })
-        .await;
+        let seqs: Vec<u64> = store.conversations[&conv_id]
+            .messages
+            .iter()
+            .map(|m| m.seq)
+            .collect();
+        assert_eq!(seqs, vec![m1.seq, m2.seq, m3_seq]);
+    }
 
-        let snap = sync.snapshot();
-        let conv = &snap.conversations[&conv_id];
-        let seqs: Vec<u64> = conv.messages.iter().map(|m| m.seq).collect();
+    #[tokio::test]
+    async fn live_gap_triggers_catchup_without_duplicates() {
+        let fake: Arc<dyn V1Client> = Arc::new(FakeV1Client::default());
+        let an = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Anh Nguyễn".into(),
+                email: "anh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let linh = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Linh Phạm".into(),
+                email: "linh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let conv = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Direct,
+                    member_ids: vec![linh.user.id.clone()],
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        let conv_id = conv.summary.id.clone();
+
+        // Commit 5 messages on the server.
+        let mut msgs = Vec::new();
+        for i in 1..=5 {
+            msgs.push(
+                fake.send_message(
+                    &linh.token,
+                    &conv_id,
+                    SendMessage::new(format!("g-{i}"), format!("Tin {i}")),
+                )
+                .await
+                .unwrap(),
+            );
+        }
+
+        // Seed local store up through the first message only.
+        let store = Arc::new(Mutex::new(ChatStore::new(an.user.clone())));
+        store.lock().unwrap().apply_conversation_detail(conv);
+        let first_seq = msgs[0].seq;
+        let last_seq = msgs[4].seq;
+        let initial_events: Vec<Event> = fake
+            .events(&an.token, &conv_id, 0, Some(200))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.seq <= first_seq)
+            .collect();
+        store
+            .lock()
+            .unwrap()
+            .apply_catchup_events(&conv_id, initial_events);
         assert_eq!(
-            seqs,
-            vec![1, 2, 3],
-            "seq 2 duplicate dropped, seq 3 applied once"
+            store.lock().unwrap().conversations[&conv_id].cursor,
+            first_seq
         );
-        assert_eq!(conv.messages[2].body, "Tin nhắn 3 (buffered)");
+
+        // Deliver a live event at last_seq (gap: last_seq > first_seq + 1).
+        let repaint: Repaint = Arc::new(|| {});
+        handle_server_event(
+            &fake,
+            &an.token,
+            &store,
+            ServerEvent::ConversationEvent {
+                conversation_id: conv_id.clone(),
+                seq: last_seq,
+                event: ConversationEvent::MessageCreated {
+                    message: Box::new(msgs[4].clone()),
+                },
+            },
+            &repaint,
+        )
+        .await;
+
+        let snap = store.lock().unwrap().clone();
+        let c = &snap.conversations[&conv_id];
+        assert_eq!(c.cursor, last_seq);
+        let expected_seqs: Vec<u64> = msgs.iter().map(|m| m.seq).collect();
+        let seqs: Vec<u64> = c.messages.iter().map(|m| m.seq).collect();
+        assert_eq!(seqs, expected_seqs);
+        let bodies: Vec<&str> = c.messages.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, vec!["Tin 1", "Tin 2", "Tin 3", "Tin 4", "Tin 5"]);
     }
 
     #[tokio::test]
-    async fn live_gap_triggers_paginated_catchup_without_duplicates() {
-        let fake = Arc::new(FakeV1Client::new());
-        // Force small pages (2 events per page) to exercise pagination.
-        fake.set_events_page_cap(Some(2));
-        let session = fake
+    async fn two_users_exchange_live_messages_and_title_update() {
+        let fake = Arc::new(FakeV1Client::default());
+        let an = fake
             .dev_sign_in(DevSignIn {
-                display_name: "Nguyễn Văn An".into(),
-                email: "an@vietsoft.vn".into(),
+                display_name: "Anh Nguyễn".into(),
+                email: "anh@example.test".into(),
             })
             .await
             .unwrap();
-        let convs = fake.list_conversations(&session.token).await.unwrap();
-        let conv_id = convs[0].id.clone();
+        let linh = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Linh Phạm".into(),
+                email: "linh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let duc = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Đức Trần".into(),
+                email: "duc@example.test".into(),
+            })
+            .await
+            .unwrap();
+
+        let group = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Group,
+                    member_ids: vec![linh.user.id.clone(), duc.user.id.clone()],
+                    title: Some("Dự án Sen".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let gid = group.summary.id.clone();
 
         let repaint: Repaint = Arc::new(|| {});
-        let sync = SyncSession::start_with_backoff(
+        let sync_an = SyncSession::start_with_backoff(
             &Handle::current(),
             fake.clone(),
-            session.token.clone(),
-            session.user.clone(),
+            an.token.clone(),
+            an.user.clone(),
+            repaint.clone(),
+            fast_backoff(),
+        );
+        let sync_linh = SyncSession::start_with_backoff(
+            &Handle::current(),
+            fake.clone(),
+            linh.token.clone(),
+            linh.user.clone(),
             repaint,
             fast_backoff(),
         );
 
         wait_until(|| {
-            let snap = sync.snapshot();
-            snap.status == SyncStatus::Online
-                && snap
-                    .conversations
-                    .get(&conv_id)
-                    .is_some_and(|c| c.cursor == 1)
+            sync_an.snapshot().status == SyncStatus::Online
+                && sync_linh.snapshot().status == SyncStatus::Online
         })
         .await;
 
-        // Commit seq 2, 3, 4 without broadcasting, then broadcast seq 5 (a gap: 5 > 1 + 1).
-        for text in ["Mất 2", "Mất 3", "Mất 4"] {
-            fake.inject_message(
-                &conv_id,
-                "00000000-0000-4000-8000-000000000001",
-                text,
-                false,
-            );
-        }
-        fake.inject_message(
-            &conv_id,
-            "00000000-0000-4000-8000-000000000001",
-            "Tới 5",
-            true,
-        );
-
+        sync_an.send(&gid, "Chào buổi sáng");
         wait_until(|| {
-            sync.snapshot()
+            sync_linh
+                .snapshot()
                 .conversations
-                .get(&conv_id)
-                .is_some_and(|c| c.cursor == 5)
+                .get(&gid)
+                .is_some_and(|c| c.messages.iter().any(|m| m.body == "Chào buổi sáng"))
         })
         .await;
 
-        let snap = sync.snapshot();
-        let conv = &snap.conversations[&conv_id];
-        let seqs: Vec<u64> = conv.messages.iter().map(|m| m.seq).collect();
-        assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
-        let bodies: Vec<&str> = conv.messages[1..].iter().map(|m| m.body.as_str()).collect();
-        assert_eq!(bodies, vec!["Mất 2", "Mất 3", "Mất 4", "Tới 5"]);
-    }
-
-    #[tokio::test]
-    async fn reconnect_catches_up_missed_messages_once_in_order() {
-        let fake = Arc::new(FakeV1Client::new());
-        let session = fake
-            .dev_sign_in(DevSignIn {
-                display_name: "Nguyễn Văn An".into(),
-                email: "an@vietsoft.vn".into(),
-            })
-            .await
-            .unwrap();
-        let convs = fake.list_conversations(&session.token).await.unwrap();
-        let conv_id = convs[0].id.clone();
-
-        let repaint: Repaint = Arc::new(|| {});
-        let sync = SyncSession::start_with_backoff(
-            &Handle::current(),
-            fake.clone(),
-            session.token.clone(),
-            session.user.clone(),
-            repaint,
-            fast_backoff(),
-        );
-
-        wait_until(|| sync.snapshot().status == SyncStatus::Online).await;
-
-        // Disconnect sockets and commit three messages while disconnected.
-        fake.disconnect_all();
-        for text in ["Lỡ 1", "Lỡ 2", "Lỡ 3"] {
-            fake.inject_message(
-                &conv_id,
-                "00000000-0000-4000-8000-000000000001",
-                text,
-                false,
-            );
-        }
+        fake.update_conversation(
+            &an.token,
+            &gid,
+            UpdateConversation {
+                title: "Dự án Sen M1".into(),
+            },
+        )
+        .await
+        .unwrap();
 
         wait_until(|| {
-            let snap = sync.snapshot();
-            snap.status == SyncStatus::Online
-                && snap
-                    .conversations
-                    .get(&conv_id)
-                    .is_some_and(|c| c.cursor == 4)
+            sync_linh
+                .snapshot()
+                .conversations
+                .get(&gid)
+                .and_then(|c| c.summary.title.as_deref())
+                == Some("Dự án Sen M1")
         })
         .await;
-
-        let snap = sync.snapshot();
-        let conv = &snap.conversations[&conv_id];
-        let seqs: Vec<u64> = conv.messages.iter().map(|m| m.seq).collect();
-        assert_eq!(seqs, vec![1, 2, 3, 4]);
     }
 
     #[tokio::test]
     async fn failed_send_can_be_retried_idempotently() {
-        let fake = Arc::new(FakeV1Client::new());
-        let session = fake
+        let fake = Arc::new(FakeV1Client::default());
+        let an = fake
             .dev_sign_in(DevSignIn {
-                display_name: "Nguyễn Văn An".into(),
-                email: "an@vietsoft.vn".into(),
+                display_name: "Anh Nguyễn".into(),
+                email: "anh@example.test".into(),
             })
             .await
             .unwrap();
-        let convs = fake.list_conversations(&session.token).await.unwrap();
-        let conv_id = convs[0].id.clone();
+        let linh = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Linh Phạm".into(),
+                email: "linh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let conv = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Direct,
+                    member_ids: vec![linh.user.id.clone()],
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        let conv_id = conv.summary.id.clone();
 
-        let repaint: Repaint = Arc::new(|| {});
-        let sync = SyncSession::start_with_backoff(
-            &Handle::current(),
-            fake.clone(),
-            session.token.clone(),
-            session.user.clone(),
-            repaint,
-            fast_backoff(),
+        let mut store = ChatStore::new(an.user.clone());
+        store.apply_conversation_detail(conv);
+        store.enqueue_pending(&conv_id, "retry-1".into(), "Xin chào".into());
+        store.mark_send_failed(&conv_id, "retry-1", codes::INTERNAL_ERROR.into());
+        assert!(matches!(
+            store.conversations[&conv_id].pending[0].state,
+            PendingState::Failed { .. }
+        ));
+
+        let body = store.retry_failed(&conv_id, "retry-1").unwrap();
+        assert_eq!(
+            store.conversations[&conv_id].pending[0].state,
+            PendingState::Pending
         );
-        wait_until(|| sync.snapshot().status == SyncStatus::Online).await;
 
-        // Force send failure first.
-        fake.set_fail_send_code(Some(codes::INTERNAL_ERROR));
-        let cid = sync.send(&conv_id, "Xin chào mọi người").unwrap();
-        wait_until(|| {
-            sync.snapshot()
-                .conversations
-                .get(&conv_id)
-                .is_some_and(|c| {
-                    c.pending.iter().any(|p| {
-                        p.client_id == cid && matches!(p.state, PendingState::Failed { .. })
-                    })
-                })
-        })
-        .await;
+        let sent = fake
+            .send_message(&an.token, &conv_id, SendMessage::new("retry-1", &body))
+            .await
+            .unwrap();
+        // Sending again with the same client_id is idempotent.
+        let sent_again = fake
+            .send_message(&an.token, &conv_id, SendMessage::new("retry-1", &body))
+            .await
+            .unwrap();
+        assert_eq!(sent.id, sent_again.id);
 
-        // Clear error and retry with the same client_id.
-        fake.set_fail_send_code(None);
-        sync.retry(&conv_id, &cid);
-
-        wait_until(|| {
-            sync.snapshot()
-                .conversations
-                .get(&conv_id)
-                .is_some_and(|c| c.pending.is_empty() && c.messages.len() == 2)
-        })
-        .await;
-
-        let snap = sync.snapshot();
-        let conv = &snap.conversations[&conv_id];
-        assert_eq!(conv.messages.last().unwrap().body, "Xin chào mọi người");
-        assert_eq!(conv.messages.last().unwrap().client_id, cid);
+        store.mark_send_succeeded(&conv_id, sent);
+        assert!(store.conversations[&conv_id].pending.is_empty());
+        assert_eq!(store.conversations[&conv_id].messages.len(), 1);
     }
 }

@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use eframe::egui::{self, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
+use vietmeet_client::v1::{
+    ConversationKind, CreateConversation, DevSignIn, FakeV1Client, SendMessage, V1Client,
+};
 
 use crate::app::{App, AppTab};
 use crate::config::{AutoJoin, Config};
 use crate::sync::SyncStatus;
-use crate::v1_client::FakeV1Client;
 use crate::{fonts, theme};
 
 fn test_config() -> Config {
@@ -18,13 +20,73 @@ fn test_config() -> Config {
         data_dir: std::env::temp_dir().join(format!("vietmeet-shell-test-{}", std::process::id())),
         synthetic: true,
         fake: true,
-        name: Some("Nguyễn Văn An".into()),
-        email: Some("an@vietsoft.vn".into()),
+        name: Some("Anh Nguyễn".into()),
+        email: Some("anh@example.test".into()),
         room: None,
         autojoin: AutoJoin::Off,
         mic_off: false,
         dark: Some(false),
     }
+}
+
+/// Seed the shared `FakeV1Client` with a 1:1 chat with Linh Phạm and a group chat "Dự án Sen".
+fn seeded_fake() -> Arc<FakeV1Client> {
+    let fake = Arc::new(FakeV1Client::default());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let an = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Anh Nguyễn".into(),
+                email: "anh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let users = fake.users(&an.token, "", Some(50)).await.unwrap();
+        let linh = users
+            .iter()
+            .find(|u| u.email == "linh@example.test")
+            .unwrap()
+            .clone();
+        let duc = users
+            .iter()
+            .find(|u| u.email == "duc@example.test")
+            .unwrap()
+            .clone();
+        let direct = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Direct,
+                    member_ids: vec![linh.id.clone()],
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        let _ = fake
+            .send_message(
+                &an.token,
+                &direct.summary.id,
+                SendMessage::new("seed-1", "Chào Linh!"),
+            )
+            .await
+            .unwrap();
+        let _ = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Group,
+                    member_ids: vec![linh.id, duc.id],
+                    title: Some("Dự án Sen".into()),
+                },
+            )
+            .await
+            .unwrap();
+    });
+    fake
 }
 
 struct ShellHarness {
@@ -34,7 +96,7 @@ struct ShellHarness {
 }
 
 fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarness> {
-    let fake = Arc::new(FakeV1Client::new());
+    let fake = seeded_fake();
     let mut harness = Harness::builder().with_size(size).build_ui_state(
         |ui, state: &mut ShellHarness| {
             let Some(app) = &mut state.app else {
@@ -63,7 +125,6 @@ fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarnes
     );
     harness.run_steps(4);
     if signed_in {
-        // Wait briefly for the async FakeV1Client sign-in and initial sync to complete.
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(15));
             harness.run_steps(2);
@@ -122,10 +183,9 @@ fn shell_shows_all_app_bar_buttons_and_chat_list() {
             "missing app bar button: {label}"
         );
     }
-    // Seeded 1:1 and group conversations appear in the list pane.
     assert!(
         harness
-            .query_by_role_and_label(Role::Button, "Trần Thị Linh")
+            .query_by_role_and_label(Role::Button, "Linh Phạm")
             .is_some(),
         "seeded 1:1 chat should appear"
     );
@@ -140,7 +200,6 @@ fn shell_shows_all_app_bar_buttons_and_chat_list() {
 #[test]
 fn narrow_window_collapses_list_pane_and_toggles_via_sidebar_button() {
     let mut harness = open_shell(vec2(800.0, 600.0), true);
-    // Start with list pane collapsed on a narrow window.
     harness.state_mut().app.as_mut().unwrap().list_pane_open = false;
     harness.run_steps(2);
     assert!(
@@ -156,7 +215,6 @@ fn narrow_window_collapses_list_pane_and_toggles_via_sidebar_button() {
         "list pane should be hidden when collapsed under 900 px"
     );
 
-    // Clicking the sidebar toggle re-opens the list pane.
     harness
         .get_by_role_and_label(Role::Button, "Hiện danh sách trò chuyện")
         .click();
@@ -214,7 +272,7 @@ fn new_chat_dialog_opens_and_lists_org_people() {
     assert!(harness.state().app.as_ref().unwrap().new_chat.open);
     assert!(
         harness
-            .query_by_role_and_label(Role::Button, "Lê Minh Quân")
+            .query_by_role_and_label(Role::Button, "Đức Trần")
             .is_some(),
         "people picker should list directory users"
     );

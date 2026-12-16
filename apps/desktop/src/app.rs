@@ -7,8 +7,8 @@ use livekit::{PlatformAudio, RecordingDeviceId};
 use nokhwa::utils::CameraIndex;
 use tokio::runtime::Runtime;
 use vietmeet_client::v1::{
-    Conversation, ConversationKind, CreateConversation, DevSignIn, Session as V1Session, User,
-    codes,
+    Conversation, ConversationKind, CreateConversation, DevSignIn, FakeV1Client, HttpV1Client,
+    Session as V1Session, User, V1Client, codes,
 };
 use vietmeet_client::{
     ApiError, FakeClient, HttpMeetingClient, JoinRequest, Joined, Meeting, MeetingClient,
@@ -22,7 +22,6 @@ use crate::media::{
     video::{CameraChoice, VideoCapture, list_cameras},
 };
 use crate::sync::SyncSession;
-use crate::v1_client::{FakeV1Client, V1Client};
 use crate::views::new_chat::NewChatDialog;
 use crate::widgets::Textures;
 use crate::{fonts, theme};
@@ -172,7 +171,15 @@ impl App {
         ctx: &egui::Context,
         config: Config,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::with_v1_client(ctx, config, Arc::new(FakeV1Client::new()))
+        let v1: Arc<dyn V1Client> = if config.fake {
+            Arc::new(FakeV1Client::default())
+        } else {
+            Arc::new(
+                HttpV1Client::new(&config.api_url)
+                    .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
+            )
+        };
+        Self::with_v1_client(ctx, config, v1)
     }
 
     pub fn with_v1_client(
@@ -319,7 +326,7 @@ impl App {
         let v1 = self.v1.clone();
         let token = auth.token.clone();
         self.spawn(async move {
-            let res = v1.list_users(&token, &query, Some(50)).await;
+            let res = v1.users(&token, &query, Some(50)).await;
             Msg::DirectoryUsers(query, res)
         });
     }
