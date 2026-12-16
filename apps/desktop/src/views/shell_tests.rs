@@ -504,7 +504,7 @@ fn send_via_fake(harness: &mut Harness<'static, ShellHarness>, body: &str) {
     rt.block_on(fake.send_message(
         &token,
         &conv_id,
-        SendMessage::new(&uuid::Uuid::new_v4().to_string(), body),
+        SendMessage::new(uuid::Uuid::new_v4().to_string(), body),
     ))
     .unwrap();
     for _ in 0..40 {

@@ -18,7 +18,7 @@ const ROW_HEIGHT: f32 = 56.0;
 
 /// What the user picked in the list.
 enum Pick {
-    Message(Message),
+    Message(Box<Message>),
     Person(User),
 }
 
@@ -106,7 +106,7 @@ impl App {
                     .unwrap_or_else(|| "Cuộc trò chuyện".to_owned());
                 let preview = format!("{}: {}", m.author.display_name, one_line(&m.body));
                 if result_row(ui, &title, &preview, &format!("{title}, {preview}")).clicked() {
-                    pick = Some(Pick::Message(m.clone()));
+                    pick = Some(Pick::Message(Box::new(m.clone())));
                 }
             }
         }
