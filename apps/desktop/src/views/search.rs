@@ -50,6 +50,8 @@ impl App {
                         ui.set_width(width - 20.0);
                         egui::ScrollArea::vertical()
                             .max_height(max_height - 20.0)
+                            // The area keeps its "searching" size; without this the results stay clipped to it.
+                            .min_scrolled_height(max_height - 20.0)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 pick = self.search_results_body(ui, store);
