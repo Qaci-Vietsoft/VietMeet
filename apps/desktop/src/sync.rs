@@ -813,6 +813,8 @@ async fn handle_server_event(
         }
         // Activity UI arrives with task 5.3.
         ServerEvent::ActivityCreated { .. } | ServerEvent::ActivityRead { .. } => {}
+        // Teams UI arrives with task 6.3.
+        ServerEvent::TeamUpserted { .. } | ServerEvent::TeamRemoved { .. } => {}
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }

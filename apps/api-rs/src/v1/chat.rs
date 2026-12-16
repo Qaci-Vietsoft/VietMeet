@@ -250,7 +250,10 @@ pub(super) async fn active_members(db: &mut PgConnection, id: Uuid) -> Result<Ve
     .await?)
 }
 
-async fn upserts(db: &mut PgConnection, id: Uuid) -> Result<Vec<(Uuid, ServerEvent)>, Error> {
+pub(super) async fn upserts(
+    db: &mut PgConnection,
+    id: Uuid,
+) -> Result<Vec<(Uuid, ServerEvent)>, Error> {
     // Produce personalized summaries in a single query.
     let sql = format!("{SUMMARY} AND c.id = $1");
     let rows = sqlx::query_as::<_, (Uuid, SqlJson<ConversationSummary>)>(&sql)
@@ -282,7 +285,12 @@ fn member_ids(ids: Vec<String>) -> Result<BTreeSet<Uuid>, Error> {
         .collect()
 }
 
-async fn join(db: &mut PgConnection, id: Uuid, user: Uuid, role: &str) -> Result<bool, Error> {
+pub(super) async fn join(
+    db: &mut PgConnection,
+    id: Uuid,
+    user: Uuid,
+    role: &str,
+) -> Result<bool, Error> {
     let result = sqlx::query(
         "INSERT INTO conversation_members (conversation_id, user_id, role)
          VALUES ($1, $2, $3) ON CONFLICT (conversation_id, user_id)
@@ -303,7 +311,7 @@ pub(super) async fn list(
     Params(page): Params<Page>,
 ) -> Result<Json<Vec<ConversationSummary>>, Error> {
     let sql = format!(
-        "{SUMMARY} AND m.user_id = $1 AND c.org_id = $2 AND c.kind IN ('direct', 'group')
+        "{SUMMARY} AND m.user_id = $1 AND c.org_id = $2 AND c.kind IN ('direct', 'group', 'channel')
          ORDER BY c.activity_at DESC, c.id LIMIT $3"
     );
     let rows = sqlx::query_as::<_, (Uuid, SqlJson<ConversationSummary>)>(&sql)

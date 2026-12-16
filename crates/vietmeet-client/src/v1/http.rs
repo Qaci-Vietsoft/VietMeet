@@ -52,6 +52,10 @@ impl HttpV1Client {
                 codes::USER_NOT_FOUND
             } else if path.first() == Some(&"messages") {
                 codes::MESSAGE_NOT_FOUND
+            } else if path.first() == Some(&"teams") {
+                codes::TEAM_NOT_FOUND
+            } else if path.first() == Some(&"channels") {
+                codes::CHANNEL_NOT_FOUND
             } else {
                 codes::CONVERSATION_NOT_FOUND
             };
@@ -309,6 +313,107 @@ impl V1Client for HttpV1Client {
 
     async fn mark_all_activity_read(&self, token: &str) -> Result<()> {
         empty(self.request(Method::POST, &["activity", "read-all"], token)?).await
+    }
+
+    async fn teams(&self, token: &str) -> Result<Vec<Team>> {
+        json(self.request(Method::GET, &["teams"], token)?).await
+    }
+
+    async fn create_team(&self, token: &str, request: CreateTeam) -> Result<TeamDetail> {
+        json(
+            self.request(Method::POST, &["teams"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn team(&self, token: &str, id: &str) -> Result<TeamDetail> {
+        json(self.request(Method::GET, &["teams", id], token)?).await
+    }
+
+    async fn update_team(&self, token: &str, id: &str, request: UpdateTeam) -> Result<TeamDetail> {
+        json(
+            self.request(Method::PATCH, &["teams", id], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn add_team_member(
+        &self,
+        token: &str,
+        id: &str,
+        request: AddTeamMember,
+    ) -> Result<TeamMember> {
+        json(
+            self.request(Method::POST, &["teams", id, "members"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn set_team_role(
+        &self,
+        token: &str,
+        id: &str,
+        user_id: &str,
+        request: UpdateTeamMember,
+    ) -> Result<TeamMember> {
+        json(
+            self.request(Method::PATCH, &["teams", id, "members", user_id], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn remove_team_member(&self, token: &str, id: &str, user_id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["teams", id, "members", user_id], token)?).await
+    }
+
+    async fn team_channels(&self, token: &str, id: &str) -> Result<Vec<Channel>> {
+        json(self.request(Method::GET, &["teams", id, "channels"], token)?).await
+    }
+
+    async fn create_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: CreateChannel,
+    ) -> Result<Channel> {
+        json(
+            self.request(Method::POST, &["teams", id, "channels"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn update_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: UpdateChannel,
+    ) -> Result<Channel> {
+        json(
+            self.request(Method::PATCH, &["channels", id], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn delete_channel(&self, token: &str, id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["channels", id], token)?).await
+    }
+
+    async fn add_channel_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()> {
+        empty(
+            self.request(Method::POST, &["channels", id, "members"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn remove_channel_member(&self, token: &str, id: &str, user_id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["channels", id, "members", user_id], token)?).await
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

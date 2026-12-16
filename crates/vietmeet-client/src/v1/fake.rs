@@ -8,6 +8,8 @@ use tokio::sync::broadcast;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use vietmeet_core::v1::*;
 
+mod teams;
+
 use super::{Connection, FixturePush, V1Client, V1Socket};
 use crate::{Result, http::error};
 
@@ -22,6 +24,7 @@ struct Fixture {
     channels: HashMap<String, broadcast::Sender<FixturePush>>,
     /// Activity feed rows as `(recipient user id, item)`, oldest first.
     activity: Vec<(String, ActivityItem)>,
+    teams: HashMap<String, teams::TeamState>,
     next_id: u64,
 }
 
@@ -48,6 +51,7 @@ impl Default for FakeV1Client {
             rooms: HashMap::new(),
             channels: HashMap::new(),
             activity: Vec::new(),
+            teams: HashMap::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -1096,6 +1100,79 @@ impl V1Client for FakeV1Client {
             results.people = people.into_iter().skip(skip).take(max).collect();
         }
         Ok(results)
+    }
+
+    async fn teams(&self, token: &str) -> Result<Vec<Team>> {
+        self.teams_of(token)
+    }
+
+    async fn create_team(&self, token: &str, request: CreateTeam) -> Result<TeamDetail> {
+        self.new_team(token, request)
+    }
+
+    async fn team(&self, token: &str, id: &str) -> Result<TeamDetail> {
+        self.team_of(token, id)
+    }
+
+    async fn update_team(&self, token: &str, id: &str, request: UpdateTeam) -> Result<TeamDetail> {
+        self.change_team(token, id, request)
+    }
+
+    async fn add_team_member(
+        &self,
+        token: &str,
+        id: &str,
+        request: AddTeamMember,
+    ) -> Result<TeamMember> {
+        self.new_team_member(token, id, request)
+    }
+
+    async fn set_team_role(
+        &self,
+        token: &str,
+        id: &str,
+        user_id: &str,
+        request: UpdateTeamMember,
+    ) -> Result<TeamMember> {
+        self.change_team_role(token, id, user_id, request)
+    }
+
+    async fn remove_team_member(&self, token: &str, id: &str, user_id: &str) -> Result<()> {
+        self.drop_team_member(token, id, user_id)
+    }
+
+    async fn team_channels(&self, token: &str, id: &str) -> Result<Vec<Channel>> {
+        self.channels_of(token, id)
+    }
+
+    async fn create_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: CreateChannel,
+    ) -> Result<Channel> {
+        self.new_channel_in(token, id, request)
+    }
+
+    async fn update_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: UpdateChannel,
+    ) -> Result<Channel> {
+        self.rename_channel(token, id, request)
+    }
+
+    async fn delete_channel(&self, token: &str, id: &str) -> Result<()> {
+        self.remove_channel(token, id)
+    }
+
+    async fn add_channel_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()> {
+        self.join_channel_members(token, id, request)
+    }
+
+    async fn remove_channel_member(&self, token: &str, id: &str, user_id: &str) -> Result<()> {
+        self.leave_channel_member(token, id, user_id)
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

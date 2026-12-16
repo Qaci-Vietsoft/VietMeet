@@ -344,3 +344,112 @@ fn edit_message_and_events() {
         json!({"kind": "message_deleted", "message_id": "m1"}),
     );
 }
+
+fn team() -> Team {
+    Team {
+        id: "t1".into(),
+        name: "Phòng Kế toán".into(),
+        description: None,
+        role: TeamRole::Owner,
+        member_count: 2,
+        created_at: "2026-12-16T02:00:00Z".into(),
+    }
+}
+
+fn team_json() -> Value {
+    json!({
+        "id": "t1", "name": "Phòng Kế toán", "description": null, "role": "owner",
+        "member_count": 2, "created_at": "2026-12-16T02:00:00Z"
+    })
+}
+
+#[test]
+fn teams_and_channels() {
+    assert_wire(&team(), team_json());
+    let mut flat = team_json();
+    flat["members"] = json!([{
+        "user": {"id": "6f1c3c1e-0000-4000-8000-000000000001", "display_name": "Trần Thị Linh",
+                 "email": "linh@example.vn", "is_admin": false},
+        "role": "member"
+    }]);
+    assert_wire(
+        &TeamDetail {
+            team: team(),
+            members: vec![TeamMember {
+                user: user(),
+                role: TeamRole::Member,
+            }],
+        },
+        flat,
+    );
+    assert_wire(
+        &CreateTeam {
+            name: "Kế toán".into(),
+            description: None,
+        },
+        json!({"name": "Kế toán"}),
+    );
+    assert_wire(&UpdateTeam::default(), json!({}));
+    assert_wire(
+        &AddTeamMember {
+            user_id: "u1".into(),
+            role: TeamRole::Owner,
+        },
+        json!({"user_id": "u1", "role": "owner"}),
+    );
+    assert_wire(
+        &UpdateTeamMember {
+            role: TeamRole::Member,
+        },
+        json!({"role": "member"}),
+    );
+    assert_wire(
+        &Channel {
+            id: "c1".into(),
+            team_id: "t1".into(),
+            name: "Chung".into(),
+            private: false,
+            is_general: true,
+        },
+        json!({"id": "c1", "team_id": "t1", "name": "Chung", "private": false, "is_general": true}),
+    );
+    // `private` and `member_ids` may be left out of the request.
+    let request: CreateChannel = serde_json::from_value(json!({"name": "Báo cáo"})).unwrap();
+    assert!(!request.private && request.member_ids.is_empty());
+    assert_wire(
+        &CreateChannel {
+            name: "Lương".into(),
+            private: true,
+            member_ids: vec!["u1".into()],
+        },
+        json!({"name": "Lương", "private": true, "member_ids": ["u1"]}),
+    );
+    assert_wire(
+        &UpdateChannel {
+            name: "Khác".into(),
+        },
+        json!({"name": "Khác"}),
+    );
+    assert_eq!(clean_name("  Chung "), Some("Chung"));
+    assert_eq!(clean_name(" \n"), None);
+    assert_eq!(clean_name("a\0"), None);
+    assert!(clean_name(&"x".repeat(MAX_NAME_CHARS)).is_some());
+    assert!(clean_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_none());
+    assert_eq!(GENERAL_CHANNEL, "Chung");
+}
+
+#[test]
+fn team_socket_frames() {
+    assert_wire(
+        &ServerEvent::TeamUpserted {
+            team: Box::new(team()),
+        },
+        json!({"type": "team_upserted", "team": team_json()}),
+    );
+    assert_wire(
+        &ServerEvent::TeamRemoved {
+            team_id: "t1".into(),
+        },
+        json!({"type": "team_removed", "team_id": "t1"}),
+    );
+}

@@ -21,6 +21,13 @@ pub fn is_reaction_emoji(emoji: &str) -> bool {
     REACTION_EMOJI.contains(&emoji)
 }
 
+/// Longest team or channel name, in characters.
+pub const MAX_NAME_CHARS: usize = 100;
+/// Longest team description, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 500;
+/// Name of the channel every team starts with.
+pub const GENERAL_CHANNEL: &str = "Chung";
+
 /// WebSocket close code sent when the session is revoked or signed out.
 pub const CLOSE_SESSION_REVOKED: u16 = 4401;
 
@@ -33,6 +40,9 @@ pub mod codes {
     pub const USER_NOT_FOUND: &str = "user_not_found";
     pub const CONVERSATION_NOT_FOUND: &str = "conversation_not_found";
     pub const MESSAGE_NOT_FOUND: &str = "message_not_found";
+    pub const TEAM_NOT_FOUND: &str = "team_not_found";
+    pub const CHANNEL_NOT_FOUND: &str = "channel_not_found";
+    pub const LAST_OWNER: &str = "last_owner";
     pub const ALREADY_EXISTS: &str = "already_exists";
     pub const VERSION_CONFLICT: &str = "version_conflict";
     pub const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
@@ -361,6 +371,15 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
     },
+    /// The team changed for this user: created, renamed, membership, role or channels (M6).
+    /// `role` is the recipient's own.
+    TeamUpserted {
+        team: Box<Team>,
+    },
+    /// The user is no longer in the team (M6).
+    TeamRemoved {
+        team_id: String,
+    },
     Error {
         code: String,
     },
@@ -491,4 +510,100 @@ pub struct ActivityItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnreadCount {
     pub count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamRole {
+    Owner,
+    Member,
+}
+
+/// A team as the signed-in user sees it (M6). `role` is the viewer's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub role: TeamRole,
+    pub member_count: u32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub user: User,
+    pub role: TeamRole,
+}
+
+/// `GET /teams/{id}`: the team and its members, owners first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamDetail {
+    #[serde(flatten)]
+    pub team: Team,
+    pub members: Vec<TeamMember>,
+}
+
+/// A team or channel name after trimming, if it is valid (`400 invalid_request` otherwise).
+pub fn clean_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && !name.contains('\0'))
+        .then_some(name)
+}
+
+/// `POST /teams` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTeam {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `PATCH /teams/{id}` body; at least one field. An empty `description` clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTeam {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `POST /teams/{id}/members` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddTeamMember {
+    pub user_id: String,
+    pub role: TeamRole,
+}
+
+/// `PATCH /teams/{id}/members/{user_id}` body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTeamMember {
+    pub role: TeamRole,
+}
+
+/// A channel the viewer can see. `id` is the id of its conversation (kind `channel`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub team_id: String,
+    pub name: String,
+    pub private: bool,
+    pub is_general: bool,
+}
+
+/// `POST /teams/{id}/channels` body. `member_ids` only matters for a private channel
+/// (the creator is always in it; every id must be a team member).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateChannel {
+    pub name: String,
+    #[serde(default)]
+    pub private: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_ids: Vec<String>,
+}
+
+/// `PATCH /channels/{id}` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateChannel {
+    pub name: String,
 }

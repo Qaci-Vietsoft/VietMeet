@@ -5,6 +5,7 @@ mod identity;
 mod rich;
 mod search;
 mod socket;
+mod teams;
 
 use axum::{
     Json, Router,
@@ -22,6 +23,10 @@ const INVALID_TOKEN: Error = Error(StatusCode::UNAUTHORIZED, codes::INVALID_TOKE
 const USER_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::USER_NOT_FOUND);
 const CONVERSATION_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::CONVERSATION_NOT_FOUND);
 const MESSAGE_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::MESSAGE_NOT_FOUND);
+const TEAM_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::TEAM_NOT_FOUND);
+const CHANNEL_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::CHANNEL_NOT_FOUND);
+const ALREADY_EXISTS: Error = Error(StatusCode::CONFLICT, codes::ALREADY_EXISTS);
+const LAST_OWNER: Error = Error(StatusCode::CONFLICT, codes::LAST_OWNER);
 const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, codes::FORBIDDEN);
 const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFLICT);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
@@ -60,6 +65,26 @@ pub(super) fn routes() -> Router<App> {
         .route("/activity/unread-count", get(activity::unread_count))
         .route("/activity/read-all", post(activity::read_all))
         .route("/activity/{id}/read", post(activity::read))
+        .route("/teams", get(teams::list).post(teams::create))
+        .route("/teams/{id}", get(teams::get).patch(teams::update))
+        .route("/teams/{id}/members", post(teams::add_member))
+        .route(
+            "/teams/{id}/members/{user_id}",
+            patch(teams::set_role).delete(teams::remove_member),
+        )
+        .route(
+            "/teams/{id}/channels",
+            get(teams::channels).post(teams::create_channel),
+        )
+        .route(
+            "/channels/{id}",
+            patch(teams::update_channel).delete(teams::delete_channel),
+        )
+        .route("/channels/{id}/members", post(teams::add_channel_members))
+        .route(
+            "/channels/{id}/members/{user_id}",
+            delete(teams::remove_channel_member),
+        )
         .route("/ws", get(socket::upgrade))
 }
 

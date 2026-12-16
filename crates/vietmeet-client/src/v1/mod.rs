@@ -83,6 +83,53 @@ pub trait V1Client: Send + Sync {
     async fn mark_activity_read(&self, token: &str, id: &str) -> Result<()>;
     /// `POST /activity/read-all`.
     async fn mark_all_activity_read(&self, token: &str) -> Result<()>;
+    /// `GET /teams`: the teams the caller is in.
+    async fn teams(&self, token: &str) -> Result<Vec<Team>>;
+    /// `POST /teams`: the caller becomes owner; the team starts with a `Chung` channel.
+    async fn create_team(&self, token: &str, request: CreateTeam) -> Result<TeamDetail>;
+    async fn team(&self, token: &str, id: &str) -> Result<TeamDetail>;
+    /// `PATCH /teams/{id}`: owners only (`forbidden`).
+    async fn update_team(&self, token: &str, id: &str, request: UpdateTeam) -> Result<TeamDetail>;
+    /// `POST /teams/{id}/members`: owners only; `already_exists` for a current member.
+    async fn add_team_member(
+        &self,
+        token: &str,
+        id: &str,
+        request: AddTeamMember,
+    ) -> Result<TeamMember>;
+    /// `PATCH /teams/{id}/members/{user_id}`: owners only; `last_owner` when demoting the last owner.
+    async fn set_team_role(
+        &self,
+        token: &str,
+        id: &str,
+        user_id: &str,
+        request: UpdateTeamMember,
+    ) -> Result<TeamMember>;
+    /// `DELETE /teams/{id}/members/{user_id}`: owners remove anyone, a member only themself
+    /// (`me` is the caller); `last_owner` for the last owner.
+    async fn remove_team_member(&self, token: &str, id: &str, user_id: &str) -> Result<()>;
+    /// `GET /teams/{id}/channels`: the channels the caller can see.
+    async fn team_channels(&self, token: &str, id: &str) -> Result<Vec<Channel>>;
+    /// `POST /teams/{id}/channels`: any team member; `already_exists` for a taken name.
+    async fn create_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: CreateChannel,
+    ) -> Result<Channel>;
+    /// `PATCH /channels/{id}`: rename (channel owner, or team owner for a standard channel).
+    async fn update_channel(
+        &self,
+        token: &str,
+        id: &str,
+        request: UpdateChannel,
+    ) -> Result<Channel>;
+    /// `DELETE /channels/{id}`: same rule as rename; the general channel cannot be deleted.
+    async fn delete_channel(&self, token: &str, id: &str) -> Result<()>;
+    /// `POST /channels/{id}/members`: private channels, by their owner, team members only.
+    async fn add_channel_members(&self, token: &str, id: &str, request: AddMembers) -> Result<()>;
+    /// `DELETE /channels/{id}/members/{user_id}`: private channels; `me` leaves.
+    async fn remove_channel_member(&self, token: &str, id: &str, user_id: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 
