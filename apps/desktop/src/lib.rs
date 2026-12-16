@@ -5,6 +5,7 @@ pub mod config;
 pub mod fonts;
 pub mod icons;
 pub mod media;
+pub mod sync;
 pub mod theme;
 pub mod views;
 pub mod widgets;

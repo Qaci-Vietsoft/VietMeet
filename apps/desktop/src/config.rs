@@ -13,8 +13,9 @@ pub struct Config {
     pub synthetic: bool,
     /// Screen development without a server (`VIETMEET_FAKE=1`).
     pub fake: bool,
-    /// Prefill and test automation: `VIETMEET_NAME`, `VIETMEET_ROOM`, `VIETMEET_AUTOJOIN`.
+    /// Prefill and test automation: `VIETMEET_NAME`, `VIETMEET_EMAIL`, `VIETMEET_ROOM`, `VIETMEET_AUTOJOIN`.
     pub name: Option<String>,
+    pub email: Option<String>,
     pub room: Option<String>,
     pub autojoin: AutoJoin,
     /// `VIETMEET_MIC_OFF=1`: start with the microphone muted.
@@ -78,6 +79,7 @@ impl Config {
             synthetic: flag("VIETMEET_SYNTHETIC_MEDIA"),
             fake: flag("VIETMEET_FAKE"),
             name: var("VIETMEET_NAME"),
+            email: var("VIETMEET_EMAIL"),
             room: var("VIETMEET_ROOM"),
             autojoin: AutoJoin::parse(var("VIETMEET_AUTOJOIN").as_deref()),
             mic_off: flag("VIETMEET_MIC_OFF"),
@@ -90,6 +92,7 @@ impl Config {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub name: String,
+    pub email: String,
     pub dark: Option<bool>,
     pub mic_off: bool,
     pub camera_off: bool,
@@ -106,6 +109,7 @@ impl Settings {
         let text = |key: &str| value[key].as_str().map(str::to_owned);
         Self {
             name: text("name").unwrap_or_default(),
+            email: text("email").unwrap_or_default(),
             dark: value["dark"].as_bool(),
             mic_off: value["mic_off"].as_bool().unwrap_or(false),
             camera_off: value["camera_off"].as_bool().unwrap_or(false),
@@ -117,6 +121,7 @@ impl Settings {
     pub fn save(&self, dir: &std::path::Path) {
         let value = json!({
             "name": self.name,
+            "email": self.email,
             "dark": self.dark,
             "mic_off": self.mic_off,
             "camera_off": self.camera_off,
@@ -148,6 +153,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vietmeet-settings-{}", std::process::id()));
         let settings = Settings {
             name: "Nguyễn Thị Ánh".into(),
+            email: "anh@vietsoft.vn".into(),
             dark: Some(true),
             mic_off: true,
             ..Default::default()

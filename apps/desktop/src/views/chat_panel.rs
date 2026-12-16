@@ -70,47 +70,56 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
-        let t = Tokens::of(ui);
-        // Read the IME state before the text field consumes this frame's events.
-        let may_send = ui.input(|i| self.ime.may_send(&i.events));
-        let enter = ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
-        let mut submit = false;
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - ds::TAP_TARGET - 8.0;
-            let response = egui::ScrollArea::vertical()
-                .id_salt("composer_scroll")
-                .max_height(120.0)
-                .max_width(width)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.draft)
-                            .hint_text(RichText::new("Nhắn tin…").color(t.muted_fg))
-                            .desired_rows(1)
-                            .desired_width(width - 24.0)
-                            .char_limit(MAX_CHARS)
-                            .margin(Margin::symmetric(12, 11))
-                            .min_size(vec2(width, ds::TAP_TARGET))
-                            .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
-                    )
-                })
-                .inner;
-            submit |= response.has_focus() && enter;
-            ui.add_enabled_ui(!self.draft.trim().is_empty(), |ui| {
-                if icon_button(ui, Icon::Send, "Gửi").clicked() {
-                    submit = true;
-                    response.request_focus();
-                }
-            });
-        });
-        if submit
-            && may_send
-            && !self.draft.trim().is_empty()
+        if ime_composer(ui, "composer_scroll", &mut self.draft, &mut self.ime)
             && let Some(chat) = &self.chat
         {
             chat.send(&self.draft);
             self.draft.clear();
         }
     }
+}
+
+/// Shared IME-safe multiline composer (Enter sends, Shift+Enter inserts newline).
+/// Returns `true` when a non-empty message should be submitted.
+pub(crate) fn ime_composer(
+    ui: &mut Ui,
+    id_salt: &str,
+    draft: &mut String,
+    ime: &mut crate::chat::ImeGuard,
+) -> bool {
+    let t = Tokens::of(ui);
+    // Read the IME state before the text field consumes this frame's events.
+    let may_send = ui.input(|i| ime.may_send(&i.events));
+    let enter = ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
+    let mut submit = false;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - ds::TAP_TARGET - 8.0).max(80.0);
+        let response = egui::ScrollArea::vertical()
+            .id_salt(id_salt)
+            .max_height(120.0)
+            .max_width(width)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(draft)
+                        .hint_text(RichText::new("Nhắn tin…").color(t.muted_fg))
+                        .desired_rows(1)
+                        .desired_width((width - 24.0).max(40.0))
+                        .char_limit(MAX_CHARS)
+                        .margin(Margin::symmetric(12, 11))
+                        .min_size(vec2(width, ds::TAP_TARGET))
+                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+                )
+            })
+            .inner;
+        submit |= response.has_focus() && enter;
+        ui.add_enabled_ui(!draft.trim().is_empty(), |ui| {
+            if icon_button(ui, Icon::Send, "Gửi").clicked() {
+                submit = true;
+                response.request_focus();
+            }
+        });
+    });
+    submit && may_send && !draft.trim().is_empty()
 }
 
 fn bubble(ui: &mut Ui, text: &str, mine: bool, pending: bool) {

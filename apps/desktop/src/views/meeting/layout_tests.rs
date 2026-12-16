@@ -67,6 +67,7 @@ fn open(size: egui::Vec2, scale: f32, room: Room) -> Harness<'static, Room> {
                         synthetic: true,
                         fake: true,
                         name: Some("Trần Văn Bình".into()),
+                        email: None,
                         room: None,
                         autojoin: AutoJoin::Off,
                         mic_off: false,

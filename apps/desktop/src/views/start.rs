@@ -10,6 +10,40 @@ use crate::widgets::{Tone, banner, card, primary_button, secondary_button, text_
 const WIDTH: f32 = 400.0;
 
 impl App {
+    /// PoC "Họp" start view embedded inside the Teams shell's Lịch tab (M1).
+    pub(crate) fn calendar_poc_pane(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(ds::GAP);
+            ui.vertical_centered(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                icons::paint_logo(ui.painter(), rect);
+                ui.label(
+                    RichText::new("Họp trực tuyến")
+                        .font(font_bold(ds::TEXT_H1))
+                        .color(t.heading),
+                );
+                ui.label(
+                    RichText::new("Tạo phòng họp mới hoặc vào phòng bằng mã")
+                        .font(font_regular(ds::TEXT_LABEL))
+                        .color(t.muted_fg),
+                );
+                ui.add_space(ds::GAP);
+                let side = ((ui.available_width() - WIDTH - 2.0 * ds::PAD_COMPACT) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(side);
+                    card()(&t).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(WIDTH);
+                            self.start_form(ui);
+                        });
+                    });
+                });
+            });
+            ui.add_space(ds::GAP);
+        });
+    }
+
     pub(crate) fn start_screen(&mut self, ui: &mut Ui) {
         let t = Tokens::of(ui);
         egui::CentralPanel::default()
