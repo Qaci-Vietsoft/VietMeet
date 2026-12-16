@@ -57,7 +57,18 @@ async fn send(
             body: body.into(),
             reply_to_id: None,
             thread_root_id,
-            mentions: body.split("@[").skip(1).filter_map(|mention| mention.split_once("](").map(|(_, rest)| rest.split_once(')').map(|(id, _)| id.to_owned()).unwrap_or_default())).filter(|id| !id.is_empty()).collect(),
+            mentions: body
+                .split("@[")
+                .skip(1)
+                .filter_map(|mention| {
+                    mention.split_once("](").map(|(_, rest)| {
+                        rest.split_once(')')
+                            .map(|(id, _)| id.to_owned())
+                            .unwrap_or_default()
+                    })
+                })
+                .filter(|id| !id.is_empty())
+                .collect(),
             attachments: vec![],
             announcement_headline: headline,
         },
@@ -1116,13 +1127,11 @@ async fn pin_an_https_link() {
         .json()
         .await
         .unwrap();
-    assert!(
-        links
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l["title"] == "Báo cáo" && l["url"] == "https://example.vn/bao-cao")
-    );
+    assert!(links
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["title"] == "Báo cáo" && l["url"] == "https://example.vn/bao-cao"));
 }
 
 /// Requirement: Pinned links
