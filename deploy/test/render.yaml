@@ -18,6 +18,8 @@ services:
         value: "1"
       - key: DATABASE_URL
         sync: false
+      - key: PGSSLROOTCERT
+        sync: false
       - key: LIVEKIT_PUBLIC_URL
         sync: false
       - key: LIVEKIT_API_KEY

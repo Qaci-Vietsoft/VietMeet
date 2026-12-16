@@ -15,8 +15,12 @@ jobs:
           persist-credentials: false
       - name: Request deployment of the tagged commit
         env:
-          RENDER_DEPLOY_HOOK: ${{ secrets.VIETMEET_TEST_DEPLOY_HOOK }}
+          RENDER_API_KEY: ${{ secrets.VIETMEET_TEST_RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.VIETMEET_TEST_RENDER_SERVICE_ID }}
         run: |
-          test -n "$RENDER_DEPLOY_HOOK"
-          curl --silent --fail --output /dev/null --max-time 30 \
-            --get --data-urlencode "ref=$(git rev-parse HEAD)" "$RENDER_DEPLOY_HOOK"
+          test -n "$RENDER_API_KEY"
+          [[ "$RENDER_SERVICE_ID" =~ ^srv-[a-z0-9]+$ ]]
+          payload="$(jq -cn --arg commitId "$(git rev-parse HEAD)" '{commitId: $commitId}')"
+          curl --silent --show-error --fail --output /dev/null --max-time 30 \
+            --header "Authorization: Bearer $RENDER_API_KEY" \
+            --json "$payload" "https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys"
