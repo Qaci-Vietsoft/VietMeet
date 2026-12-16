@@ -8,7 +8,7 @@ use vietmeet_client::v1::{Message, User};
 
 use crate::app::App;
 use crate::fonts::{font_bold, font_medium, font_regular};
-use crate::markdown::plain_mentions;
+use crate::markdown::plain_text;
 use crate::search::Source;
 use crate::sync::ChatStore;
 use crate::theme::{Tokens, ds};
@@ -107,11 +107,7 @@ impl App {
                     .and_then(|st| st.conversations.get(&m.conversation_id))
                     .map(|c| c.display_title(store.map_or("", |st| st.me.id.as_str())))
                     .unwrap_or_else(|| "Cuộc trò chuyện".to_owned());
-                let preview = format!(
-                    "{}: {}",
-                    m.author.display_name,
-                    plain_mentions(&one_line(&m.body))
-                );
+                let preview = format!("{}: {}", m.author.display_name, plain_text(&m.body));
                 if result_row(ui, &title, &preview, &format!("{title}, {preview}")).clicked() {
                     pick = Some(Pick::Message(Box::new(m.clone())));
                 }
@@ -137,15 +133,6 @@ fn group_header(ui: &mut Ui, text: &str) {
             .font(font_bold(ds::TEXT_BADGE))
             .color(t.muted_fg),
     );
-}
-
-/// First non-empty line, so Markdown blocks stay on one row.
-fn one_line(body: &str) -> String {
-    body.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .to_owned()
 }
 
 fn result_row(ui: &mut Ui, title: &str, subtitle: &str, label: &str) -> egui::Response {

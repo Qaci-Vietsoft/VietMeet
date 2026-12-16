@@ -578,14 +578,14 @@ fn picked_mention_keeps_the_composer_focused_at_the_end() {
 }
 
 #[test]
-fn search_preview_shows_a_mention_as_the_name_only() {
+fn search_preview_is_plain_text_with_mentions_as_names() {
     let mut harness = open_shell(vec2(1100.0, 720.0), true);
-    send_via_fake(&mut harness, "@[Linh Phạm](u-linh) xem báo cáo");
+    send_via_fake(&mut harness, "@[Linh Phạm](u-linh) xem **báo cáo** `v2`");
     harness.state_mut().app.as_mut().unwrap().search.open = true;
-    type_search(&mut harness, "xem bao cao");
+    type_search(&mut harness, "bao cao");
     assert!(
         harness
-            .query_by_label_contains(": @Linh Phạm xem báo cáo")
+            .query_by_label_contains(": @Linh Phạm xem báo cáo v2")
             .is_some()
     );
 }

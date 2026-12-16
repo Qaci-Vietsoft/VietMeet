@@ -484,7 +484,7 @@ impl App {
             mic_on: peer.mic_on,
             speaking: peer.speaking,
             video: peer.video.clone().filter(|_| peer.cam_on),
-            hand: hand(&peer.id),
+            hand: hand(room::participant_of(&peer.id)),
         }));
         tiles
     }

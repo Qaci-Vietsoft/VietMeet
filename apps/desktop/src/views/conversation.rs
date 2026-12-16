@@ -12,7 +12,7 @@ use crate::app::{App, ConversationTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::Icon;
 use crate::markdown::{
-    active_mention_query, extract_mentions, fold_vi, insert_mention, plain_mentions,
+    active_mention_query, extract_mentions, fold_vi, insert_mention, plain_mentions, plain_text,
     render_markdown,
 };
 use crate::sync::{ChatStore, ConversationState, PendingMessage, PendingState, SyncStatus};
@@ -308,10 +308,8 @@ impl App {
                                                     .font(font_bold(ds::TEXT_BADGE))
                                                     .color(t.heading),
                                             );
-                                            let excerpt: String = plain_mentions(&msg.body)
-                                                .chars()
-                                                .take(100)
-                                                .collect();
+                                            let excerpt: String =
+                                                plain_text(&msg.body).chars().take(100).collect();
                                             ui.label(
                                                 RichText::new(excerpt)
                                                     .font(font_regular(ds::TEXT_BADGE))
@@ -372,7 +370,7 @@ impl App {
                             let preview = if quote.deleted {
                                 "Tin nhắn đã bị xóa".to_owned()
                             } else {
-                                plain_mentions(&quote.excerpt)
+                                plain_text(&quote.excerpt)
                             };
                             ui.label(
                                 RichText::new(preview)
@@ -865,7 +863,7 @@ fn message_bubble(
                                     } else {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(plain_mentions(&quote.excerpt))
+                                                RichText::new(plain_text(&quote.excerpt))
                                                     .font(font_regular(ds::TEXT_BADGE))
                                                     .color(t.fg),
                                             )

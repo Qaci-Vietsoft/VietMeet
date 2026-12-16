@@ -9,7 +9,7 @@ use vietmeet_client::v1::{ActivityFilter, ActivityItem};
 use crate::activity::{self, FILTERS};
 use crate::app::{App, AppTab, ConversationTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
-use crate::markdown::plain_mentions;
+use crate::markdown::plain_text;
 use crate::sync::ChatStore;
 use crate::theme::{Tokens, ds};
 use crate::widgets::{elided, initials, secondary_button};
@@ -237,7 +237,7 @@ fn activity_row(ui: &mut Ui, item: &ActivityItem, chat: Option<&str>) -> egui::R
     let preview = if item.preview.is_empty() {
         "Tin nhắn không còn khả dụng".to_owned()
     } else {
-        plain_mentions(item.preview.lines().next().unwrap_or("").trim())
+        plain_text(&item.preview)
     };
     let g = elided(ui, &preview, font_regular(ds::TEXT_BADGE), t.fg, width);
     ui.painter().galley(pos2(left, rect.top() + 32.0), g, t.fg);

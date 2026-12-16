@@ -209,6 +209,12 @@ pub fn present(list: &[RoomParticipant]) -> Vec<&RoomParticipant> {
     people
 }
 
+/// The participant behind a LiveKit identity (`<participant id>:<device>`). The participant
+/// list and the hand queue use the bare participant id.
+pub fn participant_of(identity: &str) -> &str {
+    identity.split_once(':').map_or(identity, |(id, _)| id)
+}
+
 /// The raised-hand queue: earliest hand first.
 pub fn hand_queue(list: &[RoomParticipant]) -> Vec<&RoomParticipant> {
     let mut queue: Vec<&RoomParticipant> = list
