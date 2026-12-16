@@ -540,6 +540,57 @@ fn type_search(harness: &mut Harness<'static, ShellHarness>, query: &str) {
 }
 
 #[test]
+fn picked_mention_keeps_the_composer_focused_at_the_end() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_role(Role::MultilineTextInput).click();
+    harness.run_steps(2);
+    let type_text = |harness: &mut Harness<'static, ShellHarness>, text: &str| {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text(text.into()));
+        harness.run_steps(2);
+    };
+    for part in ["Chào ", "@", "Lin"] {
+        type_text(&mut harness, part);
+    }
+    assert_eq!(
+        harness.state().app.as_ref().unwrap().chat_draft,
+        "Chào @Lin",
+        "the field keeps focus while the suggestions are open"
+    );
+    // The panel takes a few frames to fit the shorter list.
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm  (linh@example.test)")
+        .click();
+    harness.run_steps(3);
+    type_text(&mut harness, "nhé");
+    let draft = &harness.state().app.as_ref().unwrap().chat_draft;
+    assert!(
+        draft.ends_with(") nhé"),
+        "typing should continue after the mention, got: {draft:?}"
+    );
+}
+
+#[test]
+fn search_preview_shows_a_mention_as_the_name_only() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    send_via_fake(&mut harness, "@[Linh Phạm](u-linh) xem báo cáo");
+    harness.state_mut().app.as_mut().unwrap().search.open = true;
+    type_search(&mut harness, "xem bao cao");
+    assert!(
+        harness
+            .query_by_label_contains(": @Linh Phạm xem báo cáo")
+            .is_some()
+    );
+}
+
+#[test]
 fn top_bar_search_panel_grows_to_show_a_whole_result() {
     let mut harness = open_shell(vec2(1100.0, 720.0), true);
     send_via_fake(&mut harness, "Biên bản họp tuần này");
@@ -1135,7 +1186,8 @@ fn notes_save_keeps_the_old_version_and_a_stale_save_conflicts() {
             .block_on(api.put_note(&token, &channel, "Của người khác", 1))
             .unwrap();
     }
-    harness.run_steps(2);
+    // The newer-version warning moves "Lưu" down: wait for it before clicking.
+    settle(&mut harness, |a| a.posts.note_outdated());
     harness.get_by_role_and_label(Role::Button, "Lưu").click();
     settle(&mut harness, |a| a.posts.note_conflict.is_some());
     harness.get_by_label("Ghi chú đã được người khác cập nhật.");

@@ -44,7 +44,9 @@
 - A message hit older than the loaded window does not scroll (the conversation pane has no "load around message" yet).
 - "Tệp" (files) group is not shown; arrives with M13.
 - Real offline search through `App` is covered by FTS unit tests and a headless test of the device note; there is no headless test that flips the sync status to offline.
-- Flaky under full-suite load: `shell_tests::notes_save_keeps_the_old_version_and_a_stale_save_conflicts` (timing; passes on the next run). A test that waits on the store must call `run_steps` again before its next click.
+- A headless test that waits for an async change must call `run_steps` again before its next click: the layout may have moved.
+- A picked mention stays as `@[Tên](user_id)` in the composer and the edit box; previews show `@Tên` (`markdown::plain_mentions`).
+- Channel conversations are also listed under Trò chuyện (they come from `GET /conversations`); whether they should be is a product question.
 
 ## Test commands
 ```sh

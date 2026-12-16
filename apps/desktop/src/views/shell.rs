@@ -8,6 +8,7 @@ use eframe::egui::{
 use crate::app::{App, AppTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::{self, Icon};
+use crate::markdown::plain_mentions;
 use crate::sync::{ChatStore, ConversationState};
 use crate::theme::{Tokens, ds};
 use crate::widgets::{elided, icon_button, initials, primary_button, secondary_button};
@@ -526,9 +527,9 @@ fn chat_list_row(
         Some(m) if m.deleted => "Tin nhắn đã bị xóa".to_owned(),
         Some(m) => {
             if conv.summary.kind == vietmeet_client::v1::ConversationKind::Group {
-                format!("{}: {}", m.author.display_name, m.excerpt)
+                format!("{}: {}", m.author.display_name, plain_mentions(&m.excerpt))
             } else {
-                m.excerpt.clone()
+                plain_mentions(&m.excerpt)
             }
         }
         None => "Chưa có tin nhắn".to_owned(),

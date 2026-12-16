@@ -49,8 +49,13 @@ impl App {
             }))
             .show_separator_line(false)
             .show(ui, |ui| {
-                if ime_composer(ui, "meeting_conv_scroll", &mut self.draft, &mut self.ime)
-                    && let Some(sync) = &self.sync
+                if ime_composer(
+                    ui,
+                    "meeting_conv_scroll",
+                    &mut self.draft,
+                    &mut self.ime,
+                    false,
+                ) && let Some(sync) = &self.sync
                 {
                     sync.send(conv_id, &self.draft);
                     self.draft.clear();
@@ -125,6 +130,7 @@ pub(crate) fn ime_composer(
     id_salt: &str,
     draft: &mut String,
     ime: &mut crate::chat::ImeGuard,
+    focus_end: bool,
 ) -> bool {
     let t = Tokens::of(ui);
     // Read the IME state before the text field consumes this frame's events.
@@ -140,6 +146,8 @@ pub(crate) fn ime_composer(
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(draft)
+                        // Fixed, so a popup drawn above the field does not move focus off it.
+                        .id(egui::Id::unique((id_salt, "text")))
                         .hint_text(RichText::new("Nhắn tin…").color(t.muted_fg))
                         .desired_rows(1)
                         .desired_width((width - 24.0).max(40.0))
@@ -150,6 +158,16 @@ pub(crate) fn ime_composer(
                 )
             })
             .inner;
+        // Text was added from outside the field: keep typing after it.
+        if focus_end {
+            response.request_focus();
+            let mut state = egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+            let end = egui::text::CCursor::new(draft.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            egui::TextEdit::store_state(ui.ctx(), response.id, state);
+        }
         submit |= response.has_focus() && enter;
         ui.add_enabled_ui(!draft.trim().is_empty(), |ui| {
             if icon_button(ui, Icon::Send, "Gửi").clicked() {

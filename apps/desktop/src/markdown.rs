@@ -759,6 +759,35 @@ pub fn extract_mentions(body: &str) -> Vec<String> {
     ids
 }
 
+/// `@[Tên](user_id)` as `@Tên`, for one-line previews that show text without Markdown.
+/// Excerpts are cut to a fixed length, so a token cut inside its id is shortened too.
+pub fn plain_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("@[") {
+        out.push_str(&rest[..start]);
+        let token = &rest[start + 2..];
+        let Some((name, after)) = token
+            .split_once("](")
+            .filter(|(name, _)| !name.contains(['[', '\n']))
+        else {
+            out.push_str("@[");
+            rest = token;
+            continue;
+        };
+        out.push('@');
+        out.push_str(name);
+        let id_end = after.find(|c: char| c == ')' || c.is_whitespace());
+        rest = match id_end {
+            Some(end) if after[end..].starts_with(')') => &after[end + 1..],
+            Some(end) => &after[end..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Find an active `@query` at the end of `draft` for the `@` suggestion popup.
 /// Returns `(start_byte_of_at, query_without_at)`.
 pub fn active_mention_query(draft: &str) -> Option<(usize, &str)> {
@@ -972,6 +1001,16 @@ mod tests {
             })
             .collect();
         assert!(plain.contains("@Người Ngoài"), "got plain text: {plain:?}");
+    }
+
+    #[test]
+    fn previews_show_mentions_as_names() {
+        assert_eq!(
+            plain_mentions("Nhờ @[Linh Trần](u-linh) và @[Đức](u-duc) xem"),
+            "Nhờ @Linh Trần và @Đức xem"
+        );
+        assert_eq!(plain_mentions("@[Linh](00000000-00"), "@Linh");
+        assert_eq!(plain_mentions("a@[b] và [c](d)"), "a@[b] và [c](d)");
     }
 
     #[test]

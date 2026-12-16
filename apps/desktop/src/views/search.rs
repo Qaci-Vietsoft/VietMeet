@@ -8,6 +8,7 @@ use vietmeet_client::v1::{Message, User};
 
 use crate::app::App;
 use crate::fonts::{font_bold, font_medium, font_regular};
+use crate::markdown::plain_mentions;
 use crate::search::Source;
 use crate::sync::ChatStore;
 use crate::theme::{Tokens, ds};
@@ -106,7 +107,11 @@ impl App {
                     .and_then(|st| st.conversations.get(&m.conversation_id))
                     .map(|c| c.display_title(store.map_or("", |st| st.me.id.as_str())))
                     .unwrap_or_else(|| "Cuộc trò chuyện".to_owned());
-                let preview = format!("{}: {}", m.author.display_name, one_line(&m.body));
+                let preview = format!(
+                    "{}: {}",
+                    m.author.display_name,
+                    plain_mentions(&one_line(&m.body))
+                );
                 if result_row(ui, &title, &preview, &format!("{title}, {preview}")).clicked() {
                     pick = Some(Pick::Message(Box::new(m.clone())));
                 }
