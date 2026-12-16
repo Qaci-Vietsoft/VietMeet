@@ -75,6 +75,14 @@ pub trait V1Client: Send + Sync {
     /// `GET /search`: only chats the caller is a member of. `q` is at least
     /// [`MIN_SEARCH_CHARS`] characters after trimming (`invalid_request` otherwise).
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
+    /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.
+    async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>>;
+    /// `GET /activity/unread-count`.
+    async fn activity_unread_count(&self, token: &str) -> Result<UnreadCount>;
+    /// `POST /activity/{id}/read`: idempotent; `not_found` for an item of someone else.
+    async fn mark_activity_read(&self, token: &str, id: &str) -> Result<()>;
+    /// `POST /activity/read-all`.
+    async fn mark_all_activity_read(&self, token: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

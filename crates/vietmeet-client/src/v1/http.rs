@@ -291,6 +291,26 @@ impl V1Client for HttpV1Client {
         json(self.request(Method::GET, &["search"], token)?.query(&query)).await
     }
 
+    async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>> {
+        json(
+            self.request(Method::GET, &["activity"], token)?
+                .query(&query),
+        )
+        .await
+    }
+
+    async fn activity_unread_count(&self, token: &str) -> Result<UnreadCount> {
+        json(self.request(Method::GET, &["activity", "unread-count"], token)?).await
+    }
+
+    async fn mark_activity_read(&self, token: &str, id: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["activity", id, "read"], token)?).await
+    }
+
+    async fn mark_all_activity_read(&self, token: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["activity", "read-all"], token)?).await
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut url = self.url(&["ws"]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };

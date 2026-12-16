@@ -350,6 +350,17 @@ pub enum ServerEvent {
         conversation_id: String,
         read_seq: u64,
     },
+    /// A new Activity item for the signed-in user (M5).
+    ActivityCreated {
+        item: Box<ActivityItem>,
+    },
+    /// Items marked read, from any device of the user (M5): `ids`, or `all` for read-all.
+    ActivityRead {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
     Error {
         code: String,
     },
@@ -411,4 +422,73 @@ pub struct SearchResults {
     pub messages: Vec<SearchHit>,
     pub people: Vec<User>,
     pub files: Vec<FileSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Mention,
+    Reply,
+    Reaction,
+    MissedCall,
+    FileComment,
+    MeetingInvite,
+    MeetingChanged,
+}
+
+/// `filter` of `GET /activity`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityFilter {
+    #[default]
+    All,
+    Unread,
+    Mentions,
+    Replies,
+    Reactions,
+    MissedCalls,
+}
+
+impl ActivityFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Unread => "unread",
+            Self::Mentions => "mentions",
+            Self::Replies => "replies",
+            Self::Reactions => "reactions",
+            Self::MissedCalls => "missed_calls",
+        }
+    }
+}
+
+/// `GET /activity` query. `before` is the id of the last item of the previous page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityQuery {
+    pub filter: Option<ActivityFilter>,
+    pub before: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// One entry of the Activity feed, newest first. `preview` is the start of the message
+/// (empty once it is deleted or the user left the chat); `emoji` is set for reactions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityItem {
+    pub id: String,
+    pub kind: ActivityKind,
+    pub actor: UserRef,
+    pub conversation_id: Option<String>,
+    pub message_id: Option<String>,
+    pub file_id: Option<String>,
+    pub call_id: Option<String>,
+    pub meeting_code: Option<String>,
+    pub emoji: Option<String>,
+    pub preview: String,
+    pub read: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadCount {
+    pub count: u64,
 }

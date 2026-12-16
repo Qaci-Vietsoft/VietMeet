@@ -811,6 +811,8 @@ async fn handle_server_event(
                 .update_read_seq(&conversation_id, read_seq);
             repaint();
         }
+        // Activity UI arrives with task 5.3.
+        ServerEvent::ActivityCreated { .. } | ServerEvent::ActivityRead { .. } => {}
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }

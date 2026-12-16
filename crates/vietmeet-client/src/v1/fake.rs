@@ -20,6 +20,8 @@ struct Fixture {
     sessions: HashMap<String, String>,
     rooms: HashMap<String, Room>,
     channels: HashMap<String, broadcast::Sender<FixturePush>>,
+    /// Activity feed rows as `(recipient user id, item)`, oldest first.
+    activity: Vec<(String, ActivityItem)>,
     next_id: u64,
 }
 
@@ -45,6 +47,7 @@ impl Default for FakeV1Client {
             sessions: HashMap::new(),
             rooms: HashMap::new(),
             channels: HashMap::new(),
+            activity: Vec::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -101,6 +104,60 @@ impl Fixture {
         self.users
             .get(id)
             .ok_or_else(|| error(codes::USER_NOT_FOUND))
+    }
+
+    /// Add an Activity item for `user` unless they are the actor, and push it to their devices.
+    fn notify(
+        &mut self,
+        user: &str,
+        kind: ActivityKind,
+        actor: &UserRef,
+        source: &Message,
+        emoji: Option<&str>,
+    ) {
+        if user == actor.id {
+            return;
+        }
+        if kind == ActivityKind::Reaction
+            && self.activity.iter().any(|(owner, item)| {
+                owner == user
+                    && item.kind == kind
+                    && item.actor.id == actor.id
+                    && item.message_id.as_deref() == Some(&source.id)
+                    && item.emoji.as_deref() == emoji
+            })
+        {
+            return;
+        }
+        let item = ActivityItem {
+            id: self.next_id(),
+            kind,
+            actor: actor.clone(),
+            conversation_id: Some(source.conversation_id.clone()),
+            message_id: Some(source.id.clone()),
+            file_id: None,
+            call_id: None,
+            meeting_code: None,
+            emoji: emoji.map(str::to_owned),
+            preview: source.body.chars().take(160).collect(),
+            read: false,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        self.activity.push((user.to_owned(), item.clone()));
+        self.publish(
+            user,
+            FixturePush::Event(ServerEvent::ActivityCreated {
+                item: Box::new(item),
+            }),
+        );
+    }
+
+    fn set_preview(&mut self, message_id: &str, body: &str) {
+        for (_, item) in &mut self.activity {
+            if item.message_id.as_deref() == Some(message_id) {
+                item.preview = body.chars().take(160).collect();
+            }
+        }
     }
 
     fn publish(&self, user: &str, push: FixturePush) {
@@ -283,6 +340,16 @@ impl FakeV1Client {
         }
         let after = room.events.len();
         let activity = room.activity;
+        let target = room
+            .messages
+            .iter()
+            .find(|message| message.id == message_id)
+            .cloned()
+            .expect("found by message_room");
+        let actor = UserRef {
+            id: user.clone(),
+            display_name: String::new(),
+        };
         room.add(
             activity,
             ConversationEvent::ReactionChanged {
@@ -292,7 +359,21 @@ impl FakeV1Client {
                 added,
             },
         );
+        let owner_present = room.members.contains_key(&target.author.id);
         state.publish_events(&room_id, after, false);
+        if added && owner_present {
+            let actor = UserRef {
+                display_name: state.users[&actor.id].display_name.clone(),
+                ..actor
+            };
+            state.notify(
+                &target.author.id,
+                ActivityKind::Reaction,
+                &actor,
+                &target,
+                Some(emoji),
+            );
+        }
         Ok(())
     }
 
@@ -657,6 +738,11 @@ impl V1Client for FakeV1Client {
             .collect();
         mentions.sort();
         mentions.dedup();
+        let mentioned = mentions.clone();
+        let reply_author = reply_to
+            .as_ref()
+            .map(|quote| quote.author.id.clone())
+            .filter(|author| room.members.contains_key(author));
         let message_id = state.next_id();
         let activity = state.next_id;
         let room = state.room_mut(&user.id, id)?;
@@ -692,6 +778,25 @@ impl V1Client for FakeV1Client {
         );
         let view = room.view(&message, &user.id);
         state.publish_events(id, after, false);
+        // A mention wins over a reply for the same person.
+        for target in &mentioned {
+            state.notify(
+                target,
+                ActivityKind::Mention,
+                &message.author,
+                &message,
+                None,
+            );
+        }
+        if let Some(author) = reply_author.filter(|author| !mentioned.contains(author)) {
+            state.notify(
+                &author,
+                ActivityKind::Reply,
+                &message.author,
+                &message,
+                None,
+            );
+        }
         Ok(view)
     }
 
@@ -777,11 +882,12 @@ impl V1Client for FakeV1Client {
                 activity,
                 ConversationEvent::MessageEdited {
                     message_id: message_id.into(),
-                    body: request.body,
+                    body: request.body.clone(),
                     edited_at,
                 },
             );
             state.publish_events(&room_id, after, false);
+            state.set_preview(message_id, &request.body);
         }
         let room = state.room(&user, &room_id)?;
         Ok(room.view(&room.messages[at], &user))
@@ -819,6 +925,111 @@ impl V1Client for FakeV1Client {
             },
         );
         state.publish_events(&room_id, after, false);
+        state.set_preview(message_id, "");
+        Ok(())
+    }
+
+    async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let mut items: Vec<&ActivityItem> = state
+            .activity
+            .iter()
+            .filter(|(owner, _)| owner == user)
+            .map(|(_, item)| item)
+            .collect();
+        items.reverse();
+        if let Some(before) = &query.before {
+            let at = items
+                .iter()
+                .position(|item| item.id == *before)
+                .ok_or_else(|| error(codes::INVALID_REQUEST))?;
+            items.drain(..=at);
+        }
+        let wanted = match query.filter.unwrap_or_default() {
+            ActivityFilter::All => None,
+            ActivityFilter::Unread => None,
+            ActivityFilter::Mentions => Some(ActivityKind::Mention),
+            ActivityFilter::Replies => Some(ActivityKind::Reply),
+            ActivityFilter::Reactions => Some(ActivityKind::Reaction),
+            ActivityFilter::MissedCalls => Some(ActivityKind::MissedCall),
+        };
+        let unread = query.filter == Some(ActivityFilter::Unread);
+        Ok(items
+            .into_iter()
+            .filter(|item| wanted.is_none_or(|kind| item.kind == kind) && (!unread || !item.read))
+            .take(limit(query.limit))
+            .map(|item| {
+                let mut item = item.clone();
+                let member = item.conversation_id.as_ref().is_none_or(|id| {
+                    state
+                        .rooms
+                        .get(id)
+                        .is_some_and(|room| room.members.contains_key(user))
+                });
+                if !member {
+                    item.preview.clear();
+                }
+                item
+            })
+            .collect())
+    }
+
+    async fn activity_unread_count(&self, token: &str) -> Result<UnreadCount> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let count = state
+            .activity
+            .iter()
+            .filter(|(owner, item)| owner == user && !item.read)
+            .count();
+        Ok(UnreadCount {
+            count: count as u64,
+        })
+    }
+
+    async fn mark_activity_read(&self, token: &str, id: &str) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let (_, item) = state
+            .activity
+            .iter_mut()
+            .find(|(owner, item)| *owner == user && item.id == id)
+            .ok_or_else(|| error(codes::NOT_FOUND))?;
+        if !item.read {
+            item.read = true;
+            state.publish(
+                &user,
+                FixturePush::Event(ServerEvent::ActivityRead {
+                    ids: vec![id.into()],
+                    all: false,
+                }),
+            );
+        }
+        Ok(())
+    }
+
+    async fn mark_all_activity_read(&self, token: &str) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let mut changed = false;
+        for (_, item) in state
+            .activity
+            .iter_mut()
+            .filter(|(owner, _)| *owner == user)
+        {
+            changed |= !item.read;
+            item.read = true;
+        }
+        if changed {
+            state.publish(
+                &user,
+                FixturePush::Event(ServerEvent::ActivityRead {
+                    ids: Vec::new(),
+                    all: true,
+                }),
+            );
+        }
         Ok(())
     }
 

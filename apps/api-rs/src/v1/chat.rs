@@ -12,7 +12,7 @@ use vietmeet_core::v1::*;
 
 use super::{
     Body, CONVERSATION_NOT_FOUND, FORBIDDEN, INVALID_TOKEN, LIMIT_REACHED, Params, USER_NOT_FOUND,
-    cursor,
+    activity, cursor,
     identity::{Auth, find_user},
     limit, parse_id,
     socket::{Hub, Push},
@@ -659,7 +659,7 @@ pub(super) async fn send(
     .bind(seq)
     .bind(auth.user_id)
     .bind(request.client_id)
-    .bind(request.body)
+    .bind(&request.body)
     .bind(reply_to)
     .fetch_one(&mut *tx)
     .await?;
@@ -671,6 +671,42 @@ pub(super) async fn send(
     .bind(&mentions)
     .execute(&mut *tx)
     .await?;
+    // Activity: a mention wins over a reply for the same person; never for the author.
+    let mut items: Vec<activity::New> = mentions
+        .iter()
+        .map(|&user| activity::New {
+            user,
+            kind: ActivityKind::Mention,
+            actor: auth.user_id,
+            conversation: id,
+            message: message_id,
+            emoji: None,
+            body: &request.body,
+        })
+        .collect();
+    if let Some(reply) = reply_to {
+        let replied: Option<Uuid> = sqlx::query_scalar(
+            "SELECT m.author_id FROM chat.messages m
+             JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+                 AND cm.user_id = m.author_id AND cm.left_at IS NULL
+             WHERE m.id = $1",
+        )
+        .bind(reply)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(user) = replied.filter(|user| !mentions.contains(user)) {
+            items.push(activity::New {
+                user,
+                kind: ActivityKind::Reply,
+                actor: auth.user_id,
+                conversation: id,
+                message: message_id,
+                emoji: None,
+                body: &request.body,
+            });
+        }
+    }
+    let notifications = activity::create(&mut tx, items).await?;
     let message = load_message(&mut tx, auth.user_id, id, message_id).await?;
     // The stored event is the same for every member, so `mine` stays false in it.
     let shared = load_message(&mut tx, Uuid::nil(), id, message_id).await?;
@@ -686,6 +722,7 @@ pub(super) async fn send(
     let members = active_members(&mut tx, id).await?;
     tx.commit().await?;
     fan_out(&app, members, event);
+    activity::publish(&app, notifications);
     Ok((StatusCode::CREATED, Json(message)))
 }
 

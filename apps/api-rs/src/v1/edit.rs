@@ -7,7 +7,7 @@ use axum::{
 use vietmeet_core::v1::*;
 
 use super::{
-    Body, FORBIDDEN, MESSAGE_NOT_FOUND, VERSION_CONFLICT,
+    Body, FORBIDDEN, MESSAGE_NOT_FOUND, VERSION_CONFLICT, activity,
     chat::{active_members, begin_write, fan_out, load_message, record_quiet},
     identity::Auth,
     parse_id,
@@ -48,6 +48,7 @@ pub(super) async fn edit(
         // Saving the same text is not an edit.
         return Ok(Json(message));
     }
+    activity::set_preview(&mut tx, message_id, &request.body).await?;
     let edited_at = message.edited_at.clone().ok_or(Error::INTERNAL)?;
     let event = record_quiet(
         &mut tx,
@@ -89,6 +90,7 @@ pub(super) async fn delete(
             .execute(&mut *tx)
             .await?;
     }
+    activity::set_preview(&mut tx, message_id, "").await?;
     // The stored events must not keep the text: catch-up would hand it out again.
     sqlx::query(
         "UPDATE conversation_events SET payload = jsonb_set(payload, '{message}',

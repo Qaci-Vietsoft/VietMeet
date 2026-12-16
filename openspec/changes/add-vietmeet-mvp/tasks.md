@@ -38,7 +38,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 5. M5 — Activity (9.2)
 
 - [ ] 5.1 T: scenario tests for Activity feed, Open the source, Activity filters, Activity read state
-- [ ] 5.2 B: activity table, creation in source transactions, endpoints, events; integration tests
+- [x] 5.2 B: activity table, creation in source transactions, endpoints, events; integration tests
 - [ ] 5.3 F: Activity tab, filters, badge, navigation; unit tests
 
 ## 6. M6 — Teams and channels (9.4)
