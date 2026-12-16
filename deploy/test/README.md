@@ -2,7 +2,7 @@
 
 Render Free tại Singapore dùng `infra/Dockerfile`, cổng 10000 và `/healthz`. Cấu hình mẫu là `deploy/test/render.yaml`. Đặt `DATABASE_URL` từ Session pooler của dự án Supabase Free riêng `vietmeet-test` với `sslmode=verify-full`. API tự chạy migration khi khởi động. Đặt `LIVEKIT_PUBLIC_URL` (WSS), `LIVEKIT_API_KEY` và `LIVEKIT_API_SECRET` trong Render.
 
-Tắt tự động triển khai trong Render. Đặt deploy hook riêng của dịch vụ vào Actions secret `VIETMEET_TEST_DEPLOY_HOOK` và URL HTTPS vào repository variable `VIETMEET_TEST_API_URL`. Workflow dùng SHA của tag `v*`. Lịch ping mỗi 10 phút hoạt động khi workflow có trên nhánh mặc định. Render có thể ngủ nếu Actions chạy trễ.
+Tắt tự động triển khai trong Render. Đặt deploy hook riêng của dịch vụ vào Actions secret `VIETMEET_TEST_DEPLOY_HOOK` và URL HTTPS vào repository variable `VIETMEET_TEST_API_URL`. Workflow dùng SHA của tag `v*`. Chỉ đặt `VIETMEET_TEST_KEEP_ALIVE=1` khi VietMeet có workspace Render riêng. Render chia sẻ 750 giờ miễn phí/tháng giữa các dịch vụ trong cùng workspace. Lịch ping mỗi 10 phút cần workflow trên nhánh mặc định. Render có thể ngủ nếu Actions chạy trễ.
 
 ## Terminal — phát hành bản đã duyệt
 
@@ -16,7 +16,7 @@ git push origin refs/tags/v0.1.0-test.1
 ## Terminal — kiểm tra HTTPS
 
 ```sh
-api_url="$(gh variable get VIETMEET_TEST_API_URL)"
+api_url="$(gh api repos/{owner}/{repo}/actions/variables/VIETMEET_TEST_API_URL --jq .value)"
 curl --fail --silent --show-error "$api_url/healthz"
 curl --silent --output /dev/null --write-out '%{http_code}\n' \
   --json '{}' "$api_url/api/v1/auth/dev" # 404

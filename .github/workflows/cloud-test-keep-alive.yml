@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   ping:
-    if: vars.VIETMEET_TEST_API_URL != ''
+    if: vars.VIETMEET_TEST_KEEP_ALIVE == '1' && vars.VIETMEET_TEST_API_URL != ''
     runs-on: ubuntu-latest
     steps:
       - env:
