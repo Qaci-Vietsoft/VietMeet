@@ -536,6 +536,29 @@ fn type_search(harness: &mut Harness<'static, ShellHarness>, query: &str) {
 }
 
 #[test]
+fn top_bar_search_panel_grows_to_show_a_whole_result() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    send_via_fake(&mut harness, "Biên bản họp tuần này");
+    // The panel first appears with the one-line "searching" state.
+    let app = harness.state_mut().app.as_mut().unwrap();
+    app.search.open = true;
+    app.search.loading = true;
+    harness.run_steps(3);
+    type_search(&mut harness, "bien ban hop");
+    let panel = harness
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("shell_search_results")))
+        .expect("search panel");
+    let row = harness
+        .get_by_label_contains(": Biên bản họp tuần này")
+        .rect();
+    assert!(
+        row.bottom() <= panel.bottom(),
+        "result row {row:?} is cut off by the panel {panel:?}"
+    );
+}
+
+#[test]
 fn top_bar_search_finds_unaccented_message_online_and_opens_it() {
     let mut harness = open_shell(vec2(1100.0, 720.0), true);
     send_via_fake(&mut harness, "Biên bản họp tuần này");
