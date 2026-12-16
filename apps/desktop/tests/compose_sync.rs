@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use desktop::app::App;
-use desktop::config::{AutoJoin, Config};
+use desktop::config::Config;
 use desktop::sync::SyncStatus;
 use eframe::egui::vec2;
 use egui_kittest::Harness;
@@ -26,8 +26,6 @@ fn desktop_config(tag: &str, name: &str, email: &str) -> Config {
         fake: false,
         name: Some(name.into()),
         email: Some(email.into()),
-        room: None,
-        autojoin: AutoJoin::Off,
         mic_off: false,
         dark: Some(false),
     }

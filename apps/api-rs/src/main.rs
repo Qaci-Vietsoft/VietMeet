@@ -64,7 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_owned();
     let pool = PgPool::connect(&env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&pool).await?;
-    let mut app = Router::new()
+    let app = Router::new()
         .nest("/api/v1", v1::routes())
         .route("/healthz", get(|| async { "ok" }))
         .with_state(App {

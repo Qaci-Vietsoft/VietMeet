@@ -2,18 +2,18 @@
 use eframe::egui::{self, Key, KeyboardShortcut, Margin, Modifiers, RichText, Ui, vec2};
 
 use crate::app::App;
-use crate::chat::{ChatView, MAX_CHARS};
+use crate::chat::MAX_CHARS;
 use crate::fonts::{font_bold, font_medium};
 use crate::icons::Icon;
 use crate::theme::{Tokens, ds};
-use crate::widgets::{Tone, banner, icon_button};
+use crate::widgets::icon_button;
 
 impl App {
-    /// The meeting's conversation (M8), once the server has made it and sync has it.
-    fn meeting_conversation(&self) -> Option<String> {
-        let id = self.meeting.as_ref()?.conversation_id.clone()?;
+    /// The meeting's conversation (M8), once sync has it.
+    pub(crate) fn meeting_conversation(&self) -> Option<String> {
+        let id = &self.meeting.as_ref()?.conversation_id;
         let store = self.sync.as_ref()?.snapshot();
-        store.conversations.contains_key(&id).then_some(id)
+        store.conversations.contains_key(id).then(|| id.clone())
     }
 
     /// Meeting chat on the meeting's conversation: same messages as the Chat tab, so the
@@ -97,7 +97,7 @@ impl App {
             });
     }
 
-    pub(crate) fn chat_panel(&mut self, ui: &mut Ui, chat: &ChatView) {
+    pub(crate) fn chat_panel(&mut self, ui: &mut Ui) {
         if let Some(conv_id) = self.meeting_conversation() {
             self.meeting_conversation_panel(ui, &conv_id);
             return;
@@ -116,58 +116,7 @@ impl App {
             });
         });
         ui.separator();
-
-        egui::Panel::bottom("composer")
-            .frame(egui::Frame::new().inner_margin(Margin {
-                top: 8,
-                ..Margin::ZERO
-            }))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                if let Some(error) = chat.error {
-                    banner(ui, Tone::Error, error);
-                }
-                self.composer(ui);
-            });
-
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                if chat.messages.is_empty() && chat.pending.is_empty() {
-                    ui.label(RichText::new("Chưa có tin nhắn.").color(t.muted_fg));
-                }
-                let mut previous = None;
-                for message in &chat.messages {
-                    let mine = message.participant_id == self.participant_id;
-                    if previous != Some(&message.participant_id) {
-                        ui.add_space(4.0);
-                        let name = if mine { "Bạn" } else { &message.display_name };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(font_medium(ds::TEXT_BADGE))
-                                    .color(t.muted_fg),
-                            )
-                            .truncate(),
-                        );
-                    }
-                    previous = Some(&message.participant_id);
-                    bubble(ui, &message.text, mine, false);
-                }
-                for (_, text) in &chat.pending {
-                    bubble(ui, text, true, true);
-                }
-            });
-    }
-
-    fn composer(&mut self, ui: &mut Ui) {
-        if ime_composer(ui, "composer_scroll", &mut self.draft, &mut self.ime)
-            && let Some(chat) = &self.chat
-        {
-            chat.send(&self.draft);
-            self.draft.clear();
-        }
+        ui.label(RichText::new("Đang tải cuộc trò chuyện…").color(t.muted_fg));
     }
 }
 

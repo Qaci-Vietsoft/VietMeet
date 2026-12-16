@@ -2,7 +2,6 @@
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
-use crate::chat::ChatView;
 use crate::fonts::{font_bold, font_medium};
 use crate::icons::{self, Icon};
 use crate::media::{
@@ -11,6 +10,7 @@ use crate::media::{
     session::{Command, Quality, Status, View},
 };
 use crate::room::{self, Layout, Menu};
+use crate::sync::SyncStatus;
 use crate::theme::{Tokens, ds};
 use crate::widgets::{
     Tone, ToolStyle, banner, elided, icon_button, paint_contain, paint_cover, paint_initials,
@@ -66,16 +66,29 @@ impl App {
             self.leave();
             return;
         };
-        let chat = self.chat.as_ref().map(|c| c.view()).unwrap_or_default();
-        self.meeting_layout(ui, &view, &chat);
+        // Meeting chat runs on the sync socket.
+        let chat_online = self
+            .sync
+            .as_ref()
+            .is_none_or(|s| s.snapshot().status == SyncStatus::Online);
+        self.meeting_layout(ui, &view, chat_online);
     }
 
-    fn meeting_layout(&mut self, ui: &mut Ui, view: &View, chat: &ChatView) {
+    fn meeting_layout(&mut self, ui: &mut Ui, view: &View, chat_online: bool) {
         let t = Tokens::of(ui);
         let compact = compact(ui.ctx());
-        if self.show_chat {
-            self.read_messages = chat.messages.len();
-        }
+        let unread = self
+            .sync
+            .as_ref()
+            .zip(self.meeting.as_ref())
+            .and_then(|(sync, m)| {
+                let store = sync.snapshot();
+                store
+                    .conversations
+                    .get(&m.conversation_id)
+                    .map(|c| c.unread_count() as usize)
+            })
+            .unwrap_or(0);
 
         egui::Panel::top("meeting_header")
             .exact_size(ds::TOPBAR_HEIGHT)
@@ -84,12 +97,11 @@ impl App {
                     .fill(t.card)
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
-            .show(ui, |ui| self.header(ui, view, chat.online));
+            .show(ui, |ui| self.header(ui, view, chat_online));
         egui::Panel::bottom("meeting_toolbar")
             .exact_size(tool_size(compact).y + 24.0)
             .frame(egui::Frame::new().fill(t.card).inner_margin(12))
             .show(ui, |ui| {
-                let unread = chat.messages.len().saturating_sub(self.read_messages);
                 self.toolbar(ui, view, unread, compact);
             });
         if self.show_chat || self.room.show_people {
@@ -102,7 +114,7 @@ impl App {
                     if self.room.show_people {
                         self.people_panel(ui);
                     } else {
-                        self.chat_panel(ui, chat);
+                        self.chat_panel(ui);
                     }
                 });
         }
@@ -122,11 +134,6 @@ impl App {
                         Tone::Warn,
                         "Mạng yếu: hình ảnh có thể tạm dừng để giữ âm thanh ổn định.",
                     );
-                }
-                if let Some(note) = &self.room.export_note
-                    && !self.room.show_people
-                {
-                    banner(ui, Tone::Info, note);
                 }
                 self.lobby_requests(ui);
                 let area = ui.available_rect_before_wrap();
@@ -219,9 +226,10 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
         let gap = if compact { 8.0 } else { GAP };
-        // Roles, hand and reactions need a signed-in meeting on a server that has them.
-        let roomy = self.room.supported && self.auth.is_some();
-        let buttons = if roomy { 9 } else { 6 };
+        // Roles need a signed-in meeting.
+        let roster = self.auth.is_some();
+        let extras = self.room.live_extras;
+        let buttons = 6 + usize::from(roster) + 2 * usize::from(extras);
         let width = buttons as f32 * tool_size(compact).x + (buttons - 1) as f32 * gap;
         let button = |ui: &mut Ui, icon, label, hint, style| {
             tool_button(ui, icon, label, hint, style, compact)
@@ -275,7 +283,7 @@ impl App {
                     self.share_clicked();
                 }
             });
-            if roomy {
+            if extras {
                 ui.add_enabled_ui(connected, |ui| {
                     let (hint, style) = if hand_up {
                         ("Hạ tay", ToolStyle::Active)
@@ -309,7 +317,7 @@ impl App {
                 self.room.menu = (!open).then_some(Menu::Layout);
             }
             layout_anchor = Some(response.rect);
-            if roomy {
+            if roster {
                 let style = if self.room.show_people {
                     ToolStyle::Active
                 } else {

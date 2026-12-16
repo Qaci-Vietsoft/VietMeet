@@ -160,6 +160,10 @@ pub struct ChatStore {
     pub dirty_conversations: HashSet<String>,
     /// A `team_upserted` or `team_removed` arrived since the UI last took it.
     pub teams_dirty: bool,
+    /// Meeting socket events the UI has not handled yet.
+    pub meeting_events: Vec<ServerEvent>,
+    /// Socket connections made (`hello` received); a change means events may have been missed.
+    pub connects: u64,
 }
 
 impl ChatStore {
@@ -173,6 +177,8 @@ impl ChatStore {
             activity: ActivityState::default(),
             dirty_conversations: HashSet::new(),
             teams_dirty: false,
+            meeting_events: Vec::new(),
+            connects: 0,
         }
     }
 
@@ -918,6 +924,11 @@ impl SyncSession {
 
     /// Take what changed since the last call: conversations with events, and whether the
     /// teams changed. The UI reloads the open channel and the teams list from this.
+    /// Meeting socket events since the last call, oldest first.
+    pub fn take_meeting_events(&self) -> Vec<ServerEvent> {
+        std::mem::take(&mut self.store.lock().unwrap().meeting_events)
+    }
+
     pub fn take_dirty(&self) -> (HashSet<String>, bool) {
         let mut store = self.store.lock().unwrap();
         (
@@ -1367,11 +1378,14 @@ async fn handle_server_event(
             store.lock().unwrap().teams_dirty = true;
             repaint();
         }
-        // Lịch and the meeting screen consume these (see `room_events`).
-        ServerEvent::MeetingUpdated { .. }
+        // Lịch and the meeting screens consume these (`App::apply_meeting_events`).
+        event @ (ServerEvent::MeetingUpdated { .. }
         | ServerEvent::LobbyChanged { .. }
         | ServerEvent::LobbyDecision { .. }
-        | ServerEvent::ParticipantChanged { .. } => {}
+        | ServerEvent::ParticipantChanged { .. }) => {
+            store.lock().unwrap().meeting_events.push(event);
+            repaint();
+        }
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }
@@ -1401,7 +1415,11 @@ async fn run_sync_loop(
                 loop {
                     match socket.recv().await {
                         Ok(Some(ServerEvent::Hello { user })) => {
-                            store.lock().unwrap().me = user;
+                            {
+                                let mut st = store.lock().unwrap();
+                                st.me = user;
+                                st.connects += 1;
+                            }
                             got_hello = true;
                             break;
                         }
@@ -2662,6 +2680,88 @@ mod tests {
             link_id: &str,
         ) -> vietmeet_client::Result<()> {
             self.inner.delete_link(token, channel_id, link_id).await
+        }
+        async fn create_meeting(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::CreateMeeting,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::MeetingDetail> {
+            self.inner.create_meeting(token, request).await
+        }
+        async fn meetings(
+            &self,
+            token: &str,
+            query: vietmeet_client::v1::MeetingQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::MeetingDetail>> {
+            self.inner.meetings(token, query).await
+        }
+        async fn meeting(
+            &self,
+            token: &str,
+            code: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::MeetingDetail> {
+            self.inner.meeting(token, code).await
+        }
+        async fn update_meeting(
+            &self,
+            token: &str,
+            code: &str,
+            request: vietmeet_client::v1::UpdateMeeting,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::MeetingDetail> {
+            self.inner.update_meeting(token, code, request).await
+        }
+        async fn cancel_meeting(&self, token: &str, code: &str) -> vietmeet_client::Result<()> {
+            self.inner.cancel_meeting(token, code).await
+        }
+        async fn join_meeting(
+            &self,
+            token: &str,
+            code: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::JoinResult> {
+            self.inner.join_meeting(token, code).await
+        }
+        async fn leave_meeting(&self, token: &str, code: &str) -> vietmeet_client::Result<()> {
+            self.inner.leave_meeting(token, code).await
+        }
+        async fn meeting_participants(
+            &self,
+            token: &str,
+            code: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Participant>> {
+            self.inner.meeting_participants(token, code).await
+        }
+        async fn admit_participant(
+            &self,
+            token: &str,
+            code: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Participant> {
+            self.inner.admit_participant(token, code, id).await
+        }
+        async fn deny_participant(
+            &self,
+            token: &str,
+            code: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Participant> {
+            self.inner.deny_participant(token, code, id).await
+        }
+        async fn set_participant_role(
+            &self,
+            token: &str,
+            code: &str,
+            id: &str,
+            role: vietmeet_client::v1::MeetingRole,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Participant> {
+            self.inner.set_participant_role(token, code, id, role).await
+        }
+        async fn remove_participant(
+            &self,
+            token: &str,
+            code: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_participant(token, code, id).await
         }
     }
 
