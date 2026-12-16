@@ -625,6 +625,44 @@ impl V1Client for HttpV1Client {
         .await
     }
 
+    async fn set_hand(&self, token: &str, code: &str, raised: bool) -> Result<Participant> {
+        json(
+            self.request(Method::PUT, &["meetings", code, "hand"], token)?
+                .json(&SetHand { raised }),
+        )
+        .await
+    }
+
+    async fn lower_hand(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        json(self.request(
+            Method::DELETE,
+            &["meetings", code, "participants", id, "hand"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn send_meeting_reaction(&self, token: &str, code: &str, emoji: &str) -> Result<()> {
+        empty(
+            self.request(Method::POST, &["meetings", code, "reactions"], token)?
+                .json(&SendMeetingReaction {
+                    emoji: emoji.into(),
+                }),
+        )
+        .await
+    }
+
+    async fn attendance_csv(&self, token: &str, code: &str) -> Result<Vec<u8>> {
+        let response =
+            success(self.request(Method::GET, &["meetings", code, "attendance.csv"], token)?)
+                .await?;
+        Ok(response
+            .bytes()
+            .await
+            .map_err(|_| error("invalid_response"))?
+            .to_vec())
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut url = self.url(&["ws"]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };

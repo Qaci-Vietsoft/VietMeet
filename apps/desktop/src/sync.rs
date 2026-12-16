@@ -829,7 +829,8 @@ async fn handle_server_event(
         ServerEvent::MeetingUpdated { .. }
         | ServerEvent::LobbyChanged { .. }
         | ServerEvent::LobbyDecision { .. }
-        | ServerEvent::ParticipantChanged { .. } => {}
+        | ServerEvent::ParticipantChanged { .. }
+        | ServerEvent::MeetingReaction { .. } => {}
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }

@@ -22,7 +22,7 @@ services:
     ports: ["127.0.0.1:${MINIO_PORT:-19000}:9000", "127.0.0.1:${MINIO_CONSOLE_PORT:-19001}:9001"]
   livekit:
     image: livekit/livekit-server:v1.14.0
-    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "${LIVEKIT_NODE_IP:-127.0.0.1}", "--config-body", "rtc:\n  tcp_port: ${RTC_TCP_PORT:-17881}\n  udp_port: ${RTC_UDP_PORT:-17882}\n  use_external_ip: false\n"]
+    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "${LIVEKIT_NODE_IP:-127.0.0.1}", "--config-body", "rtc:\n  tcp_port: ${RTC_TCP_PORT:-17881}\n  udp_port: ${RTC_UDP_PORT:-17882}\n  use_external_ip: false\nwebhook:\n  api_key: devkey\n  urls: [http://api-rs:8080/livekit/webhook]\n"]
     ports:
       - "127.0.0.1:${LIVEKIT_PORT:-17880}:7880"
       - "127.0.0.1:${RTC_TCP_PORT:-17881}:${RTC_TCP_PORT:-17881}/tcp"
