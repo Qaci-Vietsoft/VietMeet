@@ -75,8 +75,8 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 11.1 T: scenario tests for Local meeting recording, Recording notice
 - [x] 11.2 B: recording flag, policy check, clear on leave; integration tests
-- [ ] 11.3 F: encoder spike and choice recorded in `design.md`
-- [ ] 11.4 F: recorder, banner, pre-join notice, disk-full handling; unit tests
+- [x] 11.3 F: encoder spike and choice recorded in `design.md`
+- [x] 11.4 F: recorder, banner, pre-join notice, disk-full handling; unit tests
 
 ## 12. M12 — Calls and devices (9.7, 9.8)
 

@@ -7,6 +7,7 @@ pub(crate) mod new_chat;
 mod people;
 pub(crate) mod posts;
 mod prejoin;
+pub(crate) mod record;
 mod search;
 pub(crate) mod shell;
 #[cfg(test)]

@@ -2789,6 +2789,14 @@ mod tests {
         ) -> vietmeet_client::Result<()> {
             self.inner.send_meeting_reaction(token, code, emoji).await
         }
+        async fn set_recording(
+            &self,
+            token: &str,
+            code: &str,
+            active: bool,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.set_recording(token, code, active).await
+        }
         async fn attendance_csv(
             &self,
             token: &str,

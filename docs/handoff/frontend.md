@@ -1,4 +1,4 @@
-# Handoff: Frontend (M2 rich chat, M3 edit/delete/offline, M4 search, M5 activity, M6 teams, M7 posts/notes/links, M8 meetings/calendar, M9 lobby and roles, M10 in-meeting features)
+# Handoff: Frontend (M11 recording, M2 rich chat, M3 edit/delete/offline, M4 search, M5 activity, M6 teams, M7 posts/notes/links, M8 meetings/calendar, M9 lobby and roles, M10 in-meeting features)
 
 ## Branches and PRs (each stacked on the previous; merge, never force-push)
 - M2 `XyzHuy/add-rich-chat-frontend`, PR #9 → `add-vietmeet-mvp`.
@@ -11,7 +11,11 @@
 - M9 `XyzHuy/add-lobby-roles-frontend` → M8 branch, PR #28 (`feat: add lobby and meeting roles UI`).
 - M10 `XyzHuy/add-in-meeting-features-frontend` → M9 branch (`feat: add in-meeting features UI`).
 
+- M11 `XyzHuy/add-recording-ui` → `XyzHuy/integrate-mvp` (it merges that branch and the Backend `XyzHuy/add-recording-notice-api`, PR #31).
+
 ## Done
+- M11: `recording.rs` (mixer, `AudioBus`, VP8 + Opus + WebM writer on its own thread, disk-full), `media/audio_io.rs` (microphone and speaker outside WebRTC), `views/record.rs` (button "Ghi hình" for organizer and presenter, folder dialog, red banner in the meeting and on pre-join, saved-file window, stage capture through `Context::request_screenshot`). The notice goes up (`set_recording(true)`) before the file is written; the recording stops if the notice disappears, the role is lost or the meeting drops. Policy refusal is learned from the start call (`recording_disabled`).
+  Not checked: a real window recording (stage capture runs only in a real `eframe` window), a real microphone, Windows and macOS at run time, a two-minute file in a desktop player. Known limits: the recorder's own microphone copy has no echo cancellation; if the mic choice id is not a PulseAudio name the default source is recorded.
 - M2: Markdown renderer (`markdown.rs`), mentions, reactions, reply-with-quote, pins.
 - M3: per-account SQLite store (`local_store.rs`, `<data dir>/<sha256(account id)>/cache.db`), outbox replay in FIFO order with UUID v4 `client_id` (403/404 marks failed and continues), drafts (500 ms after last keystroke and on switch), version history panel, offline banner, edit and delete in the message menu.
   The temporary `RichChatClient` adapter is gone: the app uses `V1Client` (`react`, `pin`, `edit_message`, `delete_message`, `search`). Fixed: the server echo of my own reaction was counted twice.
@@ -42,7 +46,7 @@
 - "Tệp" (files) group is not shown; arrives with M13.
 - `apps/desktop/tests/scenario/chat_m2_m4.rs` (test agent) are `todo!()` stubs and fail until PR #19 lands.
 - Real offline search through `App` is covered by FTS unit tests and a headless test of the device note; there is no headless test that flips the sync status to offline.
-- Flaky under full-suite load: `shell_tests::edit_version_history_delete_and_draft_switch` and `shell_tests::notes_save_keeps_the_old_version_and_a_stale_save_conflicts` (timing; both pass on the next full run).
+- Flaky under full-suite load (the M11 encoder tests add load): `shell_tests::edit_version_history_delete_and_draft_switch` and `shell_tests::notes_save_keeps_the_old_version_and_a_stale_save_conflicts` (timing; both pass on the next full run).
 
 ## Test commands
 ```sh

@@ -111,8 +111,7 @@ impl Framer {
             // `position` is where the next output sample lies between `last` and `mono`.
             while self.position < 1.0 {
                 let value = self.last + (mono - self.last) * self.position as f32;
-                self.frame
-                    .push((value.clamp(-1.0, 1.0) * 32767.0) as i16);
+                self.frame.push((value.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if self.frame.len() == FRAME {
                     sink(&self.frame);
                     self.frame.clear();
@@ -184,7 +183,8 @@ mod backend {
             // preconditions, and the signatures above match `pulse/simple.h`.
             let library =
                 unsafe { Library::new("libpulse-simple.so.0") }.map_err(|e| e.to_string())?;
-            let new = unsafe { library.get::<New>(b"pa_simple_new\0") }.map_err(|e| e.to_string())?;
+            let new =
+                unsafe { library.get::<New>(b"pa_simple_new\0") }.map_err(|e| e.to_string())?;
             let spec = SampleSpec {
                 format: S16LE,
                 rate: RATE,
@@ -227,7 +227,6 @@ mod backend {
                 Some(device) => open(device.as_ptr()).or_else(|_| open(std::ptr::null())),
                 None => open(std::ptr::null()),
             }?;
-            drop(new);
             Ok(Self { library, handle })
         }
     }

@@ -34,7 +34,7 @@ const NARROW_STAGE: f32 = 480.0;
 /// Small windows get an icon-only toolbar.
 fn compact(ctx: &egui::Context) -> bool {
     let size = ctx.content_rect().size();
-    // Nine controls: captions only fit in a wide window.
+    // Ten controls: captions only fit in a wide window.
     size.x < 980.0 || size.y < 540.0
 }
 
@@ -121,6 +121,9 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(GAP))
             .show(ui, |ui| {
+                // What a recording shows: the stage, without chat or the people list.
+                self.recording.stage = Some(ui.max_rect());
+                self.recording_banner(ui);
                 if view.status == Status::Failed {
                     self.lost(ui);
                     return;
@@ -230,10 +233,10 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
-        let gap = if compact { 8.0 } else { GAP };
+        let gap = if compact { 4.0 } else { 8.0 };
         // Roles, hand and reactions need a signed-in meeting.
         let roomy = self.auth.is_some();
-        let buttons = if roomy { 9 } else { 6 };
+        let buttons = if roomy { 10 } else { 6 };
         let width = buttons as f32 * tool_size(compact).x + (buttons - 1) as f32 * gap;
         let button = |ui: &mut Ui, icon, label, hint, style| {
             tool_button(ui, icon, label, hint, style, compact)
@@ -309,6 +312,9 @@ impl App {
                     }
                     react_anchor = Some(response.rect);
                 });
+            }
+            if roomy {
+                self.record_button(ui, connected, compact);
             }
             let open = self.room.menu == Some(Menu::Layout);
             let style = if open {

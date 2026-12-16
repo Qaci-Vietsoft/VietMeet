@@ -10,15 +10,13 @@ use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
     mpsc::{self, RecvTimeoutError},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use livekit::webrtc::{
-    native::yuv_helper,
-    video_frame::I420Buffer,
-};
+use livekit::webrtc::{native::yuv_helper, video_frame::I420Buffer};
 use webm_muxer::{AudioTrack, Muxer, Options, TrackId, VideoCodec, VideoTrack};
 
 use crate::media::audio_io::{FRAME, RATE};
@@ -65,6 +63,42 @@ impl Mixer {
 
     pub fn clear(&mut self) {
         self.sources.clear();
+    }
+}
+
+/// Where the meeting's audio meets: the session and the microphone capture put it in, the
+/// recorder takes it out.
+pub struct AudioBus {
+    pub mix: Arc<Mutex<Mixer>>,
+    /// Something is listening; otherwise audio is not kept.
+    pub recording: AtomicBool,
+    /// The meeting microphone is on: a muted person is not recorded.
+    pub mic_open: AtomicBool,
+}
+
+impl Default for AudioBus {
+    fn default() -> Self {
+        Self {
+            mix: Default::default(),
+            recording: AtomicBool::new(false),
+            mic_open: AtomicBool::new(true),
+        }
+    }
+}
+
+impl AudioBus {
+    /// Audio of another participant.
+    pub fn remote(&self, source: &str, samples: &[i16]) {
+        if self.recording.load(Ordering::Relaxed) {
+            self.mix.lock().unwrap().push(source, samples);
+        }
+    }
+
+    /// My own microphone.
+    pub fn mic(&self, samples: &[i16]) {
+        if self.mic_open.load(Ordering::Relaxed) {
+            self.remote("mic", samples);
+        }
     }
 }
 
@@ -316,6 +350,15 @@ enum Input {
     Stop,
 }
 
+/// Hands pictures to a running recording; dropped when the encoder is behind or gone.
+pub struct Feed(mpsc::SyncSender<Input>);
+
+impl Feed {
+    pub fn picture(&self, picture: Picture) {
+        let _ = self.0.try_send(Input::Picture(picture));
+    }
+}
+
 /// Where the encoder thread writes.
 pub trait Output: Write + Seek + Send {}
 impl<T: Write + Seek + Send> Output for T {}
@@ -383,8 +426,9 @@ impl Recorder {
         })
     }
 
-    pub fn picture(&self, picture: Picture) {
-        let _ = self.input.try_send(Input::Picture(picture));
+    /// Where the pictures of the stage go.
+    pub fn feed(&self) -> Feed {
+        Feed(self.input.clone())
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -451,14 +495,7 @@ mod tests {
     fn picture(shade: u8) -> Picture {
         let (width, height) = (800u32, 500u32);
         let rgba = (0..width * height)
-            .flat_map(|i| {
-                [
-                    shade,
-                    (i % width / 4) as u8,
-                    (i / width / 4) as u8,
-                    255,
-                ]
-            })
+            .flat_map(|i| [shade, (i % width / 4) as u8, (i / width / 4) as u8, 255])
             .collect();
         Picture {
             width,
@@ -469,7 +506,9 @@ mod tests {
 
     fn tone() -> Vec<i16> {
         (0..PACKET)
-            .map(|i| ((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 8000.0) as i16)
+            .map(|i| {
+                ((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 8000.0) as i16
+            })
             .collect()
     }
 
@@ -498,7 +537,11 @@ mod tests {
             .arg(path)
             .output()
             .ok()?;
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(
             out.stderr.is_empty(),
             "{}",
@@ -530,9 +573,15 @@ mod tests {
             assert!(data.windows(codec.len()).any(|w| w == codec));
         }
         if let Some(info) = probe(&path) {
-            assert!(info.contains("codec_name=vp8|width=1280|height=720"), "{info}");
+            assert!(
+                info.contains("codec_name=vp8|width=1280|height=720"),
+                "{info}"
+            );
             assert!(info.contains("codec_name=opus"), "{info}");
-            assert!(info.contains("duration=3.0") || info.contains("duration=2.9"), "{info}");
+            assert!(
+                info.contains("duration=3.0") || info.contains("duration=2.9"),
+                "{info}"
+            );
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -575,7 +624,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(30);
         while recorder.failure().is_none() {
             assert!(Instant::now() < deadline, "the disk never filled");
-            recorder.picture(picture((recorder.elapsed().as_millis() % 200) as u8));
+            recorder
+                .feed()
+                .picture(picture((recorder.elapsed().as_millis() % 200) as u8));
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(recorder.stop(), Some(Failure::DiskFull));

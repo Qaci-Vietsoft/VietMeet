@@ -211,6 +211,7 @@ impl App {
                 }
             });
         }
+        self.recording_banner(ui);
         if let Some(error) = self.join_error {
             banner(ui, Tone::Error, error);
         }

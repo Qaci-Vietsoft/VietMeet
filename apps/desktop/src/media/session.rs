@@ -25,6 +25,8 @@ use livekit::{
 };
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 
+use crate::recording::AudioBus;
+
 use super::{
     FrameSlot, i420_to_frame,
     screen::{ScreenCapture, ShareTarget},
@@ -103,6 +105,8 @@ pub struct Setup {
     pub cam_on: bool,
     pub camera: Option<CameraChoice>,
     pub audio: Audio,
+    /// Gets the meeting's audio while a recording runs.
+    pub bus: Arc<AudioBus>,
 }
 
 pub enum Command {
@@ -176,6 +180,7 @@ struct Local {
     cam_on: bool,
     mic_published: bool,
     audio: Audio,
+    bus: Arc<AudioBus>,
     _tone: Option<Task>,
 }
 
@@ -211,7 +216,8 @@ async fn publish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
         }
         Audio::Synthetic(seed) => {
             let native = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 100);
-            local._tone = Some(Task(tokio::spawn(tone(native.clone(), *seed))));
+            let bus = local.bus.clone();
+            local._tone = Some(Task(tokio::spawn(tone(native.clone(), *seed, bus))));
             RtcAudioSource::Native(native)
         }
     };
@@ -308,7 +314,7 @@ async fn start_share(
     Ok(())
 }
 
-async fn tone(source: NativeAudioSource, seed: u32) {
+async fn tone(source: NativeAudioSource, seed: u32, bus: Arc<AudioBus>) {
     let step = std::f32::consts::TAU * (330.0 + 110.0 * (seed % 6) as f32) / 48_000.0;
     let mut phase = 0.0f32;
     let mut interval = tokio::time::interval(Duration::from_millis(10));
@@ -320,6 +326,7 @@ async fn tone(source: NativeAudioSource, seed: u32) {
                 (phase.sin() * 3000.0) as i16
             })
             .collect();
+        bus.mic(&samples);
         let frame = AudioFrame {
             data: samples.into(),
             sample_rate: 48_000,
@@ -364,18 +371,24 @@ fn video_reader(
     }))
 }
 
-/// Without a playout device nothing consumes remote audio; measure it so that a
-/// test run can tell that sound actually arrives.
-fn audio_meter(track: livekit::webrtc::audio_track::RtcAudioTrack, from: String) -> Task {
+/// Takes a remote participant's audio: for the recording, and (without a playout device, when
+/// nothing else consumes it) to say in the log that sound actually arrives.
+fn audio_reader(
+    track: livekit::webrtc::audio_track::RtcAudioTrack,
+    from: String,
+    bus: Arc<AudioBus>,
+    log_sound: bool,
+) -> Task {
     Task(tokio::spawn(async move {
         let mut stream = NativeAudioStream::new(track, 48_000, 1);
+        let mut heard = !log_sound;
         while let Some(frame) = stream.next().await {
-            if frame.data.iter().any(|s| s.unsigned_abs() > 500) {
+            if !heard && frame.data.iter().any(|s| s.unsigned_abs() > 500) {
                 log::info!("audio from {from}: receiving sound");
-                break;
+                heard = true;
             }
+            bus.remote(&from, &frame.data);
         }
-        while stream.next().await.is_some() {}
     }))
 }
 
@@ -501,6 +514,7 @@ async fn run(
         return;
     }
 
+    setup.bus.mic_open.store(setup.mic_on, Ordering::Relaxed);
     let mut local = Local {
         capture: setup
             .camera
@@ -514,6 +528,7 @@ async fn run(
         cam_on: setup.cam_on,
         mic_published: false,
         audio: setup.audio,
+        bus: setup.bus,
         _tone: None,
     };
     if let Err(e) = publish_mic(&room, &mut local).await {
@@ -556,9 +571,11 @@ async fn run(
                             slots.insert(video.sid().as_str().to_owned(), (slot, reader));
                         }
                         RemoteTrack::Audio(audio) => {
-                            if matches!(local.audio, Audio::Synthetic(_)) {
-                                meters.insert(audio.sid().as_str().to_owned(), audio_meter(audio.rtc_track(), from));
-                            }
+                            let synthetic = matches!(local.audio, Audio::Synthetic(_));
+                            meters.insert(
+                                audio.sid().as_str().to_owned(),
+                                audio_reader(audio.rtc_track(), from, local.bus.clone(), synthetic),
+                            );
                         }
                     }
                 }
@@ -599,6 +616,7 @@ async fn run(
                 None | Some(Command::Leave) => break,
                 Some(Command::Mic(on)) => {
                     local.mic_on = on;
+                    local.bus.mic_open.store(on, Ordering::Relaxed);
                     set_muted(&room, TrackSource::Microphone, !on);
                 }
                 Some(Command::Camera(on)) => {

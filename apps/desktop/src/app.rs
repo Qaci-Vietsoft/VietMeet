@@ -31,6 +31,7 @@ use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
 use crate::views::calendar::{CalendarOp, CalendarState};
 use crate::views::new_chat::NewChatDialog;
 use crate::views::posts::ChannelOp;
+use crate::views::record::{RecordMsg, RecordingState};
 use crate::views::teams::{PeoplePicker, TeamDialog};
 use crate::widgets::Textures;
 use crate::{fonts, theme};
@@ -110,6 +111,8 @@ pub(crate) enum Msg {
         Option<PostsError>,
         Result<posts::ChannelSnapshot, ApiError>,
     ),
+    /// The recording notice of the open meeting, or a start/stop of mine.
+    Record(RecordMsg),
 }
 
 #[derive(Default)]
@@ -199,6 +202,8 @@ pub struct App {
     pub meetings_api: Arc<dyn MeetingsApi>,
     // M9 lobby and roles, M10 layouts (see room.rs).
     pub room: RoomState,
+    /// M11: the notice everyone sees and my own recording.
+    pub recording: RecordingState,
     pub calendar: CalendarState,
     /// The signed-in meeting being joined or attended (for its link and conversation).
     pub meeting: Option<MeetingDetail>,
@@ -325,6 +330,7 @@ impl App {
             posts: PostsState::default(),
             meetings_api,
             room: RoomState::default(),
+            recording: RecordingState::default(),
             calendar: CalendarState::default(),
             meeting: None,
             pending_join: None,
@@ -731,6 +737,7 @@ impl App {
         self.screen = Screen::PreJoin;
         self.join_error = None;
         self.load_devices();
+        self.check_recording();
     }
 
     pub fn load_devices(&mut self) {
@@ -811,6 +818,14 @@ impl App {
         self.spawn(async move { Msg::Joined(room::join(&*v1, &token, &code).await) });
     }
 
+    pub(crate) fn v1_client(&self) -> Arc<dyn V1Client> {
+        self.v1.clone()
+    }
+
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     pub(crate) fn token(&self) -> String {
         self.auth
             .as_ref()
@@ -847,6 +862,7 @@ impl App {
             cam_on: !self.settings.camera_off && self.camera_usable(),
             camera: self.camera_choice(),
             audio,
+            bus: self.recording.bus.clone(),
         };
         self.participant_id = joined.participant_id.clone();
         self.session = Some(Session::start(
@@ -858,6 +874,9 @@ impl App {
 
     /// Close media and chat and release every device.
     pub fn leave(&mut self) {
+        // The file is finished before anything else; the server drops the notice on leave.
+        self.finish_recording(None);
+        self.recording.reset_meeting();
         if let Some(session) = self.session.take() {
             session.send(Command::Leave);
         }
@@ -890,6 +909,7 @@ impl App {
         self.session = None;
         self.picker = None;
         self.textures.clear();
+        self.stop_recording(None);
         self.screen = Screen::PreJoin;
         self.update_preview();
         self.join();
@@ -926,6 +946,7 @@ impl App {
         self.receive();
         self.apply_meeting_events();
         self.follow_session();
+        self.watch_recorder();
         self.flush_draft_if_due();
     }
 
@@ -1060,6 +1081,7 @@ impl App {
                 Msg::TeamsDone(op_error, select, loaded) => {
                     self.apply_teams_done(op_error, select, loaded);
                 }
+                Msg::Record(msg) => self.apply_record_msg(msg),
                 Msg::ConversationCreated(result) => {
                     self.new_chat.creating = false;
                     match result {
@@ -1132,6 +1154,9 @@ impl App {
     /// React to my own row: leave when removed, stop sharing when demoted.
     fn after_room_change(&mut self) {
         let Some(role) = self.my_role() else { return };
+        if self.recording.active.is_some() && !role.can_record() {
+            self.stop_recording(Some("Vai trò mới của bạn không được ghi hình."));
+        }
         let removed = self.auth.as_ref().is_some_and(|a| {
             self.room
                 .participants
@@ -1227,6 +1252,9 @@ impl App {
                         .unwrap_or_default();
                     self.float_reaction(emoji, name);
                 }
+                ServerEvent::RecordingChanged { code, by } if code == self.code => {
+                    self.apply_recording_by(by);
+                }
                 ServerEvent::LobbyDecision {
                     code,
                     admitted,
@@ -1253,6 +1281,17 @@ impl App {
             .room
             .last_poll
             .is_none_or(|at| at.elapsed() >= room::POLL_EVERY);
+        // The pre-join notice must be right before anyone enters.
+        if self.screen == Screen::PreJoin && self.auth.is_some() {
+            ctx.request_repaint_after(room::POLL_EVERY);
+            if self
+                .recording
+                .checked_at
+                .is_none_or(|at| at.elapsed() >= room::POLL_EVERY)
+            {
+                self.check_recording();
+            }
+        }
         match self.screen {
             Screen::PreJoin if self.room.waiting.is_some() => {
                 ctx.request_repaint_after(room::POLL_EVERY);
@@ -1281,6 +1320,8 @@ impl App {
                 if due && !self.room.polling {
                     self.room.polling = true;
                     self.room.last_poll = Some(Instant::now());
+                    // A reconnect may have lost `recording_changed`.
+                    self.check_recording();
                     let (v1, token, code) = (self.v1.clone(), self.token(), self.code.clone());
                     self.spawn(async move {
                         Msg::RoomPolled(room::snapshot(&*v1, &token, &code).await)
@@ -1433,6 +1474,7 @@ impl eframe::App for App {
         self.apply_meeting_events();
         self.follow_session();
         self.room_tick(ctx);
+        self.recording_tick(ctx);
         self.flush_draft_if_due();
         if self.settings != self.saved {
             self.saved = self.settings.clone();
@@ -1465,9 +1507,11 @@ impl eframe::App for App {
             Screen::PreJoin => self.prejoin_screen(ui),
             Screen::Meeting => self.meeting_screen(ui),
         }
+        self.recording_windows(ui);
     }
 
     fn on_exit(&mut self) {
+        self.finish_recording(None);
         if let Some(session) = self.session.take() {
             session.leave_and_wait();
             // Otherwise the others keep seeing me in the participant list.

@@ -404,6 +404,7 @@ fn edit_version_history_delete_and_draft_switch() {
                 break;
             }
         }
+        harness.run_steps(2);
     }
 
     // Open version history panel via "Đã chỉnh sửa".
@@ -461,6 +462,8 @@ fn edit_version_history_delete_and_draft_switch() {
             break;
         }
     }
+    // The store can change after the last frame was drawn.
+    harness.run_steps(2);
     assert!(harness.query_by_label("Tin nhắn đã bị xóa").is_some());
 }
 
@@ -1356,6 +1359,7 @@ fn meeting_chat_uses_the_meeting_conversation_when_there_is_one() {
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
+            recording_by: None,
         };
         (conv.summary.id.clone(), detail)
     };
