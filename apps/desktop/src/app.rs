@@ -1,4 +1,5 @@
 //! Screen state and the transitions between start, pre-join and meeting.
+use std::future::Future;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -8,11 +9,9 @@ use nokhwa::utils::CameraIndex;
 use tokio::runtime::Runtime;
 use vietmeet_client::v1::{
     Conversation, ConversationKind, CreateConversation, DevSignIn, FakeV1Client, HttpV1Client,
-    MessageQuote, Session as V1Session, User, V1Client, codes,
+    Message, MessageQuote, SearchQuery, SearchResults, Session as V1Session, User, V1Client, codes,
 };
-use vietmeet_client::{
-    ApiError, FakeClient, HttpMeetingClient, JoinRequest, Joined, Meeting, MeetingClient,
-};
+use vietmeet_client::{ApiError, FakeClient, HttpMeetingClient, Joined, Meeting, MeetingClient};
 
 use crate::chat::{ChatSession, ImeGuard};
 use crate::config::{AutoJoin, Config, Settings};
@@ -22,8 +21,19 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
-use crate::sync::{BackoffConfig, SyncSession};
+use crate::meetings::{FakeMeetings, MeetingDetail, MeetingsApi, PocMeetings};
+use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
+use crate::room::{
+    self, FakeRoom, Floating, JoinOutcome, LobbyStatus, PocRoom, Role, RoomApi, RoomSnapshot,
+    RoomState,
+};
+use crate::search::{self, SearchState};
+use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
+use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
+use crate::views::calendar::{CalendarOp, CalendarState};
 use crate::views::new_chat::NewChatDialog;
+use crate::views::posts::ChannelOp;
+use crate::views::teams::{PeoplePicker, TeamDialog};
 use crate::widgets::Textures;
 use crate::{fonts, theme};
 
@@ -64,14 +74,43 @@ pub struct AuthState {
 const FRAME_TIME: Duration = Duration::from_millis(33);
 
 /// Results of work done off the UI thread.
-enum Msg {
+pub(crate) enum Msg {
     Room(Result<Meeting, ApiError>),
-    Joined(Result<Joined, ApiError>),
+    Joined(Result<JoinOutcome, ApiError>),
+    /// My lobby request: still waiting, admitted (with media credentials) or denied.
+    LobbyStatus(Result<LobbyStatus, ApiError>),
+    /// Participants and reactions of the open meeting.
+    RoomPolled(Result<RoomSnapshot, ApiError>),
+    /// A room action finished: its error, then the reloaded room.
+    RoomActed(Option<ApiError>, Result<RoomSnapshot, ApiError>),
+    /// The attendance CSV, as the server sent it.
+    Attendance(Result<String, ApiError>),
     Devices(Devices),
     Sources(Vec<Source>),
     SignedIn(Result<V1Session, ApiError>),
     DirectoryUsers(String, Result<Vec<User>, ApiError>),
     ConversationCreated(Result<Conversation, ApiError>),
+    SearchDone(String, Result<SearchResults, ApiError>),
+    /// A Teams change finished: its error, the team/channel to select, and the reloaded list.
+    TeamsDone(
+        Option<ApiError>,
+        Option<(String, Option<String>)>,
+        Result<Vec<(Team, Vec<Channel>)>, ApiError>,
+    ),
+    TeamPeople(String, Result<Vec<User>, ApiError>),
+    /// A calendar change finished: what it was, its result, and the reloaded week.
+    CalendarDone(
+        CalendarOp,
+        Result<Option<MeetingDetail>, ApiError>,
+        Result<Vec<MeetingDetail>, ApiError>,
+    ),
+    /// A channel change finished: channel, what it was, its error, and the reloaded channel.
+    ChannelDone(
+        String,
+        ChannelOp,
+        Option<PostsError>,
+        Result<posts::ChannelSnapshot, ApiError>,
+    ),
 }
 
 #[derive(Default)]
@@ -85,6 +124,7 @@ pub struct Devices {
 pub fn error_text(error: &ApiError) -> &'static str {
     match error.code.as_str() {
         "room_not_found" => "Không tìm thấy phòng",
+        "meeting_cancelled" => "Cuộc họp đã bị hủy.",
         "invalid_request" => "Thông tin không hợp lệ. Hãy kiểm tra tên hiển thị.",
         "transport_error" | "invalid_url" => {
             "Không kết nối được máy chủ VietMeet. Hãy kiểm tra mạng rồi thử lại."
@@ -110,7 +150,7 @@ pub fn v1_error_text(error: &ApiError) -> &'static str {
 
 pub struct App {
     runtime: Runtime,
-    client: Arc<dyn MeetingClient>,
+    pub(crate) client: Arc<dyn MeetingClient>,
     v1: Arc<dyn V1Client>,
     pub config: Config,
     pub settings: Settings,
@@ -163,8 +203,34 @@ pub struct App {
     pub chat_draft: String,
     pub chat_ime: ImeGuard,
     pub search_query: String,
+    pub search: SearchState,
+    pub search_rect: Option<egui::Rect>,
+    pub activity_filter: vietmeet_client::v1::ActivityFilter,
     pub show_account_menu: bool,
     pub new_chat: NewChatDialog,
+
+    // M6 teams and channels (see teams.rs: adapter until the server routes exist).
+    pub teams_api: Arc<dyn TeamsApi>,
+    pub teams: TeamsState,
+    // M7 posts, notes and links (see posts.rs: adapter until the server routes exist).
+    pub posts_api: Arc<dyn PostsApi>,
+    pub posts: PostsState,
+    // M8 meetings and the Lịch tab (see meetings.rs: adapter until the server routes exist).
+    pub meetings_api: Arc<dyn MeetingsApi>,
+    // M9/M10 lobby, roles, hand, reactions, layouts (see room.rs: adapter until the routes exist).
+    pub room_api: Arc<dyn RoomApi>,
+    /// Joins that do not need a session (the PoC start screen).
+    poc_room: Arc<dyn RoomApi>,
+    pub room: RoomState,
+    pub calendar: CalendarState,
+    /// The signed-in meeting being joined or attended (for its link and conversation).
+    pub meeting: Option<MeetingDetail>,
+    /// `vietmeet://join/{code}` from the command line, opened once signed in.
+    pub pending_join: Option<String>,
+    /// Links forwarded by a second instance (see `single_instance`).
+    pub link_inbox: Option<std::sync::mpsc::Receiver<String>>,
+    pub team_dialog: TeamDialog,
+    pub team_people: PeoplePicker,
 
     // M2 rich chat UI state.
     pub replying_to: Option<MessageQuote>,
@@ -194,7 +260,10 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
-        Self::with_v1_client(ctx, config, v1)
+        let mut app = Self::with_v1_client(ctx, config, v1)?;
+        // The OS starts `desktop vietmeet://join/{code}` for a deep link.
+        app.pending_join = crate::meetings::deep_link_arg(std::env::args().skip(1));
+        Ok(app)
     }
 
     pub fn with_v1_client(
@@ -213,6 +282,30 @@ impl App {
                 HttpMeetingClient::new(&config.api_url)
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
+        };
+        let poc_room: Arc<dyn RoomApi> = Arc::new(PocRoom::new(client.clone()));
+        let meetings_api: Arc<dyn MeetingsApi> = if config.fake {
+            // The media fixture knows one room.
+            Arc::new(FakeMeetings::new(
+                v1.clone(),
+                &config.api_url,
+                Some("demo-room"),
+            ))
+        } else {
+            Arc::new(PocMeetings::new(
+                v1.clone(),
+                client.clone(),
+                &config.api_url,
+            ))
+        };
+        let room_api: Arc<dyn RoomApi> = if config.fake {
+            Arc::new(FakeRoom::new(
+                v1.clone(),
+                meetings_api.clone(),
+                client.clone(),
+            ))
+        } else {
+            poc_room.clone()
         };
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
@@ -237,7 +330,7 @@ impl App {
         Ok(Self {
             runtime,
             client,
-            v1,
+            v1: v1.clone(),
             code_input: config.room.clone().unwrap_or_default(),
             autojoin: config.autojoin,
             config,
@@ -282,8 +375,25 @@ impl App {
             chat_draft: String::new(),
             chat_ime: ImeGuard::default(),
             search_query: String::new(),
+            search: SearchState::default(),
+            search_rect: None,
+            activity_filter: Default::default(),
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
+            teams_api: Arc::new(V1Teams::new(v1.clone())),
+            teams: TeamsState::default(),
+            posts_api: Arc::new(V1Posts::new(v1.clone())),
+            posts: PostsState::default(),
+            meetings_api,
+            room_api,
+            poc_room,
+            room: RoomState::default(),
+            calendar: CalendarState::default(),
+            meeting: None,
+            pending_join: None,
+            link_inbox: None,
+            team_dialog: TeamDialog::default(),
+            team_people: PeoplePicker::default(),
             replying_to: None,
             show_pins: false,
             reaction_picker_for: None,
@@ -345,7 +455,16 @@ impl App {
         self.scroll_to_message = None;
         self.highlighted_message = None;
         self.show_account_menu = false;
+        self.search_query.clear();
+        self.search.reset();
         self.new_chat.reset();
+        self.teams = TeamsState::default();
+        self.posts = PostsState::default();
+        self.calendar = CalendarState::default();
+        self.meeting = None;
+        self.team_dialog = TeamDialog::default();
+        self.team_people = PeoplePicker::default();
+        self.activity_filter = Default::default();
         self.signing_in = false;
         self.signin_error = None;
         self.tab = AppTab::Chat;
@@ -397,6 +516,202 @@ impl App {
             .unwrap_or_default();
         self.chat_ime.reset();
         self.draft_dirty_since = None;
+    }
+
+    /// Debounced top-bar search: device results at once, server results when online.
+    pub fn search_tick(&mut self, ctx: &egui::Context) {
+        let query = self.search_query.trim().to_owned();
+        if !search::is_searchable(&query) {
+            self.search.reset();
+            return;
+        }
+        self.search.open = true;
+        let Some(changed) = self.search.changed_at else {
+            return;
+        };
+        if self.search.searched == query {
+            self.search.changed_at = None;
+            return;
+        }
+        if changed.elapsed() < search::DEBOUNCE {
+            ctx.request_repaint_after(search::DEBOUNCE);
+            return;
+        }
+        self.search.changed_at = None;
+        self.search.searched = query.clone();
+        self.search.error = None;
+        // Device results are cheap and are the fallback when the server cannot answer.
+        let store = self.sync.as_ref().map(|s| s.snapshot());
+        self.search.messages = self
+            .local_store
+            .as_ref()
+            .map(|ls| ls.search_messages(&query, search::GROUP_LIMIT))
+            .unwrap_or_default();
+        self.search.people = store
+            .as_ref()
+            .map(|st| search::local_people(st, &query, search::GROUP_LIMIT))
+            .unwrap_or_default();
+        let online = store
+            .as_ref()
+            .is_some_and(|st| st.status == SyncStatus::Online);
+        let Some(auth) = &self.auth else { return };
+        if !online {
+            self.search.source = search::Source::Device;
+            self.search.loading = false;
+            return;
+        }
+        self.search.source = search::Source::Online;
+        self.search.loading = true;
+        let v1 = self.v1.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let request = SearchQuery {
+                q: query.clone(),
+                limit: Some(search::GROUP_LIMIT as u32),
+                ..Default::default()
+            };
+            Msg::SearchDone(query.clone(), v1.search(&token, request).await)
+        });
+    }
+
+    /// Close the result list and clear the box (after opening a hit).
+    pub fn close_search(&mut self) {
+        self.search_query.clear();
+        self.search.reset();
+    }
+
+    /// Open the chat of a message hit and jump to the message.
+    pub fn open_message_hit(&mut self, message: &Message) {
+        self.select_conversation(message.conversation_id.clone());
+        self.tab = AppTab::Chat;
+        self.conv_tab = ConversationTab::Messages;
+        self.scroll_to_message = Some(message.id.clone());
+        self.highlighted_message = Some((message.id.clone(), Instant::now()));
+        self.close_search();
+    }
+
+    /// Open the 1:1 chat with `user`, creating it when none exists.
+    pub fn open_person_hit(&mut self, user: User) {
+        let existing = self.sync.as_ref().and_then(|s| {
+            let st = s.snapshot();
+            st.conversations
+                .values()
+                .find(|c| {
+                    c.summary.kind == ConversationKind::Direct
+                        && c.members.iter().any(|m| m.id == user.id)
+                })
+                .map(|c| c.summary.id.clone())
+        });
+        self.close_search();
+        match existing {
+            Some(id) => {
+                self.select_conversation(id);
+                self.tab = AppTab::Chat;
+                self.conv_tab = ConversationTab::Messages;
+            }
+            None => {
+                self.new_chat.reset();
+                self.new_chat.selected = vec![user];
+                self.submit_new_chat();
+            }
+        }
+    }
+
+    /// React to what the socket brought: a team change reloads the list, an event in the open
+    /// channel reloads its posts, note and links.
+    pub(crate) fn poll_sync_events(&mut self) {
+        let Some(sync) = &self.sync else { return };
+        let (conversations, teams) = sync.take_dirty();
+        if teams && self.teams.loaded {
+            self.reload_teams();
+        }
+        for id in conversations {
+            self.posts.mark_dirty(&id);
+        }
+    }
+
+    /// Reload teams and channels (first visit to Nhóm, and after every change).
+    pub fn reload_teams(&mut self) {
+        self.teams_mutate(|_, _| async { Ok(None) });
+    }
+
+    /// Run a Teams change, then reload the list. `op` returns the team (and channel) to select.
+    pub fn teams_mutate<Fut>(
+        &mut self,
+        op: impl FnOnce(Arc<dyn TeamsApi>, String) -> Fut + Send + 'static,
+    ) where
+        Fut: Future<Output = Result<Option<(String, Option<String>)>, ApiError>> + Send + 'static,
+    {
+        let Some(auth) = &self.auth else { return };
+        self.teams.loading = true;
+        self.team_dialog.busy = true;
+        let api = self.teams_api.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let (op_error, select) = match op(api.clone(), token.clone()).await {
+                Ok(select) => (None, select),
+                Err(e) => (Some(e), None),
+            };
+            let loaded = teams::load_all(&*api, &token).await;
+            Msg::TeamsDone(op_error, select, loaded)
+        });
+    }
+
+    fn apply_teams_done(
+        &mut self,
+        op_error: Option<ApiError>,
+        select: Option<(String, Option<String>)>,
+        loaded: Result<Vec<(Team, Vec<Channel>)>, ApiError>,
+    ) {
+        self.teams.loading = false;
+        self.team_dialog.busy = false;
+        match loaded {
+            Ok(list) => {
+                self.teams.apply(list);
+                self.teams.error = None;
+            }
+            Err(e) => {
+                self.teams.loaded = true;
+                self.teams.error = Some(teams::error_text(&e));
+            }
+        }
+        match op_error {
+            Some(e) => self.team_dialog.error = Some(teams::error_text(&e)),
+            None => {
+                self.team_dialog.close();
+                if let Some((team_id, channel_id)) = select {
+                    self.teams.expanded.insert(team_id.clone());
+                    if let Some(channel_id) = channel_id {
+                        self.select_channel(&team_id, &channel_id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Open a channel in the content pane (its conversation is the chat view).
+    pub fn select_channel(&mut self, team_id: &str, channel_id: &str) {
+        self.teams.members_of = None;
+        self.teams.selected = Some((team_id.to_owned(), channel_id.to_owned()));
+        let known = self
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.snapshot().conversations.contains_key(channel_id));
+        if known {
+            self.select_conversation(channel_id.to_owned());
+            self.conv_tab = ConversationTab::Messages;
+        }
+    }
+
+    pub fn search_team_people(&mut self, query: String) {
+        let Some(auth) = &self.auth else { return };
+        self.team_people.loading = true;
+        let v1 = self.v1.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let res = v1.users(&token, &query, Some(50)).await;
+            Msg::TeamPeople(query, res)
+        });
     }
 
     pub fn open_new_chat(&mut self) {
@@ -464,7 +779,7 @@ impl App {
     }
 
     /// Run `work` on the runtime and deliver its result back to the UI.
-    fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
+    pub(crate) fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
         let (outbox, repaint, generation) =
             (self.outbox.clone(), self.repaint.clone(), self.generation);
         self.runtime.spawn(async move {
@@ -512,7 +827,7 @@ impl App {
         true
     }
 
-    fn enter_prejoin(&mut self, code: String) {
+    pub(crate) fn enter_prejoin(&mut self, code: String) {
         self.code = code;
         self.screen = Screen::PreJoin;
         self.join_error = None;
@@ -591,12 +906,31 @@ impl App {
     pub fn join(&mut self) {
         self.joining = true;
         self.join_error = None;
-        let client = self.client.clone();
-        let code = self.code.clone();
-        let request = JoinRequest {
-            display_name: self.settings.name.trim().to_owned(),
+        self.room = RoomState::default();
+        // Signed in: roles and lobby apply. Without a session only the PoC join exists.
+        let (api, token) = match &self.auth {
+            Some(auth) => (self.room_api.clone(), auth.token.clone()),
+            None => (self.poc_room.clone(), String::new()),
         };
-        self.spawn(async move { Msg::Joined(client.join(&code, request).await) });
+        let code = self.code.clone();
+        let name = self.settings.name.trim().to_owned();
+        self.spawn(async move { Msg::Joined(api.join(&token, &code, &name).await) });
+    }
+
+    pub(crate) fn token(&self) -> String {
+        self.auth
+            .as_ref()
+            .map(|a| a.token.clone())
+            .unwrap_or_default()
+    }
+
+    /// My role in the open meeting, when the server has roles.
+    pub fn my_role(&self) -> Option<Role> {
+        if !self.room.supported {
+            return None;
+        }
+        let user = &self.auth.as_ref()?.user.id;
+        room::me(&self.room.participants, user).map(|p| p.role)
     }
 
     fn connect(&mut self, joined: Joined) {
@@ -645,6 +979,13 @@ impl App {
         if let Some(session) = self.session.take() {
             session.send(Command::Leave);
         }
+        if self.auth.is_some() && matches!(self.screen, Screen::Meeting | Screen::PreJoin) {
+            // Lets the room end my visit (the real server learns it from LiveKit).
+            let (api, token, code) = (self.room_api.clone(), self.token(), self.code.clone());
+            self.runtime
+                .spawn(async move { api.left(&token, &code).await });
+        }
+        self.room = RoomState::default();
         self.chat = None;
         self.preview = None;
         self.devices = Devices::default();
@@ -658,6 +999,7 @@ impl App {
         self.join_error = None;
         self.generation += 1;
         self.busy = false;
+        self.meeting = None;
         self.screen = Screen::Start;
     }
 
@@ -713,18 +1055,44 @@ impl App {
                         Ok(meeting) => self.enter_prejoin(meeting.code),
                         Err(e) if e.code == "room_not_found" => {
                             self.code_error = Some(error_text(&e));
+                            self.calendar.join_error =
+                                Some("Cuộc họp không tồn tại hoặc đã bị hủy.");
                         }
-                        Err(e) => self.start_error = Some(error_text(&e)),
+                        Err(e) => {
+                            self.start_error = Some(error_text(&e));
+                            self.calendar.join_error = Some(error_text(&e));
+                        }
                     }
                 }
                 Msg::Joined(result) if self.screen == Screen::PreJoin => match result {
-                    Ok(joined) => self.connect(joined),
+                    Ok(JoinOutcome::Admitted(joined)) => self.connect(joined),
+                    Ok(JoinOutcome::Lobby { participant_id }) => {
+                        self.joining = false;
+                        self.room.waiting = Some(participant_id);
+                        self.room.last_poll = Some(Instant::now());
+                    }
                     Err(e) => {
                         self.joining = false;
-                        self.join_error = Some(error_text(&e));
+                        self.join_error = Some(match e.code.as_str() {
+                            room::LOBBY_DENIED | room::REMOVED => room::error_text(&e),
+                            _ => error_text(&e),
+                        });
                     }
                 },
                 Msg::Joined(_) => {}
+                Msg::LobbyStatus(result) => self.apply_lobby_status(result),
+                Msg::RoomPolled(result) => {
+                    self.room.polling = false;
+                    self.apply_room_snapshot(result);
+                }
+                Msg::RoomActed(error, result) => {
+                    self.room.polling = false;
+                    if let Some(e) = error {
+                        self.room.error = Some(room::error_text(&e));
+                    }
+                    self.apply_room_snapshot(result);
+                }
+                Msg::Attendance(result) => self.apply_attendance(result),
                 Msg::Devices(devices) => {
                     self.loading_devices = false;
                     self.devices = devices;
@@ -789,6 +1157,31 @@ impl App {
                         }
                     }
                 }
+                Msg::SearchDone(query, result) => {
+                    if self.search.searched == query {
+                        self.search.loading = false;
+                        match result {
+                            Ok(results) => self.search.apply_online(results),
+                            // Keep the device results and say so.
+                            Err(_) => self.search.source = search::Source::Device,
+                        }
+                    }
+                }
+                Msg::TeamPeople(query, result) => {
+                    if self.team_people.last_queried.as_deref() == Some(query.as_str()) {
+                        self.team_people.loading = false;
+                        if let Ok(users) = result {
+                            self.team_people.results = users;
+                        }
+                    }
+                }
+                Msg::CalendarDone(op, result, list) => self.apply_calendar_done(op, result, list),
+                Msg::ChannelDone(channel, op, op_error, data) => {
+                    self.apply_channel_done(channel, op, op_error, data);
+                }
+                Msg::TeamsDone(op_error, select, loaded) => {
+                    self.apply_teams_done(op_error, select, loaded);
+                }
                 Msg::ConversationCreated(result) => {
                     self.new_chat.creating = false;
                     match result {
@@ -807,6 +1200,230 @@ impl App {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn apply_lobby_status(&mut self, result: Result<LobbyStatus, ApiError>) {
+        self.room.lobby_checking = false;
+        if self.room.waiting.is_none() || self.screen != Screen::PreJoin {
+            return;
+        }
+        match result {
+            Ok(LobbyStatus::Waiting) => {}
+            Ok(LobbyStatus::Admitted(joined)) => {
+                self.room.waiting = None;
+                self.joining = true;
+                self.connect(joined);
+            }
+            Ok(LobbyStatus::Denied) => {
+                self.room.waiting = None;
+                self.room.denied = true;
+            }
+            Err(e) => {
+                self.room.waiting = None;
+                self.join_error = Some(room::error_text(&e));
+            }
+        }
+    }
+
+    /// Leave the lobby screen and go back to the start.
+    pub fn cancel_wait(&mut self) {
+        self.leave();
+    }
+
+    pub(crate) fn apply_room_snapshot(&mut self, result: Result<RoomSnapshot, ApiError>) {
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(e) if e.code == crate::meetings::UNSUPPORTED => {
+                self.room.supported = false;
+                self.room.participants.clear();
+                return;
+            }
+            // Keep what is shown; the next poll tries again.
+            Err(_) => return,
+        };
+        self.room.supported = true;
+        self.room.cursor = self.room.cursor.max(snapshot.cursor);
+        self.room.participants = snapshot.participants;
+        let own = self.participant_id.clone();
+        let now = Instant::now();
+        for r in snapshot
+            .reactions
+            .into_iter()
+            .filter(|r| r.participant_id != own)
+        {
+            let lane = (r.seq % 7) as f32 / 7.0;
+            self.room.floating.push(Floating {
+                emoji: r.emoji,
+                name: r.name,
+                at: now,
+                lane,
+            });
+        }
+        let Some(role) = self.my_role() else { return };
+        let removed = self.auth.as_ref().is_some_and(|a| {
+            self.room
+                .participants
+                .iter()
+                .any(|p| p.user.id == a.user.id && p.state == room::ParticipantState::Removed)
+        });
+        if removed && self.screen == Screen::Meeting {
+            self.leave();
+            self.start_error = Some(room::error_text(&ApiError {
+                code: room::REMOVED.into(),
+            }));
+            return;
+        }
+        // Demoted while sharing: the share ends (the real server also revokes the grant).
+        if !role.can_share()
+            && let Some(session) = &self.session
+            && session.view().sharing
+        {
+            session.send(Command::StopShare);
+        }
+    }
+
+    /// Poll the room (and the lobby) every [`room::POLL_EVERY`] while a meeting is open.
+    pub(crate) fn room_tick(&mut self, ctx: &egui::Context) {
+        let due = self
+            .room
+            .last_poll
+            .is_none_or(|at| at.elapsed() >= room::POLL_EVERY);
+        match self.screen {
+            Screen::PreJoin if self.room.waiting.is_some() => {
+                ctx.request_repaint_after(room::POLL_EVERY);
+                if due
+                    && !self.room.lobby_checking
+                    && let Some(pid) = self.room.waiting.clone()
+                {
+                    self.room.lobby_checking = true;
+                    self.room.last_poll = Some(Instant::now());
+                    let (api, token, code) =
+                        (self.room_api.clone(), self.token(), self.code.clone());
+                    self.spawn(async move {
+                        Msg::LobbyStatus(api.lobby_status(&token, &code, &pid).await)
+                    });
+                }
+            }
+            Screen::Meeting if self.auth.is_some() && self.room.supported => {
+                self.room.expire(Instant::now());
+                ctx.request_repaint_after(if self.room.floating.is_empty() {
+                    room::POLL_EVERY
+                } else {
+                    Duration::from_millis(50)
+                });
+                if due && !self.room.polling {
+                    self.room.polling = true;
+                    self.room.last_poll = Some(Instant::now());
+                    let (api, token, code, cursor) = (
+                        self.room_api.clone(),
+                        self.token(),
+                        self.code.clone(),
+                        self.room.cursor,
+                    );
+                    self.spawn(
+                        async move { Msg::RoomPolled(api.poll(&token, &code, cursor).await) },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Run a room change, then reload the room.
+    pub(crate) fn room_act<Fut>(
+        &mut self,
+        op: impl FnOnce(Arc<dyn RoomApi>, String, String) -> Fut + Send + 'static,
+    ) where
+        Fut: Future<Output = Result<(), ApiError>> + Send + 'static,
+    {
+        self.room.error = None;
+        self.room.polling = true;
+        let (api, token, code, cursor) = (
+            self.room_api.clone(),
+            self.token(),
+            self.code.clone(),
+            self.room.cursor,
+        );
+        self.spawn(async move {
+            let error = op(api.clone(), token.clone(), code.clone()).await.err();
+            Msg::RoomActed(error, api.poll(&token, &code, cursor).await)
+        });
+    }
+
+    pub fn admit(&mut self, participant_id: String) {
+        self.room_act(move |api, t, c| async move { api.admit(&t, &c, &participant_id).await });
+    }
+
+    pub fn deny(&mut self, participant_id: String) {
+        self.room_act(move |api, t, c| async move { api.deny(&t, &c, &participant_id).await });
+    }
+
+    pub fn change_role(&mut self, participant_id: String, role: Role) {
+        self.room_act(
+            move |api, t, c| async move { api.set_role(&t, &c, &participant_id, role).await },
+        );
+    }
+
+    pub fn remove_participant(&mut self, participant_id: String) {
+        self.room_act(move |api, t, c| async move { api.remove(&t, &c, &participant_id).await });
+    }
+
+    pub fn set_hand(&mut self, raised: bool) {
+        self.room_act(move |api, t, c| async move { api.set_hand(&t, &c, raised).await });
+    }
+
+    pub fn lower_hand(&mut self, participant_id: String) {
+        self.room_act(
+            move |api, t, c| async move { api.lower_hand(&t, &c, &participant_id).await },
+        );
+    }
+
+    /// Show my reaction at once and tell the server (5 a second at most).
+    pub fn send_reaction(&mut self, emoji: &str) {
+        if !room::may_send_reaction(&mut self.room.recent_sends, Instant::now()) {
+            return;
+        }
+        let name = self.settings.name.trim().to_owned();
+        self.room.floating.push(Floating {
+            emoji: emoji.to_owned(),
+            name,
+            at: Instant::now(),
+            lane: (self.room.floating.len() % 7) as f32 / 7.0,
+        });
+        let emoji = emoji.to_owned();
+        self.room_act(move |api, t, c| async move { api.react(&t, &c, &emoji).await });
+    }
+
+    pub fn export_attendance(&mut self) {
+        if self.room.exporting {
+            return;
+        }
+        self.room.exporting = true;
+        self.room.export_note = None;
+        let (api, token, code) = (self.room_api.clone(), self.token(), self.code.clone());
+        self.spawn(async move { Msg::Attendance(api.attendance_csv(&token, &code).await) });
+    }
+
+    fn apply_attendance(&mut self, result: Result<String, ApiError>) {
+        self.room.exporting = false;
+        let csv = match result {
+            Ok(csv) => csv,
+            Err(e) => {
+                self.room.error = Some(room::error_text(&e));
+                return;
+            }
+        };
+        let dir = self.config.data_dir.join("exports");
+        let path = dir.join(format!("diem-danh-{}.csv", self.code));
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, csv)) {
+            Ok(()) => {
+                self.room.export_note = Some(format!("Đã lưu bảng điểm danh: {}", path.display()));
+            }
+            Err(e) => {
+                log::warn!("could not save the attendance file: {e}");
+                self.room.error = Some("Không lưu được tệp điểm danh.");
             }
         }
     }
@@ -862,10 +1479,11 @@ impl App {
 impl eframe::App for App {
     // Nothing here schedules frames on a timer: capture threads, the session and
     // chat ask for a repaint when what is on screen changes.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
         self.follow_session();
         self.drive_autojoin();
+        self.room_tick(ctx);
         self.flush_draft_if_due();
         if self.settings != self.saved {
             self.saved = self.settings.clone();
@@ -893,6 +1511,9 @@ impl eframe::App for App {
                 } else {
                     self.shell_screen(ui);
                 }
+            }
+            Screen::PreJoin if self.room.waiting.is_some() || self.room.denied => {
+                self.lobby_wait_screen(ui);
             }
             Screen::PreJoin => self.prejoin_screen(ui),
             Screen::Meeting => self.meeting_screen(ui),

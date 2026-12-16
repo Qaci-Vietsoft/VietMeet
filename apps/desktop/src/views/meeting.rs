@@ -8,8 +8,9 @@ use crate::icons::{self, Icon};
 use crate::media::{
     FrameSlot,
     screen::ShareTarget,
-    session::{Command, Status, View},
+    session::{Command, Quality, Status, View},
 };
+use crate::room::{self, Layout, Menu};
 use crate::theme::{Tokens, ds};
 use crate::widgets::{
     Tone, ToolStyle, banner, elided, icon_button, paint_contain, paint_cover, paint_initials,
@@ -22,6 +23,8 @@ struct Tile {
     mic_on: bool,
     speaking: bool,
     video: Option<FrameSlot>,
+    /// Place in the raised-hand queue (1 = first).
+    hand: Option<usize>,
 }
 
 const GAP: f32 = 12.0;
@@ -31,7 +34,8 @@ const NARROW_STAGE: f32 = 480.0;
 /// Small windows get an icon-only toolbar.
 fn compact(ctx: &egui::Context) -> bool {
     let size = ctx.content_rect().size();
-    size.x < 720.0 || size.y < 540.0
+    // Nine controls: captions only fit in a wide window.
+    size.x < 980.0 || size.y < 540.0
 }
 
 /// Which optional header items fit in `space`. `widths` is ordered from most to
@@ -88,13 +92,19 @@ impl App {
                 let unread = chat.messages.len().saturating_sub(self.read_messages);
                 self.toolbar(ui, view, unread, compact);
             });
-        if self.show_chat {
+        if self.show_chat || self.room.show_people {
             let width = (ui.ctx().content_rect().width() * 0.42).clamp(260.0, 340.0);
             egui::Panel::right("chat_panel")
                 .exact_size(width)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(t.card).inner_margin(12))
-                .show(ui, |ui| self.chat_panel(ui, chat));
+                .show(ui, |ui| {
+                    if self.room.show_people {
+                        self.people_panel(ui);
+                    } else {
+                        self.chat_panel(ui, chat);
+                    }
+                });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(GAP))
@@ -106,7 +116,22 @@ impl App {
                 if let Some(notice) = &view.notice {
                     banner(ui, Tone::Warn, notice);
                 }
+                if view.quality == Quality::Poor {
+                    banner(
+                        ui,
+                        Tone::Warn,
+                        "Mạng yếu: hình ảnh có thể tạm dừng để giữ âm thanh ổn định.",
+                    );
+                }
+                if let Some(note) = &self.room.export_note
+                    && !self.room.show_people
+                {
+                    banner(ui, Tone::Info, note);
+                }
+                self.lobby_requests(ui);
+                let area = ui.available_rect_before_wrap();
                 self.stage(ui, view);
+                self.paint_reactions(ui, area);
             });
         self.share_picker(ui);
     }
@@ -169,8 +194,12 @@ impl App {
                 ui.label("Mã phòng");
             }
             ui.add(egui::Label::new(code));
-            if icon_button(ui, Icon::Copy, "Sao chép mã phòng").clicked() {
-                ui.ctx().copy_text(self.code.clone());
+            let (label, text) = match &self.meeting {
+                Some(m) => ("Sao chép liên kết", m.join_url.clone()),
+                None => ("Sao chép mã phòng", self.code.clone()),
+            };
+            if icon_button(ui, Icon::Copy, label).clicked() {
+                ui.ctx().copy_text(text);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.theme_toggle(ui);
@@ -190,10 +219,23 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
         let gap = if compact { 8.0 } else { GAP };
-        let width = 5.0 * tool_size(compact).x + 4.0 * gap;
+        // Roles, hand and reactions need a signed-in meeting on a server that has them.
+        let roomy = self.room.supported && self.auth.is_some();
+        let buttons = if roomy { 9 } else { 6 };
+        let width = buttons as f32 * tool_size(compact).x + (buttons - 1) as f32 * gap;
         let button = |ui: &mut Ui, icon, label, hint, style| {
             tool_button(ui, icon, label, hint, style, compact)
         };
+        let block = room::share_block(self.my_role()).or(view
+            .share_denied
+            .then_some("Bạn không có quyền chia sẻ màn hình"));
+        let hand_up = self.participant_hand_raised();
+        let waiting = if self.my_role().is_some_and(room::Role::can_manage) {
+            room::waiting(&self.room.participants).len()
+        } else {
+            0
+        };
+        let (mut react_anchor, mut layout_anchor) = (None, None);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
@@ -219,13 +261,13 @@ impl App {
                     self.command(Command::Camera(!view.cam_on));
                 }
             });
-            ui.add_enabled_ui(connected, |ui| {
+            ui.add_enabled_ui(connected && (block.is_none() || view.sharing), |ui| {
                 let (icon, hint, style) = if view.sharing {
                     (Icon::StopShare, "Dừng chia sẻ", ToolStyle::Active)
                 } else {
                     (
                         Icon::Share,
-                        "Chia sẻ màn hình hoặc cửa sổ",
+                        block.unwrap_or("Chia sẻ màn hình hoặc cửa sổ"),
                         ToolStyle::Normal,
                     )
                 };
@@ -233,6 +275,58 @@ impl App {
                     self.share_clicked();
                 }
             });
+            if roomy {
+                ui.add_enabled_ui(connected, |ui| {
+                    let (hint, style) = if hand_up {
+                        ("Hạ tay", ToolStyle::Active)
+                    } else {
+                        ("Giơ tay", ToolStyle::Normal)
+                    };
+                    if button(ui, Icon::Hand, "Giơ tay", hint, style).clicked() {
+                        self.set_hand(!hand_up);
+                    }
+                    let open = self.room.menu == Some(Menu::Reactions);
+                    let style = if open {
+                        ToolStyle::Active
+                    } else {
+                        ToolStyle::Normal
+                    };
+                    let response = button(ui, Icon::Smile, "Cảm xúc", "Gửi cảm xúc", style);
+                    if response.clicked() {
+                        self.room.menu = (!open).then_some(Menu::Reactions);
+                    }
+                    react_anchor = Some(response.rect);
+                });
+            }
+            let open = self.room.menu == Some(Menu::Layout);
+            let style = if open {
+                ToolStyle::Active
+            } else {
+                ToolStyle::Normal
+            };
+            let response = button(ui, Icon::Layout, "Bố cục", "Đổi bố cục hiển thị", style);
+            if response.clicked() {
+                self.room.menu = (!open).then_some(Menu::Layout);
+            }
+            layout_anchor = Some(response.rect);
+            if roomy {
+                let style = if self.room.show_people {
+                    ToolStyle::Active
+                } else {
+                    ToolStyle::Normal
+                };
+                let response = button(ui, Icon::Users, "Mọi người", "Mọi người", style);
+                if waiting > 0 {
+                    badge(ui, &response, waiting);
+                }
+                if response.clicked() {
+                    if self.room.show_people {
+                        self.room.show_people = false;
+                    } else {
+                        self.open_people();
+                    }
+                }
+            }
             let style = if self.show_chat {
                 ToolStyle::Active
             } else {
@@ -240,19 +334,13 @@ impl App {
             };
             let response = button(ui, Icon::Chat, "Trò chuyện", "Trò chuyện", style);
             if unread > 0 {
-                let t = Tokens::of(ui);
-                let center = response.rect.right_top() + vec2(-12.0, 10.0);
-                ui.painter().circle_filled(center, 9.0, t.danger);
-                ui.painter().text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    unread.min(99).to_string(),
-                    font_bold(11.0),
-                    Color32::WHITE,
-                );
+                badge(ui, &response, unread);
             }
             if response.clicked() {
                 self.show_chat = !self.show_chat;
+                if self.show_chat {
+                    self.room.show_people = false;
+                }
                 self.ime.reset();
             }
             if button(ui, Icon::Leave, "Rời phòng", "Rời phòng", ToolStyle::Danger).clicked()
@@ -260,6 +348,92 @@ impl App {
                 self.leave();
             }
         });
+        match (self.room.menu, react_anchor, layout_anchor) {
+            (Some(Menu::Reactions), Some(anchor), _) => self.reaction_menu(ui, anchor),
+            (Some(Menu::Layout), _, Some(anchor)) => self.layout_menu(ui, anchor),
+            _ => {}
+        }
+    }
+
+    /// Whether my own hand is up (from the room list).
+    fn participant_hand_raised(&self) -> bool {
+        let own = &self.participant_id;
+        self.room
+            .participants
+            .iter()
+            .any(|p| &p.id == own && p.hand_raised_at.is_some())
+    }
+
+    fn menu_frame(anchor: Rect, id: &'static str, width: f32) -> egui::Area {
+        egui::Area::new(egui::Id::unique(id))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(anchor.center().x - width / 2.0, anchor.top() - 8.0))
+            .pivot(egui::Align2::LEFT_BOTTOM)
+    }
+
+    fn reaction_menu(&mut self, ui: &mut Ui, anchor: Rect) {
+        let mut picked = None;
+        let width = 5.0 * 48.0 + 24.0;
+        let area = Self::menu_frame(anchor, "reaction_menu", width);
+        let response = area.show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for emoji in room::MEETING_EMOJI {
+                        let button = egui::Button::new(RichText::new(emoji).size(24.0))
+                            .min_size(vec2(44.0, 44.0));
+                        if ui.add(button).on_hover_text("Gửi cảm xúc").clicked() {
+                            picked = Some(emoji);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(emoji) = picked {
+            self.send_reaction(emoji);
+        }
+        if response.response.clicked_elsewhere()
+            && !anchor.contains(ui.ctx().pointer_latest_pos().unwrap_or_default())
+        {
+            self.room.menu = None;
+        }
+    }
+
+    fn layout_menu(&mut self, ui: &mut Ui, anchor: Rect) {
+        let mut picked = None;
+        let has_pin = self.room.pinned.is_some();
+        let area = Self::menu_frame(anchor, "layout_menu", 220.0);
+        let response = area.show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(200.0);
+                for layout in Layout::ALL {
+                    let current = self.room.layout == layout;
+                    let label = if current {
+                        format!("✓ {}", layout.label())
+                    } else {
+                        layout.label().to_owned()
+                    };
+                    let enabled = layout != Layout::Pin || has_pin;
+                    let response = ui.add_enabled(enabled, egui::Button::new(label));
+                    let response = if enabled {
+                        response
+                    } else {
+                        response.on_disabled_hover_text("Nhấn vào hình một người để ghim")
+                    };
+                    if response.clicked() {
+                        picked = Some(layout);
+                    }
+                }
+            });
+        });
+        if let Some(layout) = picked {
+            self.room.layout = layout;
+            self.room.menu = None;
+        }
+        if response.response.clicked_elsewhere()
+            && !anchor.contains(ui.ctx().pointer_latest_pos().unwrap_or_default())
+        {
+            self.room.menu = None;
+        }
     }
 
     fn command(&self, command: Command) {
@@ -282,12 +456,15 @@ impl App {
     }
 
     fn tiles(&self, view: &View) -> Vec<Tile> {
+        let queue = room::hand_queue(&self.room.participants);
+        let hand = |id: &str| queue.iter().position(|p| p.id == id).map(|i| i + 1);
         let mut tiles = vec![Tile {
             key: "self".into(),
             name: format!("{} (bạn)", self.settings.name.trim()),
             mic_on: view.mic_on,
             speaking: false,
             video: view.local_video.clone().filter(|_| view.cam_on),
+            hand: hand(&self.participant_id),
         }];
         tiles.extend(view.peers.iter().map(|peer| Tile {
             key: peer.id.clone(),
@@ -295,6 +472,7 @@ impl App {
             mic_on: peer.mic_on,
             speaking: peer.speaking,
             video: peer.video.clone().filter(|_| peer.cam_on),
+            hand: hand(&peer.id),
         }));
         tiles
     }
@@ -304,76 +482,80 @@ impl App {
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, Sense::hover());
         let tiles = self.tiles(view);
+        if let Some(peer) = view.peers.iter().find(|p| p.speaking) {
+            self.room.speaker = Some(peer.id.clone());
+        }
 
-        let Some(share) = &view.share else {
-            let (columns, width) = grid(tiles.len(), area.width(), area.height());
-            let size = vec2(width, width * 9.0 / 16.0);
-            let rows = tiles.len().div_ceil(columns);
-            let top = area.center().y - (rows as f32 * (size.y + GAP) - GAP) / 2.0;
-            for (row, chunk) in tiles.chunks(columns).enumerate() {
-                let left = area.center().x - (chunk.len() as f32 * (size.x + GAP) - GAP) / 2.0;
-                for (column, tile) in chunk.iter().enumerate() {
-                    let min = pos2(
-                        left + column as f32 * (size.x + GAP),
-                        top + row as f32 * (size.y + GAP),
-                    );
-                    self.tile(ui, Rect::from_min_size(min, size), tile);
-                }
+        if let Some(share) = &view.share {
+            // Shared screen large, people in a strip beside it, or below when narrow.
+            let (main, rects) = split_stage(area, tiles.len());
+            ui.painter().rect_filled(main, ds::RADIUS, Color32::BLACK);
+            if let Some(texture) = self.textures.update(ui.ctx(), "share", &share.video) {
+                paint_contain(ui, main.shrink(4.0), &texture);
+            }
+            let caption = if share.mine {
+                "Bạn đang chia sẻ màn hình".to_owned()
+            } else {
+                format!("{} đang chia sẻ", share.owner)
+            };
+            name_pill(ui, main, &caption, None);
+            for (tile, rect) in tiles.iter().zip(rects) {
+                self.tile(ui, rect, tile);
+            }
+            ui.painter().rect_stroke(
+                main,
+                ds::RADIUS,
+                Stroke::new(1.0, t.border),
+                StrokeKind::Inside,
+            );
+            return;
+        }
+
+        let keys: Vec<String> = tiles.iter().map(|tile| tile.key.clone()).collect();
+        let main_key = room::main_tile(
+            self.room.layout,
+            &keys,
+            self.room.speaker.as_deref(),
+            self.room.pinned.as_deref(),
+        );
+        if let Some(main_key) = main_key {
+            // Speaker and pinned layouts: one large tile, the others in the strip.
+            let others: Vec<&Tile> = tiles.iter().filter(|tile| tile.key != main_key).collect();
+            let (main, rects) = split_stage(area, others.len());
+            if let Some(tile) = tiles.iter().find(|tile| tile.key == main_key) {
+                self.tile(ui, main, tile);
+            }
+            for (tile, rect) in others.into_iter().zip(rects) {
+                self.tile(ui, rect, tile);
             }
             return;
-        };
-
-        // Shared screen large, people in a strip beside it, or below when narrow.
-        let below = area.width() < NARROW_STAGE;
-        let strip = if below {
-            (area.height() * 0.22).clamp(56.0, 96.0)
-        } else {
-            (area.width() * 0.22).clamp(120.0, 240.0)
-        };
-        let main = if below {
-            Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - GAP))
-        } else {
-            Rect::from_min_max(area.min, pos2(area.right() - strip - GAP, area.bottom()))
-        };
-        ui.painter().rect_filled(main, ds::RADIUS, Color32::BLACK);
-        if let Some(texture) = self.textures.update(ui.ctx(), "share", &share.video) {
-            paint_contain(ui, main.shrink(4.0), &texture);
         }
-        let caption = if share.mine {
-            "Bạn đang chia sẻ màn hình".to_owned()
-        } else {
-            format!("{} đang chia sẻ", share.owner)
-        };
-        name_pill(ui, main, &caption, None);
 
-        let count = tiles.len() as f32;
-        let size = if below {
-            let width = ((area.width() - GAP * (count - 1.0)) / count).min(strip * 16.0 / 9.0);
-            vec2(width, strip)
-        } else {
-            let height = ((area.height() - GAP * (count - 1.0)) / count).min(strip * 9.0 / 16.0);
-            vec2(strip, height)
-        };
-        for (index, tile) in tiles.iter().enumerate() {
-            let min = if below {
-                pos2(
-                    area.left() + index as f32 * (size.x + GAP),
-                    main.bottom() + GAP,
-                )
-            } else {
-                pos2(
-                    main.right() + GAP,
-                    area.top() + index as f32 * (size.y + GAP),
-                )
-            };
-            self.tile(ui, Rect::from_min_size(min, size), tile);
+        let (columns, width) = grid(tiles.len(), area.width(), area.height());
+        let size = vec2(width, width * 9.0 / 16.0);
+        let rows = tiles.len().div_ceil(columns);
+        let top = area.center().y - (rows as f32 * (size.y + GAP) - GAP) / 2.0;
+        for (row, chunk) in tiles.chunks(columns).enumerate() {
+            let left = area.center().x - (chunk.len() as f32 * (size.x + GAP) - GAP) / 2.0;
+            for (column, tile) in chunk.iter().enumerate() {
+                let min = pos2(
+                    left + column as f32 * (size.x + GAP),
+                    top + row as f32 * (size.y + GAP),
+                );
+                self.tile(ui, Rect::from_min_size(min, size), tile);
+            }
         }
-        ui.painter().rect_stroke(
-            main,
-            ds::RADIUS,
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
-        );
+    }
+
+    /// Click a tile to pin it large; click the pinned one to go back to the gallery.
+    fn toggle_pin(&mut self, key: &str) {
+        if self.room.pinned.as_deref() == Some(key) && self.room.layout == Layout::Pin {
+            self.room.pinned = None;
+            self.room.layout = Layout::Gallery;
+        } else {
+            self.room.pinned = Some(key.to_owned());
+            self.room.layout = Layout::Pin;
+        }
     }
 
     fn tile(&mut self, ui: &mut Ui, rect: Rect, tile: &Tile) {
@@ -395,6 +577,40 @@ impl App {
         ui.painter()
             .rect_stroke(rect, ds::RADIUS, stroke, StrokeKind::Inside);
         name_pill(ui, rect, &tile.name, Some(tile.mic_on));
+        let pinned = self.room.layout == Layout::Pin
+            && self.room.pinned.as_deref() == Some(tile.key.as_str());
+        if let Some(position) = tile.hand {
+            hand_badge(ui, rect, position);
+        }
+        if pinned {
+            let spot = Rect::from_min_size(
+                pos2(rect.right() - 30.0, rect.top() + 8.0),
+                vec2(22.0, 22.0),
+            );
+            ui.painter().rect_filled(
+                spot.expand(3.0),
+                ds::RADIUS_SM,
+                Color32::from_black_alpha(170),
+            );
+            icons::paint(ui.painter(), spot, Icon::Pin, Color32::WHITE);
+        }
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("meeting_tile", tile.key.as_str())),
+            Sense::click(),
+        );
+        let hint = if pinned {
+            "Bỏ ghim"
+        } else {
+            "Ghim vào khung lớn"
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{hint}: {}", tile.name))
+        });
+        if response.clicked() {
+            self.toggle_pin(&tile.key);
+        }
+        response.on_hover_text(hint);
     }
 
     fn share_picker(&mut self, ui: &mut Ui) {
@@ -496,6 +712,69 @@ fn source_row(ui: &mut Ui, title: &str) -> egui::Response {
     response
 }
 
+/// The large area and the strip of `count` small tiles beside it (below it when narrow).
+pub(crate) fn split_stage(area: Rect, count: usize) -> (Rect, Vec<Rect>) {
+    if count == 0 {
+        return (area, Vec::new());
+    }
+    let below = area.width() < NARROW_STAGE;
+    let strip = if below {
+        (area.height() * 0.22).clamp(56.0, 96.0)
+    } else {
+        (area.width() * 0.22).clamp(120.0, 240.0)
+    };
+    let main = if below {
+        Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - GAP))
+    } else {
+        Rect::from_min_max(area.min, pos2(area.right() - strip - GAP, area.bottom()))
+    };
+    let count_f = count as f32;
+    let size = if below {
+        let width = ((area.width() - GAP * (count_f - 1.0)) / count_f).min(strip * 16.0 / 9.0);
+        vec2(width, strip)
+    } else {
+        let height = ((area.height() - GAP * (count_f - 1.0)) / count_f).min(strip * 9.0 / 16.0);
+        vec2(strip, height)
+    };
+    let rects = (0..count)
+        .map(|index| {
+            let min = if below {
+                pos2(
+                    area.left() + index as f32 * (size.x + GAP),
+                    main.bottom() + GAP,
+                )
+            } else {
+                pos2(
+                    main.right() + GAP,
+                    area.top() + index as f32 * (size.y + GAP),
+                )
+            };
+            Rect::from_min_size(min, size)
+        })
+        .collect();
+    (main, rects)
+}
+
+/// Raised hand with its place in the queue, top-left of a tile.
+fn hand_badge(ui: &mut Ui, tile: Rect, position: usize) {
+    let t = Tokens::of(ui);
+    let pill = Rect::from_min_size(pos2(tile.left() + 8.0, tile.top() + 8.0), vec2(48.0, 26.0));
+    ui.painter().rect_filled(pill, ds::RADIUS_PILL, t.wait_bg);
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pill.left_center() + vec2(15.0, 0.0), vec2(16.0, 16.0)),
+        Icon::Hand,
+        t.wait_fg,
+    );
+    ui.painter().text(
+        pill.right_center() - vec2(12.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        position.to_string(),
+        font_bold(ds::TEXT_BADGE),
+        t.wait_fg,
+    );
+}
+
 /// Name label in a tile corner; the mic-off mark has its own slot so a long
 /// name is cut instead of running into it.
 fn name_pill(ui: &mut Ui, tile: Rect, name: &str, mic_on: Option<bool>) {
@@ -527,6 +806,20 @@ fn name_pill(ui: &mut Ui, tile: Rect, name: &str, mic_on: Option<bool>) {
     ui.painter().galley(at, galley, Color32::WHITE);
 }
 
+/// Count bubble in the top-right corner of a toolbar button.
+fn badge(ui: &Ui, response: &egui::Response, count: usize) {
+    let t = Tokens::of(ui);
+    let center = response.rect.right_top() + vec2(-12.0, 10.0);
+    ui.painter().circle_filled(center, 9.0, t.danger);
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        count.min(99).to_string(),
+        font_bold(11.0),
+        Color32::WHITE,
+    );
+}
+
 fn pill(ui: &mut Ui, fill: Color32, color: Color32, text: &str) {
     egui::Frame::new()
         .fill(fill)
@@ -543,6 +836,8 @@ fn pill(ui: &mut Ui, fill: Color32, color: Color32, text: &str) {
 
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod room_tests;
 
 #[cfg(test)]
 mod tests {

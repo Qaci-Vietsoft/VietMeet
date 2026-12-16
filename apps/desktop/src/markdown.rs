@@ -198,11 +198,10 @@ pub fn parse_markdown(source: &str, allowed_mentions: &[String]) -> ParsedMarkdo
         }
 
         match event {
-            Event::Start(Tag::Paragraph) => {
-                if !in_list_item && !in_blockquote {
-                    current_spans.clear();
-                }
+            Event::Start(Tag::Paragraph) if !in_list_item && !in_blockquote => {
+                current_spans.clear();
             }
+            Event::Start(Tag::Paragraph) => {}
             Event::End(TagEnd::Paragraph) => {
                 if !in_list_item && !in_blockquote {
                     flush_spans(
