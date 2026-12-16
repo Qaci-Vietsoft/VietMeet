@@ -822,6 +822,71 @@ impl V1Client for FakeV1Client {
         Ok(())
     }
 
+    /// Substring match on folded text, newest first (the server ranks by trigram similarity first).
+    async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let q = query.q.trim();
+        if q.contains('\0') || q.chars().count() < MIN_SEARCH_CHARS || q.chars().count() > 200 {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        let q = folded(q);
+        let wants = |kind| query.kind.is_none() || query.kind == Some(kind);
+        let skip = usize::try_from(query.before.unwrap_or(0)).unwrap_or(usize::MAX);
+        let max = limit(Some(query.limit.unwrap_or(20)));
+        if let Some(id) = &query.conversation_id {
+            state.room(user, id)?;
+        }
+        let in_scope = |room: &&Room| {
+            room.members.contains_key(user)
+                && query
+                    .conversation_id
+                    .as_ref()
+                    .is_none_or(|id| *id == room.id)
+        };
+        let mut results = SearchResults::default();
+        if wants(SearchKind::Messages) {
+            let mut found: Vec<_> = state
+                .rooms
+                .values()
+                .filter(in_scope)
+                .flat_map(|room| room.messages.iter().map(move |message| (room, message)))
+                .filter(|(_, message)| !message.deleted && folded(&message.body).contains(&q))
+                .collect();
+            found.sort_by(|a, b| (&b.1.created_at, &b.1.id).cmp(&(&a.1.created_at, &a.1.id)));
+            results.messages = found
+                .into_iter()
+                .skip(skip)
+                .take(max)
+                .map(|(room, message)| SearchHit {
+                    message: room.view(message, user),
+                    conversation: room.summary(user),
+                })
+                .collect();
+        }
+        if wants(SearchKind::People) {
+            let mut people: Vec<_> = state
+                .users
+                .values()
+                .filter(|person| {
+                    folded(&person.display_name).contains(&q) || folded(&person.email).contains(&q)
+                })
+                .filter(|person| {
+                    query.conversation_id.as_ref().is_none_or(|id| {
+                        state
+                            .rooms
+                            .get(id)
+                            .is_some_and(|room| room.members.contains_key(&person.id))
+                    })
+                })
+                .cloned()
+                .collect();
+            people.sort_by_key(|person| (person.display_name.to_lowercase(), person.id.clone()));
+            results.people = people.into_iter().skip(skip).take(max).collect();
+        }
+        Ok(results)
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut state = self.0.lock().unwrap();
         let user = state.user(state.signed_in(token)?)?.clone();

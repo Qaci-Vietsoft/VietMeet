@@ -151,7 +151,7 @@ pub(super) fn conversation_id(id: &str) -> Result<Uuid, Error> {
     parse_id(id, CONVERSATION_NOT_FOUND)
 }
 
-async fn summary(
+pub(super) async fn summary(
     db: &mut PgConnection,
     id: Uuid,
     user: Uuid,

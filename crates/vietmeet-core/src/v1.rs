@@ -354,3 +354,61 @@ pub enum ServerEvent {
         code: String,
     },
 }
+
+/// `kind` of `GET /search`. Without it every group is searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    Messages,
+    People,
+    Files,
+}
+
+impl SearchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Messages => "messages",
+            Self::People => "people",
+            Self::Files => "files",
+        }
+    }
+}
+
+/// Shortest query, in characters after trimming.
+pub const MIN_SEARCH_CHARS: usize = 2;
+
+/// `GET /search` query. `before` is the number of hits of the group to skip: hits are
+/// ranked, so there is no stable key to page by.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+    pub kind: Option<SearchKind>,
+    pub conversation_id: Option<String>,
+    pub limit: Option<u32>,
+    pub before: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub message: Message,
+    pub conversation: ConversationSummary,
+}
+
+/// A file as listed in search and in a conversation's files (M13 fills it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSummary {
+    pub id: String,
+    pub name: String,
+    pub current_version: u32,
+    pub size: u64,
+    pub mime: String,
+    pub uploaded_by: UserRef,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub messages: Vec<SearchHit>,
+    pub people: Vec<User>,
+    pub files: Vec<FileSummary>,
+}
