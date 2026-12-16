@@ -1,4 +1,5 @@
 //! Frames shared between capture/decoder threads and the UI, plus pixel conversion.
+pub mod audio_io;
 pub mod screen;
 pub mod session;
 pub mod video;
