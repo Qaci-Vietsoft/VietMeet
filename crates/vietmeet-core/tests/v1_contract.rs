@@ -311,3 +311,36 @@ fn reaction_emoji_allowed_set() {
     assert!(!is_reaction_emoji(""));
     assert_eq!(MAX_PINS, 20);
 }
+
+#[test]
+fn edit_message_and_events() {
+    assert_wire(
+        &EditMessage {
+            body: "10 giờ".into(),
+        },
+        json!({"body": "10 giờ"}),
+    );
+    assert!(EditMessage { body: "x".into() }.is_valid());
+    assert!(!EditMessage { body: " \n".into() }.is_valid());
+    assert!(!EditMessage { body: "a\0".into() }.is_valid());
+    assert!(
+        !EditMessage {
+            body: "x".repeat(MAX_BODY_BYTES + 1)
+        }
+        .is_valid()
+    );
+    assert_wire(
+        &ConversationEvent::MessageEdited {
+            message_id: "m1".into(),
+            body: "10 giờ".into(),
+            edited_at: "2026-12-16T02:00:00Z".into(),
+        },
+        json!({"kind": "message_edited", "message_id": "m1", "body": "10 giờ", "edited_at": "2026-12-16T02:00:00Z"}),
+    );
+    assert_wire(
+        &ConversationEvent::MessageDeleted {
+            message_id: "m1".into(),
+        },
+        json!({"kind": "message_deleted", "message_id": "m1"}),
+    );
+}

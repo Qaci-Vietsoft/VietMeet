@@ -270,6 +270,23 @@ impl V1Client for HttpV1Client {
         json(self.request(Method::GET, &["conversations", id, "pins"], token)?).await
     }
 
+    async fn edit_message(
+        &self,
+        token: &str,
+        message_id: &str,
+        request: EditMessage,
+    ) -> Result<Message> {
+        json(
+            self.request(Method::PATCH, &["messages", message_id], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn delete_message(&self, token: &str, message_id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["messages", message_id], token)?).await
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut url = self.url(&["ws"]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };

@@ -192,7 +192,7 @@ impl Room {
                 message_id: message.id.clone(),
                 author: message.author.clone(),
                 excerpt: message.body.chars().take(160).collect(),
-                deleted: false,
+                deleted: message.deleted,
                 created_at: message.created_at.clone(),
             }),
             muted: false,
@@ -741,6 +741,85 @@ impl V1Client for FakeV1Client {
             .filter_map(|pin| room.messages.iter().find(|message| message.id == *pin))
             .map(|message| room.view(message, user))
             .collect())
+    }
+
+    async fn edit_message(
+        &self,
+        token: &str,
+        message_id: &str,
+        request: EditMessage,
+    ) -> Result<Message> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let room_id = state.message_room(&user, message_id)?;
+        let room = state.room_mut(&user, &room_id)?;
+        let at = room
+            .messages
+            .iter()
+            .position(|message| message.id == message_id)
+            .expect("found by message_room");
+        if room.messages[at].author.id != user {
+            return Err(error(codes::FORBIDDEN));
+        }
+        if room.messages[at].deleted {
+            return Err(error(codes::VERSION_CONFLICT));
+        }
+        if !request.is_valid() {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        if room.messages[at].body != request.body {
+            let edited_at = format!("2026-01-01T00:00:{:02}Z", room.events.len() % 60);
+            room.messages[at].body = request.body.clone();
+            room.messages[at].edited_at = Some(edited_at.clone());
+            let after = room.events.len();
+            let activity = room.activity;
+            room.add(
+                activity,
+                ConversationEvent::MessageEdited {
+                    message_id: message_id.into(),
+                    body: request.body,
+                    edited_at,
+                },
+            );
+            state.publish_events(&room_id, after, false);
+        }
+        let room = state.room(&user, &room_id)?;
+        Ok(room.view(&room.messages[at], &user))
+    }
+
+    async fn delete_message(&self, token: &str, message_id: &str) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let room_id = state.message_room(&user, message_id)?;
+        let room = state.room_mut(&user, &room_id)?;
+        let message = room
+            .messages
+            .iter_mut()
+            .find(|message| message.id == message_id)
+            .expect("found by message_room");
+        if message.author.id != user {
+            return Err(error(codes::FORBIDDEN));
+        }
+        if message.deleted {
+            return Ok(());
+        }
+        message.deleted = true;
+        message.body.clear();
+        message.mentions.clear();
+        message.reactions.clear();
+        message.attachments.clear();
+        room.reactions.retain(|(id, ..)| id != message_id);
+        room.pins.retain(|id| id != message_id);
+        let after = room.events.len();
+        let activity = room.activity;
+        room.add(
+            activity,
+            ConversationEvent::MessageDeleted {
+                message_id: message_id.into(),
+            },
+        );
+        state.publish_events(&room_id, after, false);
+        Ok(())
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

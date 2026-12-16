@@ -426,6 +426,7 @@ fn apply_event_unchecked(
             if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
                 msg.body.clear();
                 msg.deleted = true;
+                msg.pinned = false;
                 msg.reactions.clear();
                 msg.attachments.clear();
                 msg.mentions.clear();

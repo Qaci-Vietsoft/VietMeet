@@ -22,6 +22,7 @@ use crate::{App, Error};
 pub(super) struct Target {
     pub conversation: Uuid,
     pub deleted: bool,
+    pub author: Uuid,
 }
 
 /// Find a message the caller can see. Messages of chats the caller is not in are `404`, as if absent.
@@ -41,8 +42,8 @@ pub(super) async fn target(
         .await
         .map_err(|_| MESSAGE_NOT_FOUND)?;
     // Read again after the conversation lock: a concurrent delete has committed by now.
-    let deleted: bool =
-        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM chat.messages WHERE id = $1")
+    let (deleted, author): (bool, Uuid) =
+        sqlx::query_as("SELECT deleted_at IS NOT NULL, author_id FROM chat.messages WHERE id = $1")
             .bind(message)
             .fetch_one(&mut *db)
             .await?;
@@ -50,6 +51,7 @@ pub(super) async fn target(
         Target {
             conversation,
             deleted,
+            author,
         },
         member,
     ))

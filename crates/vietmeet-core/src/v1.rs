@@ -217,6 +217,22 @@ impl SendMessage {
     }
 }
 
+/// `PATCH /messages/{id}` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditMessage {
+    /// New Markdown source.
+    pub body: String,
+}
+
+impl EditMessage {
+    /// The same body checks as [`SendMessage::is_valid`] (`400 invalid_request`).
+    pub fn is_valid(&self) -> bool {
+        !self.body.trim().is_empty()
+            && self.body.len() <= MAX_BODY_BYTES
+            && !self.body.contains('\0')
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageQuote {
     pub message_id: String,
