@@ -60,6 +60,8 @@ pub mod codes {
     pub const REPLIES_LOCKED: &str = "replies_locked";
     pub const ALREADY_EXISTS: &str = "already_exists";
     pub const VERSION_CONFLICT: &str = "version_conflict";
+    pub const FILE_NOT_FOUND: &str = "file_not_found";
+    pub const UPLOAD_INCOMPLETE: &str = "upload_incomplete";
     pub const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
     pub const LIMIT_REACHED: &str = "limit_reached";
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
@@ -246,7 +248,8 @@ impl SendMessage {
         !id.trim().is_empty()
             && id.len() <= MAX_CLIENT_ID_BYTES
             && !id.contains('\0')
-            && !body.trim().is_empty()
+            && (!body.trim().is_empty() || !self.attachments.is_empty())
+            && self.attachments.len() <= MAX_FILE_ATTACHMENTS
             && body.len() <= MAX_BODY_BYTES
             && !body.contains('\0')
             && self
@@ -1022,4 +1025,6 @@ pub struct SetRecording {
 }
 
 mod calls;
+mod files;
 pub use calls::*;
+pub use files::*;

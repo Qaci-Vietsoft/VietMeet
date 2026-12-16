@@ -1,6 +1,7 @@
 mod activity;
 mod chat;
 mod edit;
+mod files;
 mod gate;
 mod identity;
 mod meetings;
@@ -36,6 +37,7 @@ const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFL
 const RATE_LIMITED: Error = Error(StatusCode::TOO_MANY_REQUESTS, codes::RATE_LIMITED);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
+pub(super) use files::{Storage, sweep as sweep_files};
 pub(super) use gate::SignInGate;
 pub(super) use meetings::attendance::webhook as livekit_webhook;
 pub(super) use meetings::calls::sweep as sweep_calls;
@@ -69,6 +71,13 @@ pub(super) fn routes() -> Router<App> {
         )
         .route("/messages/{id}", patch(edit::patch).delete(edit::delete))
         .route("/messages/{id}/pin", put(rich::pin).delete(rich::unpin))
+        .route("/files", post(files::begin))
+        .route("/files/{id}/versions/{v}/upload", put(files::upload))
+        .route("/files/{id}/versions/{v}/complete", post(files::complete))
+        .route("/files/{id}/versions/{v}", delete(files::abort))
+        .route("/files/{id}/download", get(files::download))
+        .route("/files/{id}/versions/{v}/content", get(files::content))
+        .route("/conversations/{id}/files", get(files::list))
         .route("/search", get(search::search))
         .route("/activity", get(activity::list))
         .route("/activity/unread-count", get(activity::unread_count))

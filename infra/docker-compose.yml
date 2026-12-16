@@ -18,7 +18,18 @@ services:
     ports: ["127.0.0.1:${REDIS_PORT:-16379}:6379"]
   minio:
     image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
-    command: server /tmp/minio --console-address ":9001"
+    entrypoint: ["/bin/sh", "-ec"]
+    # Initialize an empty bucket on the local volume. MinIO denies anonymous access by default.
+    command: ["mkdir -p /home/minio/storage/vietmeet-files && exec minio server /home/minio/storage --console-address ':9001'"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    environment:
+      MINIO_ROOT_USER: vietmeetlocal
+      MINIO_ROOT_PASSWORD: vietmeet-local-storage
+    volumes: [miniodata:/home/minio]
     ports: ["127.0.0.1:${MINIO_PORT:-19000}:9000", "127.0.0.1:${MINIO_CONSOLE_PORT:-19001}:9001"]
   livekit:
     image: livekit/livekit-server:v1.14.0
@@ -34,7 +45,14 @@ services:
       dockerfile: infra/Dockerfile
     depends_on:
       postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
     environment:
+      <<: &file-storage
+        VIETMEET_FILES_ENABLED: "1"
+        VIETMEET_FILES_ENDPOINT: http://minio:9000
+        VIETMEET_FILES_ACCESS_KEY_ID: vietmeetlocal
+        VIETMEET_FILES_SECRET_ACCESS_KEY: vietmeet-local-storage
+      VIETMEET_FILES_BUCKET: vietmeet-files
       DATABASE_URL: postgresql://vietmeet@postgres/vietmeet
       LIVEKIT_URL: ws://livekit:7880
       LIVEKIT_PUBLIC_URL: ws://127.0.0.1:${LIVEKIT_PORT:-17880}
@@ -78,5 +96,56 @@ services:
       VIETMEET_DEV_INVITE_CODE: compose-test-invite
       VIETMEET_CALL_SWEEP: "0"
     ports: ["127.0.0.1:${API_GATED_PORT:-18082}:8080"]
+  minio-files-caps:
+    image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["mkdir -p /tmp/minio/vietmeet-files-caps && exec minio server /tmp/minio"]
+    environment:
+      MINIO_ROOT_USER: vietmeetlocal
+      MINIO_ROOT_PASSWORD: vietmeet-local-storage
+    tmpfs: [/tmp/minio]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  postgres-files-caps:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: vietmeet
+      POSTGRES_USER: vietmeet
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U vietmeet"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+  api-rs-files-caps:
+    image: vietmeet-api-rs:local
+    depends_on:
+      api-rs: {condition: service_started}
+      minio-files-caps: {condition: service_healthy}
+      postgres-files-caps: {condition: service_healthy}
+    environment:
+      <<: *file-storage
+      DATABASE_URL: postgresql://vietmeet@postgres-files-caps/vietmeet
+      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_PUBLIC_URL: ws://127.0.0.1:${LIVEKIT_PORT:-17880}
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: secret
+      VIETMEET_DEV_AUTH: "1"
+      VIETMEET_CALL_SWEEP: "0"
+      VIETMEET_FILES_ENDPOINT: http://minio-files-caps:9000
+      VIETMEET_FILES_BUCKET: vietmeet-files-caps
+      VIETMEET_FILES_MAX_FILE_BYTES: "16"
+      VIETMEET_FILES_USER_MAX_BYTES: "20"
+      VIETMEET_FILES_GLOBAL_MAX_BYTES: "30"
+      VIETMEET_FILES_MONTHLY_MAX_CLASS_A: "5"
+      VIETMEET_FILES_MONTHLY_MAX_CLASS_B: "4"
+      VIETMEET_FILES_UPLOADS_PER_USER_PER_MINUTE: "3"
+      VIETMEET_FILES_PRESIGN_TTL_SECONDS: "5"
+    ports: ["127.0.0.1:${API_FILES_CAPS_PORT:-18083}:8080"]
 volumes:
   pgdata:
+  miniodata:

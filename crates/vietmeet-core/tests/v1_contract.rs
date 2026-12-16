@@ -3,6 +3,53 @@
 use serde_json::{Value, json};
 use vietmeet_core::v1::*;
 
+#[test]
+fn file_transfer_json() {
+    let input: BeginFileUpload = serde_json::from_value(json!({
+        "conversation_id": "room", "name": "Báo cáo.pdf", "size": 10,
+        "mime": "application/pdf", "sha256": "abcdef"
+    }))
+    .unwrap();
+    assert_eq!(input.name, "Báo cáo.pdf");
+    let upload = FileUpload {
+        file_id: "file".into(),
+        version: 2,
+        upload_url: "/api/v1/files/file/versions/2/upload?expires=1&signature=sig".into(),
+        expires_at: "2026-01-01T00:00:00Z".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(upload).unwrap(),
+        json!({
+            "file_id": "file", "version": 2,
+            "upload_url": "/api/v1/files/file/versions/2/upload?expires=1&signature=sig",
+            "expires_at": "2026-01-01T00:00:00Z"
+        })
+    );
+    let download = FileDownload {
+        url: "/api/v1/files/file/versions/2/content".into(),
+        expires_at: "2026-01-01T00:00:00Z".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(download).unwrap(),
+        json!({
+            "url": "/api/v1/files/file/versions/2/content", "expires_at": "2026-01-01T00:00:00Z"
+        })
+    );
+    let mut send = SendMessage::new("client-id", "");
+    assert!(!send.is_valid());
+    send.attachments.push(AttachmentRef {
+        file_id: "file".into(),
+        version: 2,
+    });
+    assert!(send.is_valid());
+    assert_eq!(
+        serde_json::to_value(send).unwrap(),
+        json!({
+            "client_id": "client-id", "body": "", "attachments": [{"file_id": "file", "version": 2}]
+        })
+    );
+}
+
 fn user() -> User {
     User {
         id: "6f1c3c1e-0000-4000-8000-000000000001".into(),

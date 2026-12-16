@@ -55,6 +55,21 @@ impl HttpV1Client {
         url
     }
 
+    fn transfer(&self, method: Method, path: &str, token: &str) -> Result<RequestBuilder> {
+        let url = self
+            .base
+            .join(path)
+            .map_err(|_| error("invalid_response"))?;
+        if url.origin() != self.base.origin() || !url.path().starts_with("/api/v1/files/") {
+            return Err(error("invalid_response"));
+        }
+        Ok(self
+            .client
+            .request(method, url)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(60)))
+    }
+
     fn request(&self, method: Method, path: &[&str], token: &str) -> Result<RequestBuilder> {
         if path
             .iter()
@@ -64,6 +79,8 @@ impl HttpV1Client {
                 codes::USER_NOT_FOUND
             } else if path.first() == Some(&"messages") {
                 codes::MESSAGE_NOT_FOUND
+            } else if path.first() == Some(&"files") {
+                codes::FILE_NOT_FOUND
             } else if path.first() == Some(&"teams") {
                 codes::TEAM_NOT_FOUND
             } else if path.first() == Some(&"channels") {
@@ -315,6 +332,76 @@ impl V1Client for HttpV1Client {
 
     async fn delete_message(&self, token: &str, message_id: &str) -> Result<()> {
         empty(self.request(Method::DELETE, &["messages", message_id], token)?).await
+    }
+
+    async fn begin_file_upload(&self, token: &str, request: BeginFileUpload) -> Result<FileUpload> {
+        json(
+            self.request(Method::POST, &["files"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn put_file(&self, token: &str, upload: &FileUpload, bytes: Vec<u8>) -> Result<()> {
+        empty(
+            self.transfer(Method::PUT, &upload.upload_url, token)?
+                .body(bytes),
+        )
+        .await
+    }
+
+    async fn complete_file_upload(
+        &self,
+        token: &str,
+        file: &str,
+        version: u32,
+    ) -> Result<FileSummary> {
+        json(self.request(
+            Method::POST,
+            &["files", file, "versions", &version.to_string(), "complete"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn abort_file_upload(&self, token: &str, file: &str, version: u32) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["files", file, "versions", &version.to_string()],
+            token,
+        )?)
+        .await
+    }
+
+    async fn file_download(
+        &self,
+        token: &str,
+        file: &str,
+        version: Option<u32>,
+    ) -> Result<FileDownload> {
+        let mut request = self.request(Method::GET, &["files", file, "download"], token)?;
+        if let Some(version) = version {
+            request = request.query(&[("version", version)]);
+        }
+        json(request).await
+    }
+
+    async fn get_file(&self, token: &str, download: &FileDownload) -> Result<Vec<u8>> {
+        let response = success(self.transfer(Method::GET, &download.url, token)?).await?;
+        response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|_| error("transport_error"))
+    }
+
+    async fn files(&self, token: &str, conversation: &str) -> Result<Vec<FileSummary>> {
+        json(self.request(
+            Method::GET,
+            &["conversations", conversation, "files"],
+            token,
+        )?)
+        .await
     }
 
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults> {

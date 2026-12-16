@@ -14,6 +14,7 @@ compose=(docker compose -f infra/docker-compose.yml)
 api="http://127.0.0.1:${API_PORT:-18080}"
 api_nodev="http://127.0.0.1:${API_NODEV_PORT:-18081}"
 api_gated="http://127.0.0.1:${API_GATED_PORT:-18082}"
+api_files_caps="http://127.0.0.1:${API_FILES_CAPS_PORT:-18083}"
 
 wait_url() {
   echo "Đang chờ API tại $1 ..."
@@ -40,10 +41,15 @@ case "${1:-}" in
     # "Development mode off" needs an API started with VIETMEET_DEV_AUTH=0 (second instance), the rest use the dev API.
     # "gated_" tests need the instance that requires an invite code (the code is in infra/docker-compose.yml).
     nodev_tests=(development_mode_off)
-    skip=(--skip gated_); for t in "${nodev_tests[@]}"; do skip+=(--skip "$t"); done
-    VIETMEET_API_URL="$api" cargo test --locked -p vietmeet-client --tests -- --ignored "${skip[@]}"
+    skip=(--skip gated_ --skip caps_enforced); for t in "${nodev_tests[@]}"; do skip+=(--skip "$t"); done
+    VIETMEET_API_URL="$api" VIETMEET_MINIO_TEST_PORT="${MINIO_PORT:-19000}" cargo test --locked -p vietmeet-client --tests -- --ignored "${skip[@]}"
     VIETMEET_API_URL="$api_gated" VIETMEET_INVITE_CODE=compose-test-invite cargo test --locked -p vietmeet-client --tests -- --ignored gated_
     VIETMEET_API_URL="$api_nodev" cargo test --locked -p vietmeet-client --tests -- --ignored "${nodev_tests[@]}"
+    # Each cap run starts with a fresh accounting database and private object bucket.
+    "${compose[@]}" stop api-rs-files-caps postgres-files-caps minio-files-caps
+    "${compose[@]}" up -d api-rs-files-caps
+    wait_url "$api_files_caps"
+    VIETMEET_API_URL="$api_files_caps" cargo test --locked -p vietmeet-client --test v1_files -- --ignored caps_enforced
     ;;
   logs) "${compose[@]}" logs -f api-rs api-rs-prod api-rs-gated ;;
   down) "${compose[@]}" down ;;

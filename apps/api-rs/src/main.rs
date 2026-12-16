@@ -14,6 +14,7 @@ use livekit::LiveKit;
 #[derive(Clone)]
 struct App {
     pool: PgPool,
+    storage: Option<Arc<v1::Storage>>,
     livekit: Arc<LiveKit>,
     /// Base of join links (`VIETMEET_PUBLIC_URL`, no trailing slash).
     public_url: Arc<str>,
@@ -64,7 +65,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| format!("http://127.0.0.1:{port}"))
         .trim_end_matches('/')
         .to_owned();
-    let pool = PgPool::connect(&env::var("DATABASE_URL")?).await?;
+    let database_url = env::var("DATABASE_URL")?;
+    let pool = PgPool::connect(&database_url).await?;
+    let storage = v1::Storage::from_env(&database_url)?.map(Arc::new);
     sqlx::migrate!().run(&pool).await?;
     let call_ring_seconds = env::var("VIETMEET_CALL_RING_SECONDS")
         .ok()
@@ -73,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(vietmeet_core::v1::CALL_RING_SECONDS);
     let state = App {
         pool,
+        storage,
         livekit,
         public_url: public_url.into(),
         dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
@@ -84,6 +88,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if env::var("VIETMEET_CALL_SWEEP").as_deref() != Ok("0") {
         tokio::spawn(v1::sweep_calls(state.clone()));
+    }
+    if state.storage.is_some() {
+        tokio::spawn(v1::sweep_files(state.clone()));
     }
     let app = Router::new()
         .nest("/api/v1", v1::routes())
