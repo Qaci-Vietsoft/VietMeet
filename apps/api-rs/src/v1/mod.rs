@@ -139,6 +139,7 @@ pub(super) fn routes() -> Router<App> {
             "/meetings/{code}/attendance.csv",
             get(meetings::attendance::export),
         )
+        .route("/meetings/{code}/recording", put(meetings::recording::set))
         .route("/ws", get(socket::upgrade))
 }
 

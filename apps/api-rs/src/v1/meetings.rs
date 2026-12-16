@@ -4,6 +4,7 @@
 //! LiveKit grants are issued only for admitted participants and follow the role.
 pub(super) mod attendance;
 pub(super) mod engagement;
+pub(super) mod recording;
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -78,6 +79,7 @@ struct Meeting {
     starts_at: Option<String>,
     ends_at: Option<String>,
     cancelled: bool,
+    recording_by: Option<Uuid>,
 }
 
 async fn lock(db: &mut PgConnection, org: Uuid, code: &str) -> Result<Meeting, Error> {
@@ -89,7 +91,7 @@ async fn load(db: &mut PgConnection, org: Uuid, code: &str, lock: &str) -> Resul
         "SELECT id, code, organizer_id, conversation_id, title, kind, lobby,
                 to_char(starts_at AT TIME ZONE 'UTC', {TIME}) AS starts_at,
                 to_char(ends_at AT TIME ZONE 'UTC', {TIME}) AS ends_at,
-                cancelled_at IS NOT NULL AS cancelled
+                cancelled_at IS NOT NULL AS cancelled, recording_by
          FROM meetings WHERE org_id = $1 AND code = $2 AND kind IN ('instant', 'scheduled')
          {lock}"
     );
@@ -752,6 +754,15 @@ pub(super) async fn cancel(
         .execute(&mut *tx)
         .await?;
     let mut out = Outbox::default();
+    recording::clear(
+        &mut tx,
+        &meeting,
+        &mut out,
+        None,
+        Some(auth.user_id),
+        "cancel",
+    )
+    .await?;
     // Everyone in the call is disconnected, everyone in the lobby is turned away.
     let devices: Vec<String> = sqlx::query_scalar(
         "SELECT d.identity FROM participant_devices d
@@ -1049,6 +1060,15 @@ pub(super) async fn leave(
             );
         }
         Some((id, state)) if state == "admitted" => {
+            recording::clear(
+                &mut tx,
+                &meeting,
+                &mut out,
+                Some(auth.user_id),
+                Some(auth.user_id),
+                "leave",
+            )
+            .await?;
             sqlx::query("UPDATE participants SET state = 'left', hand_raised_at = NULL WHERE room_code = $1 AND id = $2")
                 .bind(&code)
                 .bind(&id)
@@ -1256,8 +1276,8 @@ pub(super) async fn set_role(
     let (write, mut tx) = begin_write(&app, &auth).await?;
     let meeting = lock(&mut tx, auth.org_id, &code).await?;
     let caller = manager_of(&mut tx, &meeting, auth.user_id).await?;
-    let (current, state): (String, String) = sqlx::query_as(
-        "SELECT role, state FROM participants WHERE room_code = $1 AND id = $2 FOR UPDATE",
+    let (user, current, state): (Uuid, String, String) = sqlx::query_as(
+        "SELECT user_id, role, state FROM participants WHERE room_code = $1 AND id = $2 FOR UPDATE",
     )
     .bind(&code)
     .bind(&id)
@@ -1274,6 +1294,17 @@ pub(super) async fn set_role(
     }
     let mut out = Outbox::default();
     if current != request.role {
+        if !request.role.can_record() {
+            recording::clear(
+                &mut tx,
+                &meeting,
+                &mut out,
+                Some(user),
+                Some(auth.user_id),
+                "role",
+            )
+            .await?;
+        }
         sqlx::query("UPDATE participants SET role = $3 WHERE room_code = $1 AND id = $2")
             .bind(&code)
             .bind(&id)
@@ -1340,6 +1371,15 @@ pub(super) async fn remove(
     let mut out = Outbox::default();
     match state.as_str() {
         "admitted" => {
+            recording::clear(
+                &mut tx,
+                &meeting,
+                &mut out,
+                Some(user),
+                Some(auth.user_id),
+                "remove",
+            )
+            .await?;
             sqlx::query(
                 "UPDATE participants SET state = 'removed', hand_raised_at = NULL WHERE room_code = $1 AND id = $2",
             )

@@ -638,3 +638,15 @@ fn in_meeting_wire_shapes() {
         json!({"type": "meeting_reaction", "code": "meeting", "participant_id": "person", "emoji": "❤️"}),
     );
 }
+
+#[test]
+fn recording_wire_shapes() {
+    assert_wire(&SetRecording { active: true }, json!({"active": true}));
+    assert_wire(
+        &ServerEvent::RecordingChanged {
+            code: "room".into(),
+            by: None,
+        },
+        json!({"type": "recording_changed", "code": "room", "by": null}),
+    );
+}

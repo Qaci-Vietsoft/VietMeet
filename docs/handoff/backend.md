@@ -16,8 +16,10 @@
 
 - M10 (branch XyzHuy/add-in-meeting-features-api, stacked on #27) adds migration 0011, hand order and `participant_changed`, ephemeral `meeting_reaction` with a per-participant rate limit, and attendance CSV for the organizer and co-hosts. See design.md §3.8 and `v1_in_meeting.rs`. The only desktop edit is the exhaustive event match arm.
 
+- M11 adds migration 0012 and `set_recording` / `RecordingChanged` with policy, role, audit and signed disconnect handling. Recording files are local to the desktop. See design.md §3.9 and the recording tests in `v1_in_meeting.rs`.
+
 ## Next
-- Backend M11 is next (recording, design.md §3.9). M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
+- Backend M12 is next (calls, design.md §3.10). M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
 - Frontend can wire `V1Client::{set_hand, lower_hand, send_meeting_reaction, attendance_csv}` and `ServerEvent::{ParticipantChanged, MeetingReaction}` to the in-meeting UI. Both hand methods return the updated `Participant`.
 - (older) Backend M8 (meetings, design.md §3.8). Frontend 6.3 (Teams UI) and 7.3 (Posts, Notes, links) use the M6/M7 endpoints; `sync.rs` arms for the team and note/link events are placeholders. Missed-call, file-comment and meeting items are added by M8, M12, M14 through `activity::create`. Nothing open in M2-M5; Frontend tasks 2.3 and 3.3 use these endpoints.
 

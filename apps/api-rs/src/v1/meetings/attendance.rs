@@ -70,7 +70,9 @@ pub(crate) async fn webhook(
     }
     // Resolve the identity minted by our API in the signed room. Use the occurrence
     // time rather than delivery time. Repeated deliveries leave the same bounds.
-    sqlx::query(
+    let _write = app.chat_writes.lock().await;
+    let mut tx = app.pool.begin().await?;
+    let effect = sqlx::query(
         "WITH connection AS (
              SELECT m.id AS meeting_id, p.user_id, p.id AS participant_id
              FROM participant_devices d
@@ -91,15 +93,33 @@ pub(crate) async fn webhook(
          FROM connection
          ON CONFLICT (device_identity, connection_sid) DO UPDATE SET
              joined_at = LEAST(attendance.joined_at, EXCLUDED.joined_at),
-             left_at = GREATEST(attendance.left_at, EXCLUDED.left_at)",
+             left_at = GREATEST(attendance.left_at, EXCLUDED.left_at)
+         WHERE (EXCLUDED.joined_at IS NOT NULL AND
+                (attendance.joined_at IS NULL OR EXCLUDED.joined_at < attendance.joined_at))
+            OR (EXCLUDED.left_at IS NOT NULL AND
+                (attendance.left_at IS NULL OR EXCLUDED.left_at > attendance.left_at))",
     )
-    .bind(room.name)
-    .bind(device.identity)
-    .bind(device.sid)
+    .bind(&room.name)
+    .bind(&device.identity)
+    .bind(&device.sid)
     .bind(seconds)
     .bind(joining)
-    .execute(&app.pool)
+    .execute(&mut *tx)
     .await?;
+    let mut out = super::Outbox::default();
+    if !joining && effect.rows_affected() > 0 {
+        super::recording::disconnected(
+            &mut tx,
+            &mut out,
+            &room.name,
+            &device.identity,
+            &device.sid,
+            seconds,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    out.send(&app);
     Ok(StatusCode::NO_CONTENT)
 }
 

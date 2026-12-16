@@ -1326,6 +1326,10 @@ impl V1Client for FakeV1Client {
         self.export_attendance(token, code)
     }
 
+    async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()> {
+        self.recording(token, code, active)
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut state = self.0.lock().unwrap();
         let user = state.user(state.signed_in(token)?)?.clone();
