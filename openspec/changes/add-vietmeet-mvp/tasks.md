@@ -81,7 +81,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 12. M12 — Calls and devices (9.7, 9.8)
 
 - [ ] 12.1 T: scenario tests for Place a call, Answer or decline a call, Call history, Speed dial, Device check before joining, Switch devices during a meeting, Noise suppression, Network indicator
-- [ ] 12.2 B: calls, timeout, history, speed dial, missed-call activity; integration tests
+- [x] 12.2 B: calls, timeout, history, speed dial, missed-call activity; integration tests
 - [ ] 12.3 F: call buttons, ringing, Calls tab, speed dial; unit tests
 - [ ] 12.4 F: device check, device switching, noise suppression, network indicator; unit tests
 

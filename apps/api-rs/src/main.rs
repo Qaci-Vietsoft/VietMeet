@@ -20,6 +20,7 @@ struct App {
     dev_auth: bool,
     gate: Arc<v1::SignInGate>,
     hub: Arc<v1::LocalHub>,
+    call_ring_seconds: u64,
     meeting_reactions: Arc<std::sync::Mutex<v1::ReactionLimit>>,
     chat_writes: Arc<tokio::sync::Mutex<()>>,
 }
@@ -65,20 +66,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_owned();
     let pool = PgPool::connect(&env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&pool).await?;
+    let call_ring_seconds = env::var("VIETMEET_CALL_RING_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&value| (1..=300).contains(&value))
+        .unwrap_or(vietmeet_core::v1::CALL_RING_SECONDS);
+    let state = App {
+        pool,
+        livekit,
+        public_url: public_url.into(),
+        dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
+        gate: Arc::new(v1::SignInGate::from_env()),
+        hub: Arc::default(),
+        call_ring_seconds,
+        meeting_reactions: Arc::default(),
+        chat_writes: Arc::default(),
+    };
+    if env::var("VIETMEET_CALL_SWEEP").as_deref() != Ok("0") {
+        tokio::spawn(v1::sweep_calls(state.clone()));
+    }
     let app = Router::new()
         .nest("/api/v1", v1::routes())
         .route("/livekit/webhook", axum::routing::post(v1::livekit_webhook))
         .route("/healthz", get(|| async { "ok" }))
-        .with_state(App {
-            pool,
-            livekit,
-            public_url: public_url.into(),
-            dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
-            gate: Arc::new(v1::SignInGate::from_env()),
-            hub: Arc::default(),
-            meeting_reactions: Arc::default(),
-            chat_writes: Arc::default(),
-        });
+        .with_state(state);
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     axum::serve(
         listener,

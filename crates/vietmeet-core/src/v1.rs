@@ -65,6 +65,10 @@ pub mod codes {
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
     pub const RATE_LIMITED: &str = "rate_limited";
     pub const ROOM_NOT_FOUND: &str = "room_not_found";
+    pub const CALL_NOT_FOUND: &str = "call_not_found";
+    pub const CALL_NOT_ANSWERED: &str = "call_not_answered";
+    pub const CALL_ENDED: &str = "call_ended";
+    pub const UNAVAILABLE: &str = "unavailable";
     pub const RECORDING_DISABLED: &str = "recording_disabled";
     pub const RECORDING_ACTIVE: &str = "recording_active";
     pub const PARTICIPANT_NOT_FOUND: &str = "participant_not_found";
@@ -446,6 +450,12 @@ pub enum ServerEvent {
     ParticipantChanged {
         code: String,
         participant: Participant,
+    },
+    CallRinging {
+        call: Call,
+    },
+    CallUpdated {
+        call: Call,
     },
     /// The current recorder, or null when recording stops.
     RecordingChanged {
@@ -1010,3 +1020,6 @@ pub fn attendance_csv(rows: &[AttendanceRow]) -> Vec<u8> {
 pub struct SetRecording {
     pub active: bool,
 }
+
+mod calls;
+pub use calls::*;

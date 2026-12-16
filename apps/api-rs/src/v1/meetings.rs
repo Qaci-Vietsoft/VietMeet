@@ -3,6 +3,7 @@
 //! conversation from the start; anyone else who is admitted becomes a member when admitted.
 //! LiveKit grants are issued only for admitted participants and follow the role.
 pub(super) mod attendance;
+pub(super) mod calls;
 pub(super) mod engagement;
 pub(super) mod recording;
 

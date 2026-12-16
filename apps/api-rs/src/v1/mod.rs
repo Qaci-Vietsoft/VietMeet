@@ -38,6 +38,7 @@ const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMI
 
 pub(super) use gate::SignInGate;
 pub(super) use meetings::attendance::webhook as livekit_webhook;
+pub(super) use meetings::calls::sweep as sweep_calls;
 pub(super) use meetings::engagement::ReactionLimit;
 pub(super) use socket::LocalHub;
 
@@ -140,6 +141,18 @@ pub(super) fn routes() -> Router<App> {
             get(meetings::attendance::export),
         )
         .route("/meetings/{code}/recording", put(meetings::recording::set))
+        .route(
+            "/calls",
+            get(meetings::calls::history).post(meetings::calls::place),
+        )
+        .route("/calls/{id}/accept", post(meetings::calls::accept))
+        .route("/calls/{id}/decline", post(meetings::calls::decline))
+        .route("/calls/{id}/end", post(meetings::calls::end))
+        .route("/speed-dial", get(meetings::calls::speed_dial))
+        .route(
+            "/speed-dial/{user_id}",
+            put(meetings::calls::add_speed_dial).delete(meetings::calls::remove_speed_dial),
+        )
         .route("/ws", get(socket::upgrade))
 }
 

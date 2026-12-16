@@ -41,6 +41,16 @@ pub(super) trait Hub: Send + Sync {
 #[derive(Default)]
 pub(crate) struct LocalHub(Mutex<HashMap<Uuid, broadcast::Sender<Push>>>);
 
+impl LocalHub {
+    pub(super) fn connected(&self, user: Uuid) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&user)
+            .is_some_and(|channel| channel.receiver_count() > 0)
+    }
+}
+
 impl Hub for LocalHub {
     fn subscribe(&self, user: Uuid) -> broadcast::Receiver<Push> {
         let mut senders = self.0.lock().unwrap();
