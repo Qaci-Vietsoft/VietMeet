@@ -96,6 +96,39 @@ pub(super) async fn create(
     Ok(events)
 }
 
+/// Meeting items (`meeting_invite`, `meeting_changed`) for `users`, never for the actor.
+pub(super) async fn create_meeting(
+    db: &mut PgConnection,
+    users: &[Uuid],
+    kind: ActivityKind,
+    actor: Uuid,
+    code: &str,
+    title: &str,
+) -> Result<Vec<(Uuid, ServerEvent)>, Error> {
+    let mut events = Vec::new();
+    for &user in users.iter().filter(|&&user| user != actor) {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO activity (user_id, kind, actor_id, meeting_code, preview)
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(user)
+        .bind(kind_name(kind))
+        .bind(actor)
+        .bind(code)
+        .bind(preview(title))
+        .fetch_one(&mut *db)
+        .await?;
+        let item = load(db, user, id).await?;
+        events.push((
+            user,
+            ServerEvent::ActivityCreated {
+                item: Box::new(item),
+            },
+        ));
+    }
+    Ok(events)
+}
+
 pub(super) fn publish(app: &App, events: Vec<(Uuid, ServerEvent)>) {
     for (user, event) in events {
         app.hub.publish(user, Push::from(event));

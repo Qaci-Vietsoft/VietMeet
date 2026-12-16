@@ -138,12 +138,12 @@ impl Fixture {
             .any(|team| team.channel(room).is_some() && team.role(user) == Some(TeamRole::Owner))
     }
 
-    fn tick(&mut self) -> u64 {
+    pub(super) fn tick(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
 
-    fn join_room(&mut self, room: &str, user: &str, owner: bool) {
+    pub(super) fn join_room(&mut self, room: &str, user: &str, owner: bool) {
         let activity = self.tick();
         let user = self.users[user].clone();
         let room = self.rooms.get_mut(room).unwrap();

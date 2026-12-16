@@ -1,0 +1,50 @@
+services:
+  - name: vietmeet-test-api
+    type: web
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: add-vietmeet-mvp
+    autoDeployTrigger: "off"
+    dockerfilePath: ./infra/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: VIETMEET_PORT
+        value: "10000"
+      - key: VIETMEET_DEV_AUTH
+        value: "0"
+      - key: VIETMEET_PUBLIC_URL
+        sync: false
+      - key: VIETMEET_DEV_INVITE_CODE
+        sync: false
+      - key: VIETMEET_TRUSTED_PROXY_HOPS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: PGSSLROOTCERT
+        sync: false
+      - key: LIVEKIT_PUBLIC_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: VIETMEET_R2_ENABLED
+        value: "0"
+      - key: VIETMEET_R2_BUCKET
+        value: vietmeet-test
+      - key: VIETMEET_R2_MAX_FILE_BYTES
+        value: "25000000"
+      - key: VIETMEET_R2_USER_MAX_BYTES
+        value: "200000000"
+      - key: VIETMEET_R2_GLOBAL_MAX_BYTES
+        value: "5000000000"
+      - key: VIETMEET_R2_MONTHLY_MAX_CLASS_A
+        value: "300000"
+      - key: VIETMEET_R2_MONTHLY_MAX_CLASS_B
+        value: "3000000"
+      - key: VIETMEET_R2_PRESIGN_TTL_SECONDS
+        value: "300"
+      - key: VIETMEET_R2_UPLOADS_PER_USER_PER_MINUTE
+        value: "6"

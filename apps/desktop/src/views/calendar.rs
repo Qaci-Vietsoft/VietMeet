@@ -184,9 +184,10 @@ impl App {
             self.calendar.join_error = Some("Mã hoặc liên kết cuộc họp không hợp lệ.");
             return;
         };
+        let Some(auth) = &self.auth else { return };
         self.busy = true;
-        let client = self.client.clone();
-        self.spawn(async move { Msg::Room(client.get(&code).await) });
+        let (api, token) = (self.meetings_api.clone(), auth.token.clone());
+        self.spawn(async move { Msg::Found(api.get(&token, &code).await) });
     }
 
     /// A deep link that arrived before sign-in is opened once there is a session.

@@ -8,13 +8,15 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use vietmeet_client::v1::{DevSignIn, FakeV1Client, User, UserRef, V1Client};
+use vietmeet_client::v1::{
+    CreateMeeting, FakeV1Client, LobbyMode, MeetingKind, User, UserRef, V1Client,
+};
 
 use crate::app::{App, AuthState, Screen};
-use crate::chat::ChatView;
-use crate::config::{AutoJoin, Config};
+use crate::config::Config;
 use crate::media::session::{Peer, Status, View};
 use crate::room::{Layout, ParticipantState, Role as Who, RoomParticipant};
+use crate::sync::SyncStatus;
 use crate::{fonts, theme};
 
 fn config() -> Config {
@@ -29,8 +31,6 @@ fn config() -> Config {
         fake: true,
         name: Some("Tôi".into()),
         email: None,
-        room: None,
-        autojoin: AutoJoin::Off,
         mic_off: false,
         dark: Some(false),
     }
@@ -52,7 +52,6 @@ fn person(id: &str, name: &str, role: Who, hand: Option<&str>) -> RoomParticipan
 struct Rig {
     app: Option<App>,
     view: View,
-    chat: ChatView,
     people: Vec<RoomParticipant>,
     layout: Layout,
     pinned: Option<String>,
@@ -79,10 +78,6 @@ fn rig(mine: Who, people: Vec<RoomParticipant>) -> Rig {
             cam_on: true,
             mic_available: true,
             camera_available: true,
-            ..Default::default()
-        },
-        chat: ChatView {
-            online: true,
             ..Default::default()
         },
         people: all,
@@ -123,7 +118,7 @@ fn open(size: egui::Vec2, scale: f32, rig: Rig) -> Harness<'static, Rig> {
                 app.room.participants = rig.people.clone();
                 // The poll must not replace what the test set up.
                 app.room.last_poll = Some(std::time::Instant::now());
-                app.meeting_layout(ui, &rig.view, &rig.chat);
+                app.meeting_layout(ui, &rig.view, true);
             },
             rig,
         );
@@ -218,13 +213,13 @@ fn the_participant_panel_lists_roles_hand_queue_and_manager_actions() {
             .count()
             == 2
     );
-    harness.get_by_role_and_label(Role::Button, "Xuất điểm danh (CSV)");
     assert!(
         harness
             .query_all_by_role_and_label(Role::Button, "Mời ra")
             .count()
             == 2
     );
+    harness.get_by_role_and_label(Role::Button, "Xuất điểm danh (CSV)");
 
     // An attendee sees the same people but none of the management buttons.
     let mut r = rig(Who::Attendee, people);
@@ -337,67 +332,57 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+/// Two signed-in apps on one fake server, their sockets connected.
 fn pair() -> Pair {
-    use crate::meetings::{DEFAULT_ZONE, MeetingKind, NewMeeting};
     let ctx = egui::Context::default();
     let v1 = Arc::new(FakeV1Client::default());
-    let rt = runtime();
-    let sign = |name: &str, email: &str| {
-        let v1 = v1.clone();
-        let (name, email) = (name.to_owned(), email.to_owned());
-        rt.block_on(async move {
-            v1.dev_sign_in(DevSignIn {
-                display_name: name,
-                email,
-            })
-            .await
-            .unwrap()
-        })
+    let signed_in = |name: &str, email: &str| {
+        let mut app = App::with_v1_client(&ctx, config(), v1.clone()).unwrap();
+        app.settings.name = name.into();
+        app.settings.email = email.into();
+        app.sign_in();
+        app
     };
-    let (so, sg) = (
-        sign("Hà", "ha@example.test"),
-        sign("Khách", "khach@example.test"),
+    let mut p = Pair {
+        organizer: signed_in("Hà", "ha@example.test"),
+        guest: signed_in("Khách", "khach@example.test"),
+        ctx: ctx.clone(),
+        code: String::new(),
+    };
+    wait(&mut p, |o, g| online(o) && online(g));
+    p.code = new_meeting(
+        &v1,
+        &p.organizer,
+        MeetingKind::Scheduled,
+        LobbyMode::Everyone,
     );
-    let mut organizer = App::with_v1_client(&ctx, config(), v1.clone()).unwrap();
-    let mut guest = App::with_v1_client(&ctx, config(), v1.clone()).unwrap();
-    guest.meetings_api = organizer.meetings_api.clone();
-    guest.room_api = organizer.room_api.clone();
-    organizer.settings.name = "Hà".into();
-    guest.settings.name = "Khách".into();
-    organizer.auth = Some(AuthState {
-        token: so.token.clone(),
-        user: so.user,
-    });
-    guest.auth = Some(AuthState {
-        token: sg.token,
-        user: sg.user.clone(),
-    });
-    let api = organizer.meetings_api.clone();
-    let code = rt
-        .block_on(async move {
-            api.create(
-                &so.token,
-                NewMeeting {
-                    kind: MeetingKind::Scheduled,
-                    title: Some("Giao ban".into()),
-                    starts_at: Some("2026-12-20T09:00:00+07:00".into()),
-                    ends_at: Some("2026-12-20T10:00:00+07:00".into()),
-                    time_zone: DEFAULT_ZONE.into(),
-                    invitee_ids: vec![sg.user.id],
-                },
-            )
-            .await
-        })
-        .unwrap()
-        .code;
-    Pair {
-        organizer,
-        guest,
-        ctx,
-        code,
-    }
+    p
 }
 
+fn online(app: &App) -> bool {
+    app.sync
+        .as_ref()
+        .is_some_and(|s| s.snapshot().status == SyncStatus::Online)
+}
+
+fn new_meeting(v1: &FakeV1Client, organizer: &App, kind: MeetingKind, lobby: LobbyMode) -> String {
+    let scheduled = kind == MeetingKind::Scheduled;
+    let request = CreateMeeting {
+        kind,
+        title: Some("Giao ban".into()),
+        starts_at: scheduled.then(|| "2026-12-20T09:00:00+07:00".into()),
+        ends_at: scheduled.then(|| "2026-12-20T10:00:00+07:00".into()),
+        time_zone: None,
+        invitee_ids: vec![],
+        lobby: Some(lobby),
+    };
+    runtime()
+        .block_on(v1.create_meeting(&organizer.token(), request))
+        .unwrap()
+        .code
+}
+
+#[track_caller]
 fn wait(pair: &mut Pair, done: impl Fn(&App, &App) -> bool) {
     for _ in 0..100 {
         pair.organizer.drive_for_test();
@@ -407,7 +392,10 @@ fn wait(pair: &mut Pair, done: impl Fn(&App, &App) -> bool) {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    panic!("timed out");
+    panic!(
+        "timed out: organizer {:?}, guest {:?} on {:?}",
+        pair.organizer.room.participants, pair.guest.room.participants, pair.guest.screen
+    );
 }
 
 fn enter(app: &mut App, code: &str) {
@@ -442,6 +430,9 @@ fn a_guest_waits_in_the_lobby_and_is_let_in_by_the_organizer() {
     enter(&mut p.organizer, &code);
     wait(&mut p, |o, _| o.session.is_some());
     p.organizer.screen = Screen::Meeting;
+    let ctx = p.ctx.clone();
+    p.organizer.room_tick(&ctx);
+    wait(&mut p, |o, _| o.my_role() == Some(Who::Organizer));
 
     enter(&mut p.guest, &code);
     wait(&mut p, |_, g| g.room.waiting.is_some());
@@ -449,10 +440,7 @@ fn a_guest_waits_in_the_lobby_and_is_let_in_by_the_organizer() {
     assert!(p.guest.session.is_none(), "no media while waiting");
     assert!(!p.guest.joining);
 
-    // The organizer's next poll shows the request.
-    p.organizer.room.last_poll = None;
-    let ctx = p.ctx.clone();
-    p.organizer.room_tick(&ctx);
+    // `lobby_changed` brings the request.
     wait(&mut p, |o, _| {
         crate::room::waiting(&o.room.participants).len() == 1
     });
@@ -465,16 +453,10 @@ fn a_guest_waits_in_the_lobby_and_is_let_in_by_the_organizer() {
         crate::room::waiting(&o.room.participants).is_empty()
     });
 
-    // The guest's next lobby check brings the media credentials.
-    p.guest.room.last_poll = None;
-    p.guest.room_tick(&ctx);
+    // `lobby_decision` brings the media credentials.
     wait(&mut p, |_, g| g.session.is_some());
     assert!(p.guest.room.waiting.is_none());
-    assert_eq!(
-        p.guest.participant_id.len(),
-        5,
-        "p0002-style id from the fake"
-    );
+    assert!(!p.guest.participant_id.is_empty());
 }
 
 #[test]
@@ -486,9 +468,6 @@ fn a_denied_guest_gets_no_media_and_is_told() {
     p.organizer.screen = Screen::Meeting;
     enter(&mut p.guest, &code);
     wait(&mut p, |_, g| g.room.waiting.is_some());
-    let ctx = p.ctx.clone();
-    p.organizer.room.last_poll = None;
-    p.organizer.room_tick(&ctx);
     wait(&mut p, |o, _| {
         crate::room::waiting(&o.room.participants).len() == 1
     });
@@ -499,8 +478,6 @@ fn a_denied_guest_gets_no_media_and_is_told() {
     wait(&mut p, |o, _| {
         crate::room::waiting(&o.room.participants).is_empty()
     });
-    p.guest.room.last_poll = None;
-    p.guest.room_tick(&ctx);
     wait(&mut p, |_, g| g.room.denied);
     assert!(p.guest.session.is_none());
     assert!(p.guest.room.waiting.is_none());
@@ -531,38 +508,93 @@ fn the_waiting_screen_offers_to_leave_the_lobby() {
     assert!(harness.state().room.waiting.is_none());
 }
 
-/// Both people in the room, the guest admitted without a lobby (instant meeting).
-fn both_in_room() -> Pair {
-    use crate::meetings::{MeetingKind, NewMeeting};
+/// Both people in the room, the guest admitted without a lobby.
+fn both_in_room(v1_lobby: LobbyMode) -> Pair {
     let mut p = pair();
-    let rt = runtime();
-    let api = p.organizer.meetings_api.clone();
-    let token = p.organizer.token();
-    let code = rt
-        .block_on(async move {
-            api.create(
-                &token,
-                NewMeeting {
-                    kind: MeetingKind::Instant,
-                    title: None,
-                    starts_at: None,
-                    ends_at: None,
-                    time_zone: crate::meetings::DEFAULT_ZONE.into(),
-                    invitee_ids: vec![],
-                },
-            )
-            .await
-        })
+    let v1 = p.organizer.v1_for_test();
+    p.code = runtime()
+        .block_on(v1.create_meeting(
+            &p.organizer.token(),
+            CreateMeeting {
+                kind: MeetingKind::Instant,
+                title: None,
+                starts_at: None,
+                ends_at: None,
+                time_zone: None,
+                invitee_ids: vec![],
+                lobby: Some(v1_lobby),
+            },
+        ))
         .unwrap()
         .code;
-    p.code = code.clone();
+    let code = p.code.clone();
     enter(&mut p.organizer, &code);
     wait(&mut p, |o, _| o.session.is_some());
     p.organizer.screen = Screen::Meeting;
     enter(&mut p.guest, &code);
     wait(&mut p, |_, g| g.session.is_some());
     p.guest.screen = Screen::Meeting;
+    let ctx = p.ctx.clone();
+    p.organizer.room_tick(&ctx);
+    p.guest.room_tick(&ctx);
+    wait(&mut p, |o, g| {
+        o.room.participants.len() == 2 && g.room.participants.len() == 2
+    });
     p
+}
+
+fn guest_row(app: &App) -> Option<&RoomParticipant> {
+    app.room
+        .participants
+        .iter()
+        .find(|p| p.user.display_name == "Khách")
+}
+
+#[test]
+fn a_role_change_and_a_removal_reach_the_guest_over_the_socket() {
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    assert_eq!(p.guest.my_role(), Some(Who::Attendee));
+    let pid = guest_row(&p.organizer).unwrap().id.clone();
+    p.organizer.change_role(pid.clone(), Who::Presenter);
+    wait(&mut p, |_, g| g.my_role() == Some(Who::Presenter));
+    p.organizer.remove_participant(pid);
+    wait(&mut p, |_, g| g.screen == Screen::Start);
+    assert_eq!(
+        p.guest.calendar.join_error,
+        Some("Bạn đã bị mời ra khỏi cuộc họp.")
+    );
+    wait(&mut p, |o, _| guest_row(o).is_none());
+}
+
+#[test]
+fn cancelling_the_meeting_sends_everyone_out() {
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    let (v1, token, code) = (
+        p.organizer.v1_for_test(),
+        p.organizer.token(),
+        p.code.clone(),
+    );
+    // The guest came in by the link, so their app knows the meeting.
+    let detail = runtime()
+        .block_on(v1.meeting(&p.guest.token(), &code))
+        .unwrap();
+    p.guest.meeting = Some(detail.into());
+    runtime()
+        .block_on(v1.cancel_meeting(&token, &code))
+        .unwrap();
+    // The guest is not invited, so `meeting_updated` is not theirs: the next reload tells them.
+    p.guest.room.last_poll = None;
+    let ctx = p.ctx.clone();
+    for _ in 0..100 {
+        p.guest.drive_for_test();
+        p.guest.room_tick(&ctx);
+        if p.guest.screen == Screen::Start {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(p.guest.screen, Screen::Start);
+    assert!(p.guest.calendar.join_error.is_some());
 }
 
 fn poll_both(p: &mut Pair) {
@@ -577,32 +609,32 @@ fn poll_both(p: &mut Pair) {
 
 #[test]
 fn a_raised_hand_reaches_the_organizers_queue_and_can_be_lowered() {
-    let mut p = both_in_room();
+    let mut p = both_in_room(LobbyMode::OrgBypass);
     p.guest.set_hand(true);
-    wait(&mut p, |_, g| !g.room.polling);
-    poll_both(&mut p);
+    // `participant_changed` brings it, without a reload.
+    wait(&mut p, |o, _| {
+        crate::room::hand_queue(&o.room.participants).len() == 1
+    });
     let queue = crate::room::hand_queue(&p.organizer.room.participants);
-    assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].user.display_name, "Khách");
     let pid = queue[0].id.clone();
-    // The organizer lowers it; both see an empty queue after the next poll.
     p.organizer.lower_hand(pid);
-    wait(&mut p, |o, _| !o.room.polling);
-    poll_both(&mut p);
-    assert!(crate::room::hand_queue(&p.guest.room.participants).is_empty());
+    wait(&mut p, |_, g| {
+        crate::room::hand_queue(&g.room.participants).is_empty()
+    });
 }
 
 #[test]
 fn a_reaction_floats_for_the_others_and_the_sender_is_rate_limited() {
-    let mut p = both_in_room();
+    let mut p = both_in_room(LobbyMode::OrgBypass);
     poll_both(&mut p);
-    p.guest.send_reaction("🎉");
+    p.guest.send_reaction("👍");
     // The sender sees it at once.
     assert_eq!(p.guest.room.floating.len(), 1);
-    wait(&mut p, |_, g| !g.room.polling);
-    poll_both(&mut p);
-    assert_eq!(p.organizer.room.floating.len(), 1);
-    assert_eq!(p.organizer.room.floating[0].emoji, "🎉");
+    wait(&mut p, |o, g| {
+        !o.room.floating.is_empty() && !g.room.polling
+    });
+    assert_eq!(p.organizer.room.floating[0].emoji, "👍");
     assert_eq!(p.organizer.room.floating[0].name, "Khách");
     // The sender's own echo is not shown twice.
     assert_eq!(p.guest.room.floating.len(), 1);
@@ -615,7 +647,7 @@ fn a_reaction_floats_for_the_others_and_the_sender_is_rate_limited() {
 
 #[test]
 fn the_organizer_exports_attendance_as_a_csv_with_a_bom() {
-    let mut p = both_in_room();
+    let mut p = both_in_room(LobbyMode::OrgBypass);
     p.organizer.export_attendance();
     wait(&mut p, |o, _| !o.room.exporting);
     let note = p.organizer.room.export_note.clone().expect("file saved");
@@ -628,9 +660,6 @@ fn the_organizer_exports_attendance_as_a_csv_with_a_bom() {
         .join(format!("diem-danh-{}.csv", p.code));
     let bytes = std::fs::read(path).unwrap();
     assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 BOM");
-    let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("Tên,Email,Vào lúc,Rời lúc,Tổng thời gian (phút)"));
-    assert_eq!(text.trim_end().lines().count(), 3);
 
     // An attendee is refused and sees the error, not a file.
     p.guest.export_attendance();

@@ -1,5 +1,5 @@
 //! Headless egui tests for the M1 Teams shell, dev sign-in, chat list,
-//! collapsible list pane, new chat dialog and PoC Lịch tab.
+//! collapsible list pane, new chat dialog and Lịch tab.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use vietmeet_client::v1::{
 };
 
 use crate::app::{App, AppTab};
-use crate::config::{AutoJoin, Config};
+use crate::config::Config;
 use crate::sync::SyncStatus;
 use crate::{fonts, theme};
 
@@ -26,8 +26,6 @@ fn test_config() -> Config {
         fake: true,
         name: Some("Anh Nguyễn".into()),
         email: Some("anh@example.test".into()),
-        room: None,
-        autojoin: AutoJoin::Off,
         mic_off: false,
         dark: Some(false),
     }
@@ -118,7 +116,7 @@ fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarnes
             };
             app.drive_for_test();
             if state.meeting_panel && app.auth.is_some() {
-                app.chat_panel(ui, &crate::chat::ChatView::default());
+                app.chat_panel(ui);
             } else if app.auth.is_none() {
                 app.signin_screen(ui);
             } else {
@@ -1174,10 +1172,27 @@ fn meet_now_opens_pre_join_with_the_meeting_link() {
         .click();
     settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
     let app = harness.state().app.as_ref().unwrap();
-    assert_eq!(app.code, "demo-room");
     let meeting = app.meeting.as_ref().unwrap();
-    assert_eq!(meeting.deep_link, "vietmeet://join/demo-room");
-    assert!(meeting.join_url.ends_with("/m/demo-room"));
+    assert_eq!(app.code, meeting.code);
+    assert_eq!(meeting.deep_link, format!("vietmeet://join/{}", app.code));
+    assert!(meeting.join_url.ends_with(&format!("/m/{}", app.code)));
+}
+
+/// An instant meeting made on the server, returning its code.
+fn server_meeting(harness: &mut Harness<'static, ShellHarness>) -> String {
+    use crate::meetings::{DEFAULT_ZONE, MeetingKind, NewMeeting};
+    let a = app_mut(harness);
+    let (token, api) = (a.token(), a.meetings_api.clone());
+    let request = NewMeeting {
+        kind: MeetingKind::Instant,
+        title: None,
+        starts_at: None,
+        ends_at: None,
+        time_zone: DEFAULT_ZONE.into(),
+        invitee_ids: vec![],
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(api.create(&token, request)).unwrap().code
 }
 
 #[test]
@@ -1291,22 +1306,24 @@ fn join_by_code_or_link_goes_to_pre_join_and_unknown_codes_are_refused() {
     harness.get_by_label("Cuộc họp không tồn tại hoặc đã bị hủy.");
     assert_eq!(app_mut(&mut harness).screen, crate::app::Screen::Start);
 
-    app_mut(&mut harness).calendar.join_input = "vietmeet://join/demo-room".into();
+    let code = server_meeting(&mut harness);
+    app_mut(&mut harness).calendar.join_input = format!("vietmeet://join/{code}");
     harness.run_steps(2);
     harness
         .get_by_role_and_label(Role::Button, "Vào bằng mã")
         .click();
     settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
-    assert_eq!(app_mut(&mut harness).code, "demo-room");
+    assert_eq!(app_mut(&mut harness).code, code);
 }
 
 #[test]
 fn a_deep_link_from_the_command_line_opens_pre_join_after_sign_in() {
     let mut harness = open_calendar();
-    app_mut(&mut harness).pending_join = Some("vietmeet://join/demo-room".into());
+    let code = server_meeting(&mut harness);
+    app_mut(&mut harness).pending_join = Some(format!("vietmeet://join/{code}"));
     settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
     let a = app_mut(&mut harness);
-    assert_eq!(a.code, "demo-room");
+    assert_eq!(a.code, code);
     assert!(a.pending_join.is_none());
 }
 
@@ -1334,21 +1351,20 @@ fn meeting_chat_uses_the_meeting_conversation_when_there_is_one() {
             starts_at: None,
             ends_at: None,
             time_zone: crate::meetings::DEFAULT_ZONE.into(),
-            conversation_id: None,
+            conversation_id: "not-synced-yet".into(),
             join_url: String::new(),
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
-            lobby: false,
         };
         (conv.summary.id.clone(), detail)
     };
-    // No conversation yet: the PoC chat panel.
+    // The conversation is not synced yet.
     app_mut(&mut harness).meeting = Some(detail.clone());
     harness.run_steps(3);
-    harness.get_by_label("Chưa có tin nhắn.");
+    harness.get_by_label("Đang tải cuộc trò chuyện…");
     // With the conversation id, the panel shows that conversation and sends into it.
-    detail.conversation_id = Some(conv_id.clone());
+    detail.conversation_id = conv_id.clone();
     app_mut(&mut harness).meeting = Some(detail);
     harness.run_steps(3);
     app_mut(&mut harness).draft = "Xin chào cả họp".into();

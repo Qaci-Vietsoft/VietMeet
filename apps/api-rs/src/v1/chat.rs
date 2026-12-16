@@ -312,7 +312,7 @@ pub(super) async fn list(
     Params(page): Params<Page>,
 ) -> Result<Json<Vec<ConversationSummary>>, Error> {
     let sql = format!(
-        "{SUMMARY} AND m.user_id = $1 AND c.org_id = $2 AND c.kind IN ('direct', 'group', 'channel')
+        "{SUMMARY} AND m.user_id = $1 AND c.org_id = $2 AND c.kind IN ('direct', 'group', 'channel', 'meeting')
          ORDER BY c.activity_at DESC, c.id LIMIT $3"
     );
     let rows = sqlx::query_as::<_, (Uuid, SqlJson<ConversationSummary>)>(&sql)

@@ -22,7 +22,7 @@ services:
     ports: ["127.0.0.1:${MINIO_PORT:-19000}:9000", "127.0.0.1:${MINIO_CONSOLE_PORT:-19001}:9001"]
   livekit:
     image: livekit/livekit-server:v1.14.0
-    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "${LIVEKIT_NODE_IP:-127.0.0.1}", "--config-body", "rtc:\n  tcp_port: ${RTC_TCP_PORT:-17881}\n  udp_port: ${RTC_UDP_PORT:-17882}\n  use_external_ip: false\n"]
+    command: ["--dev", "--bind", "0.0.0.0", "--node-ip", "${LIVEKIT_NODE_IP:-127.0.0.1}", "--config-body", "rtc:\n  tcp_port: ${RTC_TCP_PORT:-17881}\n  udp_port: ${RTC_UDP_PORT:-17882}\n  use_external_ip: false\nwebhook:\n  api_key: devkey\n  urls: [http://api-rs:8080/livekit/webhook]\n"]
     ports:
       - "127.0.0.1:${LIVEKIT_PORT:-17880}:7880"
       - "127.0.0.1:${RTC_TCP_PORT:-17881}:${RTC_TCP_PORT:-17881}/tcp"
@@ -42,6 +42,7 @@ services:
       LIVEKIT_API_SECRET: secret
       # Development sign-in (POST /api/v1/auth/dev); local stack only, never in a release config.
       VIETMEET_DEV_AUTH: "1"
+      VIETMEET_PUBLIC_URL: http://127.0.0.1:${API_PORT:-18080}
     ports: ["127.0.0.1:${API_PORT:-18080}:8080"]
   # Same API without development sign-in: lets the "Development mode off" scenario run against a real instance.
   api-rs-prod:
@@ -57,5 +58,21 @@ services:
       LIVEKIT_API_SECRET: secret
       VIETMEET_DEV_AUTH: "0"
     ports: ["127.0.0.1:${API_NODEV_PORT:-18081}:8080"]
+  # Same API with the cloud sign-in gate: dev sign-in needs the shared invite code and is rate limited.
+  # The code is a throwaway value for tests.
+  api-rs-gated:
+    image: vietmeet-api-rs:local
+    depends_on:
+      postgres: {condition: service_healthy}
+      api-rs: {condition: service_started}
+    environment:
+      DATABASE_URL: postgresql://vietmeet@postgres/vietmeet
+      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_PUBLIC_URL: ws://127.0.0.1:${LIVEKIT_PORT:-17880}
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: secret
+      VIETMEET_DEV_AUTH: "1"
+      VIETMEET_DEV_INVITE_CODE: compose-test-invite
+    ports: ["127.0.0.1:${API_GATED_PORT:-18082}:8080"]
 volumes:
   pgdata:

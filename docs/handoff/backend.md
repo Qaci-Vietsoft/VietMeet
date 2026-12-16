@@ -1,4 +1,4 @@
-# Handoff: Backend (test wiring, M2-M7)
+# Handoff: Backend (test wiring, M2–M10)
 
 ## Done
 - Step 0 (PR #8): PR #4 scenario tests merged; compose `api-rs-prod` (dev auth off, port 18081); `scripts/dev.sh test` runs `development_mode_off` against it; `scripts/review-env.sh` + `docs/moi-truong-review.md`.
@@ -10,16 +10,30 @@
 - M6 (branch XyzHuy/add-teams-channels-api, PR #21): migration 0008, `/teams`, `/teams/{id}/members`, `/teams/{id}/channels`, `/channels/{id}` (+ `/members` for private channels), `team_upserted`/`team_removed`, core + client + fake (`fake/teams.rs`), tests `v1_teams.rs`. Channels are conversations of kind `channel`; visibility is conversation membership (standard channel: every team member; private: chosen members). Deleting a channel keeps rows, removes all members. Desktop `sync.rs` got no-op arms for the team events.
 - M7 (branch XyzHuy/add-posts-notes-links-api, PR #22, stacked on #21): migration 0009, thread/announcement/lock on messages, `/posts`, `/replies`, `PATCH /messages/{id} { replies_locked }` (`lock_replies`), `/channels/{id}/note` (optimistic `base_version`), `/channels/{id}/links`, core + client + fake (`fake/posts.rs`), tests `v1_posts.rs`. design.md §3.7 has "Details fixed in M6/M7" (incl. `Post.last_activity_seq`, plain `409 version_conflict` for notes). Desktop `sync.rs` applies `post_updated`, ignores note/link events.
 
+- Cloud sign-in gate (PR #26): `VIETMEET_DEV_INVITE_CODE` gates `POST /auth/dev` (header `X-VietMeet-Invite-Code`, constant-time compare, 10/min per IP and per email, `429 rate_limited`); `VIETMEET_TRUSTED_PROXY_HOPS` for the client IP behind Render. Compose `api-rs-gated` (port 18082, code `compose-test-invite`), tests `v1_auth_gate.rs` (`gated_` prefix, run by `scripts/dev.sh test` against that instance).
+- M8 (branch XyzHuy/add-meetings-api, PR #26, stacked on #22): migration 0010, `/meetings` (create, list, get, patch, cancel, join, leave), `src/livekit.rs` (tokens by role), `src/v1/meetings.rs`, meeting chat = conversation kind `meeting`, `meeting_updated`, Activity `meeting_invite`/`meeting_changed`; PoC chat routes and `tests/compose.rs` removed; core + client + fake (`fake/meetings.rs`), tests `v1_meetings.rs`.
+- M9 (branch XyzHuy/add-lobby-roles-api, stacked on M8): participants list, admit/deny, role change, remove, `lobby_changed`/`lobby_decision`/`participant_changed`, LiveKit `UpdateParticipant`/`RemoveParticipant` (Twirp, `LIVEKIT_URL`), tests `v1_lobby.rs` incl. `livekit::roles_reach_livekit_api` (needs the Compose LiveKit; `VIETMEET_LIVEKIT_URL`/`_KEY`/`_SECRET` override the defaults). design.md §3.8 has "Details fixed in M8/M9".
+
+- M10 (branch XyzHuy/add-in-meeting-features-api, stacked on #27) adds migration 0011, hand order and `participant_changed`, ephemeral `meeting_reaction` with a per-participant rate limit, and attendance CSV for the organizer and co-hosts. See design.md §3.8 and `v1_in_meeting.rs`. The only desktop edit is the exhaustive event match arm.
+
 ## Next
-- Backend M8 next (meetings, design.md §3.8). Frontend 6.3 (Teams UI) and 7.3 (Posts, Notes, links) use the M6/M7 endpoints; `sync.rs` arms for the team and note/link events are placeholders. Missed-call, file-comment and meeting items are added by M8, M12, M14 through `activity::create`. Nothing open in M2-M5; Frontend tasks 2.3 and 3.3 use these endpoints.
+- Backend M11 is next (recording, design.md §3.9). M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
+- Frontend can wire `V1Client::{set_hand, lower_hand, send_meeting_reaction, attendance_csv}` and `ServerEvent::{ParticipantChanged, MeetingReaction}` to the in-meeting UI. Both hand methods return the updated `Participant`.
+- (older) Backend M8 (meetings, design.md §3.8). Frontend 6.3 (Teams UI) and 7.3 (Posts, Notes, links) use the M6/M7 endpoints; `sync.rs` arms for the team and note/link events are placeholders. Missed-call, file-comment and meeting items are added by M8, M12, M14 through `activity::create`. Nothing open in M2-M5; Frontend tasks 2.3 and 3.3 use these endpoints.
 
 ## Test commands
 - `scripts/dev.sh up && scripts/dev.sh test` (stack + integration + scenario tests)
+- `cargo test -p vietmeet-client --test v1_in_meeting -- --ignored` (M10 against Compose, including signed webhook delivery and double-device/rejoin totals)
 - `cargo test -p vietmeet-client -p vietmeet-core` (fixtures, fake client)
+- Local API without Compose for the API: dev Postgres (port 15432) + Compose LiveKit; set also `LIVEKIT_URL=http://127.0.0.1:17880` (M9 calls the RoomService). Meeting tests: `cargo test -p vietmeet-client --test v1_meetings --test v1_lobby -- --ignored`
 - Outside Compose: create a database in the dev Postgres, run `target/debug/api-rs` with `DATABASE_URL`, `LIVEKIT_*`, `VIETMEET_DEV_AUTH=1`, `VIETMEET_PORT=3072`, then `VIETMEET_API_URL=http://127.0.0.1:3072 cargo test -p vietmeet-client --tests -- --ignored --skip development_mode_off`
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`
 
 ## Gotchas
+- The M9 base's Ubuntu/Windows CI fails on the 11 unfinished desktop M2–M4 scenarios. The M10 test agent owns meeting layout and bandwidth scenario verification.
+- A removed user can still use a token minted before removal until it expires (two minutes); `RemoveParticipant` disconnects them but LiveKit has no ban. Their next token needs the lobby.
+- `v1_teams::create_api` can fail when run in parallel with the other flows (same-nanosecond email); rerun it alone. It passed on rerun.
+- The per-email sign-in limit shares the code path of the per-IP limit; only the latter is covered by an integration test (the unit test covers the window).
 - A channel member who is a team owner but not in a private channel gets `404`, by design; only the channel owner manages a private channel's members.
 - `v1_chat::socket_refuses_app_frames_and_expires_without_pongs` fails against an API run directly on the host (connection reset instead of the close frame) but passes against Compose; not caused by M6/M7.
 - The desktop crate does not build without GTK/glib dev packages locally; CI builds it.

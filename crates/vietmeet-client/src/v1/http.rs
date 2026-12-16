@@ -25,13 +25,25 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(35);
 pub struct HttpV1Client {
     base: Url,
     client: Client,
+    invite_code: Option<String>,
 }
 
 impl HttpV1Client {
     /// Construct from the server root, such as `http://127.0.0.1:18080`.
     pub fn new(server: &str) -> Result<Self> {
         let (base, client) = crate::http::transport(server)?;
-        Ok(Self { base, client })
+        Ok(Self {
+            base,
+            client,
+            invite_code: None,
+        })
+    }
+
+    /// Send the shared invite code with [`V1Client::dev_sign_in`] (servers that set
+    /// `VIETMEET_DEV_INVITE_CODE`).
+    pub fn with_invite_code(mut self, code: impl Into<String>) -> Self {
+        self.invite_code = Some(code.into());
+        self
     }
 
     fn url(&self, path: &[&str]) -> Url {
@@ -56,6 +68,12 @@ impl HttpV1Client {
                 codes::TEAM_NOT_FOUND
             } else if path.first() == Some(&"channels") {
                 codes::CHANNEL_NOT_FOUND
+            } else if path.first() == Some(&"meetings") {
+                if path.get(2) == Some(&"participants") {
+                    codes::PARTICIPANT_NOT_FOUND
+                } else {
+                    codes::ROOM_NOT_FOUND
+                }
             } else {
                 codes::CONVERSATION_NOT_FOUND
             };
@@ -102,7 +120,11 @@ struct Page {
 #[async_trait]
 impl V1Client for HttpV1Client {
     async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session> {
-        json(self.client.post(self.url(&["auth", "dev"])).json(&request)).await
+        let mut post = self.client.post(self.url(&["auth", "dev"])).json(&request);
+        if let Some(code) = &self.invite_code {
+            post = post.header(INVITE_CODE_HEADER, code);
+        }
+        json(post).await
     }
 
     async fn logout(&self, token: &str) -> Result<()> {
@@ -503,6 +525,142 @@ impl V1Client for HttpV1Client {
             token,
         )?)
         .await
+    }
+
+    async fn create_meeting(&self, token: &str, request: CreateMeeting) -> Result<MeetingDetail> {
+        json(
+            self.request(Method::POST, &["meetings"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn meetings(&self, token: &str, query: MeetingQuery) -> Result<Vec<MeetingDetail>> {
+        json(
+            self.request(Method::GET, &["meetings"], token)?
+                .query(&query),
+        )
+        .await
+    }
+
+    async fn meeting(&self, token: &str, code: &str) -> Result<MeetingDetail> {
+        json(self.request(Method::GET, &["meetings", code], token)?).await
+    }
+
+    async fn update_meeting(
+        &self,
+        token: &str,
+        code: &str,
+        request: UpdateMeeting,
+    ) -> Result<MeetingDetail> {
+        json(
+            self.request(Method::PATCH, &["meetings", code], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn cancel_meeting(&self, token: &str, code: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["meetings", code], token)?).await
+    }
+
+    async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult> {
+        json(
+            self.request(Method::POST, &["meetings", code, "join"], token)?
+                .json(&JoinMeeting {}),
+        )
+        .await
+    }
+
+    async fn leave_meeting(&self, token: &str, code: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["meetings", code, "leave"], token)?).await
+    }
+
+    async fn meeting_participants(&self, token: &str, code: &str) -> Result<Vec<Participant>> {
+        json(self.request(Method::GET, &["meetings", code, "participants"], token)?).await
+    }
+
+    async fn admit_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        json(self.request(
+            Method::POST,
+            &["meetings", code, "participants", id, "admit"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn deny_participant(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        json(self.request(
+            Method::POST,
+            &["meetings", code, "participants", id, "deny"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn set_participant_role(
+        &self,
+        token: &str,
+        code: &str,
+        id: &str,
+        role: MeetingRole,
+    ) -> Result<Participant> {
+        json(
+            self.request(
+                Method::PATCH,
+                &["meetings", code, "participants", id],
+                token,
+            )?
+            .json(&SetParticipantRole { role }),
+        )
+        .await
+    }
+
+    async fn remove_participant(&self, token: &str, code: &str, id: &str) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["meetings", code, "participants", id],
+            token,
+        )?)
+        .await
+    }
+
+    async fn set_hand(&self, token: &str, code: &str, raised: bool) -> Result<Participant> {
+        json(
+            self.request(Method::PUT, &["meetings", code, "hand"], token)?
+                .json(&SetHand { raised }),
+        )
+        .await
+    }
+
+    async fn lower_hand(&self, token: &str, code: &str, id: &str) -> Result<Participant> {
+        json(self.request(
+            Method::DELETE,
+            &["meetings", code, "participants", id, "hand"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn send_meeting_reaction(&self, token: &str, code: &str, emoji: &str) -> Result<()> {
+        empty(
+            self.request(Method::POST, &["meetings", code, "reactions"], token)?
+                .json(&SendMeetingReaction {
+                    emoji: emoji.into(),
+                }),
+        )
+        .await
+    }
+
+    async fn attendance_csv(&self, token: &str, code: &str) -> Result<Vec<u8>> {
+        let response =
+            success(self.request(Method::GET, &["meetings", code, "attendance.csv"], token)?)
+                .await?;
+        Ok(response
+            .bytes()
+            .await
+            .map_err(|_| error("invalid_response"))?
+            .to_vec())
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

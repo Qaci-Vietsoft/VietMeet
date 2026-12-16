@@ -177,6 +177,7 @@ impl App {
         if let Some(error) = self.room.error {
             banner(ui, Tone::Error, error);
         }
+
         if let Some(note) = &self.room.export_note {
             banner(ui, Tone::Info, note);
         }

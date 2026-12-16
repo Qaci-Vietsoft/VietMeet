@@ -1,18 +1,13 @@
-//! Signed-in meetings and the Lịch calendar (M8): the types of design.md §3.8, the
-//! [`MeetingsApi`] trait, the calendar rules (week, midnight, Join window), the time fields of
-//! the schedule dialog and deep-link parsing.
-//!
-//! `vietmeet-core` has no M8 types and the server has no M8 routes yet, so [`FakeMeetings`] keeps
-//! meetings in memory (identity from the V1 client) and [`PocMeetings`] drives the existing
-//! PoC create route for "Họp ngay" only. When the Backend M8 API lands, move the types to
-//! `vietmeet-core`, add an HTTP `MeetingsApi` in `vietmeet-client` and delete both.
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+//! Signed-in meetings and the Lịch calendar (M8): the UI types of design.md §3.8, the
+//! [`MeetingsApi`] trait implemented over the M8 routes of [`V1Client`] by [`V1Meetings`] (the
+//! real server and `FakeV1Client` alike), the calendar rules (week, midnight, Join window), the
+//! time fields of the schedule dialog and deep-link parsing.
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
-use vietmeet_client::v1::{UserRef, V1Client, codes};
-use vietmeet_client::{ApiError, MeetingClient};
+use vietmeet_client::ApiError;
+use vietmeet_client::v1::{self as api, UserRef, V1Client, codes};
 
 pub type Result<T> = std::result::Result<T, ApiError>;
 
@@ -20,8 +15,6 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 pub const DEFAULT_ZONE: &str = "Asia/Ho_Chi_Minh";
 /// The Join button appears this long before the start.
 pub const JOIN_LEAD: Duration = Duration::minutes(10);
-/// Error code of a server without the M8 routes.
-pub const UNSUPPORTED: &str = "unsupported";
 /// Zones the schedule dialog offers: whole-hour offsets without daylight saving.
 pub const ZONES: [(&str, &str, i32); 5] = [
     (DEFAULT_ZONE, "Việt Nam (UTC+7)", 7),
@@ -47,14 +40,12 @@ pub struct MeetingDetail {
     pub starts_at: Option<String>,
     pub ends_at: Option<String>,
     pub time_zone: String,
-    /// The meeting's conversation (chat history), when the server has made it.
-    pub conversation_id: Option<String>,
+    /// The meeting's conversation (chat history).
+    pub conversation_id: String,
     pub join_url: String,
     pub deep_link: String,
     pub cancelled: bool,
     pub invitees: Vec<UserRef>,
-    /// Guests wait in the lobby until the organizer or a co-host admits them (M9).
-    pub lobby: bool,
 }
 
 /// `POST /meetings` body.
@@ -83,14 +74,10 @@ pub trait MeetingsApi: Send + Sync {
     async fn get(&self, token: &str, code: &str) -> Result<MeetingDetail>;
 }
 
-fn err(code: &str) -> ApiError {
-    ApiError { code: code.into() }
-}
-
 /// Text for an error of a meetings call.
 pub fn error_text(error: &ApiError) -> &'static str {
     match error.code.as_str() {
-        UNSUPPORTED => "Máy chủ chưa hỗ trợ lịch họp.",
+        "meeting_cancelled" => "Cuộc họp đã bị hủy.",
         codes::INVALID_REQUEST => "Thông tin cuộc họp không hợp lệ.",
         codes::FORBIDDEN => "Chỉ người tổ chức mới thay đổi được cuộc họp.",
         codes::NOT_FOUND | "room_not_found" | "meeting_not_found" => {
@@ -302,241 +289,86 @@ pub fn deep_link_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
         .find_map(|a| parse_join_target(&a))
 }
 
-fn links(public_url: &str, code: &str) -> (String, String) {
-    (
-        format!("{}/m/{code}", public_url.trim_end_matches('/')),
-        format!("vietmeet://join/{code}"),
-    )
-}
-
-#[derive(Default)]
-struct FakeState {
-    meetings: BTreeMap<String, MeetingDetail>,
-    next: u64,
-}
-
-/// In-memory [`MeetingsApi`] following §3.8; identity comes from `v1`.
-pub struct FakeMeetings {
-    v1: Arc<dyn V1Client>,
-    public_url: String,
-    /// Code of every instant meeting (the media fixture knows one room), or random codes.
-    instant_code: Option<String>,
-    state: Mutex<FakeState>,
-}
-
-impl FakeMeetings {
-    pub fn new(v1: Arc<dyn V1Client>, public_url: &str, instant_code: Option<&str>) -> Self {
+impl From<api::MeetingDetail> for MeetingDetail {
+    fn from(m: api::MeetingDetail) -> Self {
         Self {
-            v1,
-            public_url: public_url.to_owned(),
-            instant_code: instant_code.map(str::to_owned),
-            state: Mutex::default(),
+            code: m.code,
+            kind: match m.kind {
+                api::MeetingKind::Instant => MeetingKind::Instant,
+                api::MeetingKind::Scheduled => MeetingKind::Scheduled,
+            },
+            title: m.title,
+            organizer: m.organizer,
+            starts_at: m.starts_at,
+            ends_at: m.ends_at,
+            time_zone: m.time_zone,
+            conversation_id: m.conversation_id,
+            join_url: m.join_url,
+            deep_link: m.deep_link,
+            cancelled: m.cancelled,
+            invitees: m.invitees,
         }
     }
+}
 
-    fn validate(request: &NewMeeting) -> Result<()> {
-        if request.kind == MeetingKind::Instant {
-            return Ok(());
-        }
-        let (Some(start), Some(end)) = (
-            request.starts_at.as_deref().and_then(parse_rfc3339),
-            request.ends_at.as_deref().and_then(parse_rfc3339),
-        ) else {
-            return Err(err(codes::INVALID_REQUEST));
-        };
-        let title = request.title.as_deref().unwrap_or("").trim();
-        if end <= start || title.is_empty() || title.chars().count() > 200 {
-            return Err(err(codes::INVALID_REQUEST));
-        }
-        Ok(())
+/// [`MeetingsApi`] over `V1Client`.
+pub struct V1Meetings {
+    v1: Arc<dyn V1Client>,
+}
+
+impl V1Meetings {
+    pub fn new(v1: Arc<dyn V1Client>) -> Self {
+        Self { v1 }
     }
 }
 
 #[async_trait]
-impl MeetingsApi for FakeMeetings {
+impl MeetingsApi for V1Meetings {
     async fn create(&self, token: &str, request: NewMeeting) -> Result<MeetingDetail> {
-        let me = self.v1.me(token).await?;
-        Self::validate(&request)?;
-        let mut invitees = Vec::new();
-        for id in &request.invitee_ids {
-            let u = self.v1.user(token, id).await?;
-            invitees.push(UserRef {
-                id: u.id,
-                display_name: u.display_name,
-            });
-        }
-        let mut state = self.state.lock().unwrap();
-        state.next += 1;
-        let code = match (&request.kind, &self.instant_code) {
-            (MeetingKind::Instant, Some(code)) => code.clone(),
-            _ => format!("mtg{:05}", state.next),
-        };
-        let (join_url, deep_link) = links(&self.public_url, &code);
-        let detail = MeetingDetail {
-            code: code.clone(),
-            kind: request.kind,
-            title: request
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .unwrap_or("Cuộc họp nhanh")
-                .to_owned(),
-            organizer: UserRef {
-                id: me.id,
-                display_name: me.display_name,
+        let instant = request.kind == MeetingKind::Instant;
+        let request = api::CreateMeeting {
+            kind: if instant {
+                api::MeetingKind::Instant
+            } else {
+                api::MeetingKind::Scheduled
             },
+            title: request.title,
             starts_at: request.starts_at,
             ends_at: request.ends_at,
-            time_zone: request.time_zone,
-            conversation_id: None,
-            join_url,
-            deep_link,
-            cancelled: false,
-            invitees,
-            // Scheduled meetings follow the default policy (lobby on); "Họp ngay" opens at once.
-            lobby: request.kind == MeetingKind::Scheduled,
+            time_zone: Some(request.time_zone),
+            invitee_ids: request.invitee_ids,
+            lobby: None,
         };
-        state.meetings.insert(code, detail.clone());
-        Ok(detail)
+        Ok(self.v1.create_meeting(token, request).await?.into())
     }
 
     async fn list(&self, token: &str, from: &str, to: &str) -> Result<Vec<MeetingDetail>> {
-        let me = self.v1.me(token).await?;
-        let (Some(from), Some(to)) = (parse_rfc3339(from), parse_rfc3339(to)) else {
-            return Err(err(codes::INVALID_REQUEST));
+        let query = api::MeetingQuery {
+            from: Some(from.to_owned()),
+            to: Some(to.to_owned()),
         };
-        let state = self.state.lock().unwrap();
-        let mut list: Vec<MeetingDetail> = state
-            .meetings
-            .values()
-            .filter(|m| m.organizer.id == me.id || m.invitees.iter().any(|i| i.id == me.id))
-            .filter(|m| match (m.start(), m.end()) {
-                (Some(start), Some(end)) => start < to && end > from,
-                _ => false,
-            })
-            .cloned()
-            .collect();
-        list.sort_by_key(|m| m.start());
-        Ok(list)
+        let list = self.v1.meetings(token, query).await?;
+        Ok(list.into_iter().map(Into::into).collect())
     }
 
     async fn update(&self, token: &str, code: &str, request: NewMeeting) -> Result<MeetingDetail> {
-        let me = self.v1.me(token).await?;
-        Self::validate(&request)?;
-        let mut invitees = Vec::new();
-        for id in &request.invitee_ids {
-            let u = self.v1.user(token, id).await?;
-            invitees.push(UserRef {
-                id: u.id,
-                display_name: u.display_name,
-            });
-        }
-        let mut state = self.state.lock().unwrap();
-        let m = state
-            .meetings
-            .get_mut(code)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if m.organizer.id != me.id {
-            return Err(err(codes::FORBIDDEN));
-        }
-        if m.cancelled {
-            return Err(err(codes::NOT_FOUND));
-        }
-        m.title = request.title.unwrap_or_default().trim().to_owned();
-        m.starts_at = request.starts_at;
-        m.ends_at = request.ends_at;
-        m.time_zone = request.time_zone;
-        m.invitees = invitees;
-        Ok(m.clone())
+        let request = api::UpdateMeeting {
+            title: request.title,
+            starts_at: request.starts_at,
+            ends_at: request.ends_at,
+            time_zone: Some(request.time_zone),
+            invitee_ids: Some(request.invitee_ids),
+            lobby: None,
+        };
+        Ok(self.v1.update_meeting(token, code, request).await?.into())
     }
 
     async fn cancel(&self, token: &str, code: &str) -> Result<()> {
-        let me = self.v1.me(token).await?;
-        let mut state = self.state.lock().unwrap();
-        let m = state
-            .meetings
-            .get_mut(code)
-            .ok_or_else(|| err(codes::NOT_FOUND))?;
-        if m.organizer.id != me.id {
-            return Err(err(codes::FORBIDDEN));
-        }
-        m.cancelled = true;
-        Ok(())
+        self.v1.cancel_meeting(token, code).await
     }
 
     async fn get(&self, token: &str, code: &str) -> Result<MeetingDetail> {
-        self.v1.me(token).await?;
-        let state = self.state.lock().unwrap();
-        state
-            .meetings
-            .get(code)
-            .cloned()
-            .ok_or_else(|| err(codes::NOT_FOUND))
-    }
-}
-
-/// [`MeetingsApi`] over the PoC routes: "Họp ngay" works against today's server, scheduling does
-/// not exist there (`unsupported`).
-pub struct PocMeetings {
-    v1: Arc<dyn V1Client>,
-    client: Arc<dyn MeetingClient>,
-    public_url: String,
-}
-
-impl PocMeetings {
-    pub fn new(v1: Arc<dyn V1Client>, client: Arc<dyn MeetingClient>, public_url: &str) -> Self {
-        Self {
-            v1,
-            client,
-            public_url: public_url.to_owned(),
-        }
-    }
-}
-
-#[async_trait]
-impl MeetingsApi for PocMeetings {
-    async fn create(&self, token: &str, request: NewMeeting) -> Result<MeetingDetail> {
-        if request.kind != MeetingKind::Instant {
-            return Err(err(UNSUPPORTED));
-        }
-        let me = self.v1.me(token).await?;
-        let meeting = self.client.create().await?;
-        let (join_url, deep_link) = links(&self.public_url, &meeting.code);
-        Ok(MeetingDetail {
-            code: meeting.code,
-            kind: MeetingKind::Instant,
-            title: "Cuộc họp nhanh".into(),
-            organizer: UserRef {
-                id: me.id,
-                display_name: me.display_name,
-            },
-            starts_at: None,
-            ends_at: None,
-            time_zone: DEFAULT_ZONE.into(),
-            conversation_id: None,
-            join_url,
-            deep_link,
-            cancelled: false,
-            invitees: Vec::new(),
-            lobby: false,
-        })
-    }
-
-    async fn list(&self, _: &str, _: &str, _: &str) -> Result<Vec<MeetingDetail>> {
-        Err(err(UNSUPPORTED))
-    }
-
-    async fn update(&self, _: &str, _: &str, _: NewMeeting) -> Result<MeetingDetail> {
-        Err(err(UNSUPPORTED))
-    }
-
-    async fn cancel(&self, _: &str, _: &str) -> Result<()> {
-        Err(err(UNSUPPORTED))
-    }
-
-    async fn get(&self, _: &str, _: &str) -> Result<MeetingDetail> {
-        Err(err(UNSUPPORTED))
+        Ok(self.v1.meeting(token, code).await?.into())
     }
 }
 
@@ -561,12 +393,11 @@ mod tests {
             starts_at: Some(start.into()),
             ends_at: Some(end.into()),
             time_zone: DEFAULT_ZONE.into(),
-            conversation_id: None,
+            conversation_id: "c1".into(),
             join_url: String::new(),
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
-            lobby: false,
         }
     }
 
@@ -656,7 +487,7 @@ mod tests {
         assert!(deep_link_arg(["desktop".into(), "--flag".into()]).is_none());
     }
 
-    async fn two_users() -> (FakeMeetings, (String, String), (String, String)) {
+    async fn two_users() -> (V1Meetings, (String, String), (String, String)) {
         let v1: Arc<dyn V1Client> = Arc::new(FakeV1Client::default());
         let mut out = Vec::new();
         for (name, email) in [("Hà", "ha@example.vn"), ("Linh", "linh@example.vn")] {
@@ -671,11 +502,7 @@ mod tests {
         }
         let linh = out.pop().unwrap();
         let ha = out.pop().unwrap();
-        (
-            FakeMeetings::new(v1, "https://meet.example.vn", None),
-            ha,
-            linh,
-        )
+        (V1Meetings::new(v1), ha, linh)
     }
 
     fn scheduled(invitee: &str) -> NewMeeting {
@@ -693,7 +520,7 @@ mod tests {
     async fn scheduled_meeting_reaches_the_invitee_and_cancel_is_organizer_only() {
         let (api, ha, linh) = two_users().await;
         let m = api.create(&ha.0, scheduled(&linh.1)).await.unwrap();
-        assert_eq!(m.join_url, format!("https://meet.example.vn/m/{}", m.code));
+        assert!(m.join_url.ends_with(&format!("/m/{}", m.code)));
         assert_eq!(m.deep_link, format!("vietmeet://join/{}", m.code));
         let (from, to) = range_of(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(), 7);
         for token in [&ha.0, &linh.0] {
@@ -728,7 +555,9 @@ mod tests {
         moved.starts_at = Some("2026-12-19T10:00:00+07:00".into());
         moved.ends_at = Some("2026-12-19T10:30:00+07:00".into());
         let updated = api.update(&ha.0, &m.code, moved.clone()).await.unwrap();
-        assert_eq!(updated.starts_at, moved.starts_at);
+        // The server answers in UTC.
+        let at = |s: &Option<String>| parse_rfc3339(s.as_deref().unwrap());
+        assert_eq!(at(&updated.starts_at), at(&moved.starts_at));
         assert_eq!(
             api.update(&linh.0, &m.code, moved).await.unwrap_err().code,
             codes::FORBIDDEN

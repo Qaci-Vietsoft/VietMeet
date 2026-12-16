@@ -619,3 +619,22 @@ fn https_links_and_headlines() {
     request.announcement_headline = Some("Nghỉ Tết".into());
     assert!(request.is_valid());
 }
+
+#[test]
+fn in_meeting_wire_shapes() {
+    assert_wire(&SetHand { raised: true }, json!({"raised": true}));
+    assert_wire(
+        &SendMeetingReaction {
+            emoji: "❤️".into()
+        },
+        json!({"emoji": "❤️"}),
+    );
+    assert_wire(
+        &ServerEvent::MeetingReaction {
+            code: "meeting".into(),
+            participant_id: "person".into(),
+            emoji: "❤️".into(),
+        },
+        json!({"type": "meeting_reaction", "code": "meeting", "participant_id": "person", "emoji": "❤️"}),
+    );
+}

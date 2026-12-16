@@ -1,7 +1,9 @@
 mod activity;
 mod chat;
 mod edit;
+mod gate;
 mod identity;
+mod meetings;
 mod posts;
 mod rich;
 mod search;
@@ -31,8 +33,12 @@ const LAST_OWNER: Error = Error(StatusCode::CONFLICT, codes::LAST_OWNER);
 const REPLIES_LOCKED: Error = Error(StatusCode::FORBIDDEN, codes::REPLIES_LOCKED);
 const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, codes::FORBIDDEN);
 const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFLICT);
+const RATE_LIMITED: Error = Error(StatusCode::TOO_MANY_REQUESTS, codes::RATE_LIMITED);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
+pub(super) use gate::SignInGate;
+pub(super) use meetings::attendance::webhook as livekit_webhook;
+pub(super) use meetings::engagement::ReactionLimit;
 pub(super) use socket::LocalHub;
 
 pub(super) fn routes() -> Router<App> {
@@ -98,6 +104,41 @@ pub(super) fn routes() -> Router<App> {
             get(posts::links).post(posts::add_link),
         )
         .route("/channels/{id}/links/{link_id}", delete(posts::delete_link))
+        .route("/meetings", get(meetings::list).post(meetings::create))
+        .route(
+            "/meetings/{code}",
+            get(meetings::get)
+                .patch(meetings::update)
+                .delete(meetings::cancel),
+        )
+        .route("/meetings/{code}/join", post(meetings::join))
+        .route("/meetings/{code}/leave", post(meetings::leave))
+        .route("/meetings/{code}/participants", get(meetings::participants))
+        .route(
+            "/meetings/{code}/participants/{id}",
+            patch(meetings::set_role).delete(meetings::remove),
+        )
+        .route(
+            "/meetings/{code}/participants/{id}/admit",
+            post(meetings::admit),
+        )
+        .route(
+            "/meetings/{code}/participants/{id}/deny",
+            post(meetings::deny),
+        )
+        .route("/meetings/{code}/hand", put(meetings::engagement::set_hand))
+        .route(
+            "/meetings/{code}/participants/{id}/hand",
+            delete(meetings::engagement::lower_hand),
+        )
+        .route(
+            "/meetings/{code}/reactions",
+            post(meetings::engagement::react),
+        )
+        .route(
+            "/meetings/{code}/attendance.csv",
+            get(meetings::attendance::export),
+        )
         .route("/ws", get(socket::upgrade))
 }
 
