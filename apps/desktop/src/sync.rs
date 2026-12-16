@@ -2103,6 +2103,24 @@ mod tests {
         assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 1);
         assert!(!store.conversations["c1"].messages[0].reactions[0].mine);
 
+        // The server echo of my own optimistic reaction must not count twice.
+        store.apply_reaction("c1", "m1", "👍", true, true);
+        let me_id = store.me.id.clone();
+        apply_event_unchecked(
+            store.conversations.get_mut("c1").unwrap(),
+            &me_id,
+            2,
+            ConversationEvent::ReactionChanged {
+                message_id: "m1".into(),
+                emoji: "👍".into(),
+                user_id: me_id.clone(),
+                added: true,
+            },
+            None,
+        );
+        assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 2);
+        store.apply_reaction("c1", "m1", "👍", false, true);
+
         // Pin then delete original message clears pin, reactions, and marks quote deleted.
         store.apply_pin("c1", "m1", true);
         assert_eq!(store.conversations["c1"].pinned_messages().len(), 1);

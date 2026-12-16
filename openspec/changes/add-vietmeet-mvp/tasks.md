@@ -27,7 +27,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 3.1 T: scenario tests for Edit, Delete, Local version history, Drafts, Read chats offline, Send while offline
 - [x] 3.2 B: edit and delete endpoints and events; integration tests
-- [ ] 3.3 F: per-account SQLite store, outbox, drafts, version history, offline banner; unit tests
+- [x] 3.3 F: per-account SQLite store, outbox, drafts, version history, offline banner; unit tests
 
 ## 4. M4 — Search (9.3)
 
