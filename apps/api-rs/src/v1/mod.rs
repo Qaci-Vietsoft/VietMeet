@@ -1,12 +1,14 @@
 mod chat;
+mod edit;
 mod identity;
+mod rich;
 mod socket;
 
 use axum::{
     Json, Router,
     extract::{FromRequest, FromRequestParts, Request, rejection::QueryRejection},
     http::{StatusCode, request::Parts},
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -17,7 +19,9 @@ use crate::{App, Error};
 const INVALID_TOKEN: Error = Error(StatusCode::UNAUTHORIZED, codes::INVALID_TOKEN);
 const USER_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::USER_NOT_FOUND);
 const CONVERSATION_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::CONVERSATION_NOT_FOUND);
+const MESSAGE_NOT_FOUND: Error = Error(StatusCode::NOT_FOUND, codes::MESSAGE_NOT_FOUND);
 const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, codes::FORBIDDEN);
+const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFLICT);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
 pub(super) use socket::LocalHub;
@@ -42,6 +46,13 @@ pub(super) fn routes() -> Router<App> {
         )
         .route("/conversations/{id}/events", get(chat::events))
         .route("/conversations/{id}/read", put(chat::read))
+        .route("/conversations/{id}/pins", get(rich::pins))
+        .route(
+            "/messages/{id}/reactions/{emoji}",
+            put(rich::react).delete(rich::unreact),
+        )
+        .route("/messages/{id}", patch(edit::edit).delete(edit::delete))
+        .route("/messages/{id}/pin", put(rich::pin).delete(rich::unpin))
         .route("/ws", get(socket::upgrade))
 }
 

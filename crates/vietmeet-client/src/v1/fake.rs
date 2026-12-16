@@ -31,6 +31,10 @@ struct Room {
     members: HashMap<String, u64>,
     events: Vec<Event>,
     messages: Vec<Message>,
+    /// `(message id, user id, emoji)` in the order added.
+    reactions: Vec<(String, String, String)>,
+    /// Pinned message ids, oldest pin first.
+    pins: Vec<String>,
     activity: u64,
 }
 
@@ -142,6 +146,18 @@ impl Fixture {
             .ok_or_else(|| error(codes::CONVERSATION_NOT_FOUND))
     }
 
+    /// The id of the room holding `message_id`, if `user` is a member of it.
+    fn message_room(&self, user: &str, message_id: &str) -> Result<String> {
+        self.rooms
+            .values()
+            .find(|room| {
+                room.members.contains_key(user)
+                    && room.messages.iter().any(|message| message.id == message_id)
+            })
+            .map(|room| room.id.clone())
+            .ok_or_else(|| error(codes::MESSAGE_NOT_FOUND))
+    }
+
     fn room_mut(&mut self, user: &str, id: &str) -> Result<&mut Room> {
         self.rooms
             .get_mut(id)
@@ -176,11 +192,50 @@ impl Room {
                 message_id: message.id.clone(),
                 author: message.author.clone(),
                 excerpt: message.body.chars().take(160).collect(),
-                deleted: false,
+                deleted: message.deleted,
                 created_at: message.created_at.clone(),
             }),
             muted: false,
         }
+    }
+
+    /// The message as `viewer` sees it: reactions, pin and quote state are derived here.
+    fn view(&self, message: &Message, viewer: &str) -> Message {
+        let mut view = message.clone();
+        if let Some(quote) = &mut view.reply_to
+            && self
+                .messages
+                .iter()
+                .any(|original| original.id == quote.message_id && original.deleted)
+        {
+            quote.deleted = true;
+            quote.excerpt.clear();
+        }
+        for (id, user, emoji) in &self.reactions {
+            if *id != message.id {
+                continue;
+            }
+            let mine = user == viewer;
+            match view.reactions.iter_mut().find(|r| r.emoji == *emoji) {
+                Some(count) => {
+                    count.count += 1;
+                    count.mine |= mine;
+                }
+                None => view.reactions.push(ReactionCount {
+                    emoji: emoji.clone(),
+                    count: 1,
+                    mine,
+                }),
+            }
+        }
+        view.pinned = self.pins.contains(&message.id);
+        view
+    }
+
+    fn is_deleted(&self, message_id: &str) -> bool {
+        self.messages
+            .iter()
+            .any(|message| message.id == message_id && message.deleted)
     }
 
     fn add(&mut self, activity: u64, event: ConversationEvent) {
@@ -197,6 +252,85 @@ impl Room {
         } else {
             Err(error(codes::FORBIDDEN))
         }
+    }
+}
+
+impl FakeV1Client {
+    fn set_reaction(&self, token: &str, message_id: &str, emoji: &str, added: bool) -> Result<()> {
+        if !is_reaction_emoji(emoji) {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let room_id = state.message_room(&user, message_id)?;
+        let room = state.room_mut(&user, &room_id)?;
+        if room.is_deleted(message_id) {
+            return if added {
+                Err(error(codes::MESSAGE_NOT_FOUND))
+            } else {
+                Ok(())
+            };
+        }
+        let key = (message_id.to_owned(), user.clone(), emoji.to_owned());
+        let present = room.reactions.contains(&key);
+        if present == added {
+            return Ok(());
+        }
+        if added {
+            room.reactions.push(key);
+        } else {
+            room.reactions.retain(|reaction| *reaction != key);
+        }
+        let after = room.events.len();
+        let activity = room.activity;
+        room.add(
+            activity,
+            ConversationEvent::ReactionChanged {
+                message_id: message_id.into(),
+                emoji: emoji.into(),
+                user_id: user,
+                added,
+            },
+        );
+        state.publish_events(&room_id, after, false);
+        Ok(())
+    }
+
+    fn set_pin(&self, token: &str, message_id: &str, pinned: bool) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let room_id = state.message_room(&user, message_id)?;
+        let room = state.room_mut(&user, &room_id)?;
+        if room.is_deleted(message_id) {
+            return if pinned {
+                Err(error(codes::MESSAGE_NOT_FOUND))
+            } else {
+                Ok(())
+            };
+        }
+        if room.pins.iter().any(|pin| pin == message_id) == pinned {
+            return Ok(());
+        }
+        if pinned {
+            if room.pins.len() >= MAX_PINS {
+                return Err(error(codes::LIMIT_REACHED));
+            }
+            room.pins.push(message_id.into());
+        } else {
+            room.pins.retain(|pin| pin != message_id);
+        }
+        let after = room.events.len();
+        let activity = room.activity;
+        room.add(
+            activity,
+            ConversationEvent::PinChanged {
+                message_id: message_id.into(),
+                pinned,
+                by: user,
+            },
+        );
+        state.publish_events(&room_id, after, false);
+        Ok(())
     }
 }
 
@@ -330,6 +464,8 @@ impl V1Client for FakeV1Client {
             members: ids.into_iter().map(|id| (id, 0)).collect(),
             events: Vec::new(),
             messages: Vec::new(),
+            reactions: Vec::new(),
+            pins: Vec::new(),
             activity: state.next_id,
         };
         for user in users {
@@ -471,14 +607,15 @@ impl V1Client for FakeV1Client {
         max: Option<u32>,
     ) -> Result<Vec<Message>> {
         let state = self.0.lock().unwrap();
-        let room = state.room(state.signed_in(token)?, id)?;
+        let user = state.signed_in(token)?;
+        let room = state.room(user, id)?;
         Ok(room
             .messages
             .iter()
             .rev()
             .filter(|message| before.is_none_or(|seq| message.seq < seq))
             .take(limit(max))
-            .cloned()
+            .map(|message| room.view(message, user))
             .collect())
     }
 
@@ -494,8 +631,32 @@ impl V1Client for FakeV1Client {
             .iter()
             .find(|message| message.author.id == user.id && message.client_id == request.client_id)
         {
-            return Ok(message.clone());
+            return Ok(room.view(message, &user.id));
         }
+        let reply_to = match &request.reply_to_id {
+            None => None,
+            Some(reply) => {
+                let original = room
+                    .messages
+                    .iter()
+                    .find(|message| message.id == *reply)
+                    .ok_or_else(|| error(codes::INVALID_REQUEST))?;
+                Some(MessageQuote {
+                    message_id: original.id.clone(),
+                    author: original.author.clone(),
+                    excerpt: original.body.chars().take(160).collect(),
+                    deleted: false,
+                })
+            }
+        };
+        // Ids that are not current members are dropped, as the server does.
+        let mut mentions: Vec<String> = request
+            .mentions
+            .into_iter()
+            .filter(|mention| room.members.contains_key(mention))
+            .collect();
+        mentions.sort();
+        mentions.dedup();
         let message_id = state.next_id();
         let activity = state.next_id;
         let room = state.room_mut(&user.id, id)?;
@@ -506,13 +667,13 @@ impl V1Client for FakeV1Client {
             seq: after as u64 + 1,
             client_id: request.client_id,
             author: UserRef {
-                id: user.id,
+                id: user.id.clone(),
                 display_name: user.display_name,
             },
             body: request.body,
-            reply_to: None,
+            reply_to,
             thread_root_id: None,
-            mentions: Vec::new(),
+            mentions,
             reactions: Vec::new(),
             pinned: false,
             attachments: Vec::new(),
@@ -529,8 +690,9 @@ impl V1Client for FakeV1Client {
                 message: Box::new(message.clone()),
             },
         );
+        let view = room.view(&message, &user.id);
         state.publish_events(id, after, false);
-        Ok(message)
+        Ok(view)
     }
 
     async fn read(&self, token: &str, id: &str, request: ReadCursor) -> Result<()> {
@@ -549,6 +711,114 @@ impl V1Client for FakeV1Client {
                 }),
             );
         }
+        Ok(())
+    }
+
+    async fn react(&self, token: &str, message_id: &str, emoji: &str) -> Result<()> {
+        self.set_reaction(token, message_id, emoji, true)
+    }
+
+    async fn unreact(&self, token: &str, message_id: &str, emoji: &str) -> Result<()> {
+        self.set_reaction(token, message_id, emoji, false)
+    }
+
+    async fn pin(&self, token: &str, message_id: &str) -> Result<()> {
+        self.set_pin(token, message_id, true)
+    }
+
+    async fn unpin(&self, token: &str, message_id: &str) -> Result<()> {
+        self.set_pin(token, message_id, false)
+    }
+
+    async fn pins(&self, token: &str, id: &str) -> Result<Vec<Message>> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let room = state.room(user, id)?;
+        Ok(room
+            .pins
+            .iter()
+            .rev()
+            .filter_map(|pin| room.messages.iter().find(|message| message.id == *pin))
+            .map(|message| room.view(message, user))
+            .collect())
+    }
+
+    async fn edit_message(
+        &self,
+        token: &str,
+        message_id: &str,
+        request: EditMessage,
+    ) -> Result<Message> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let room_id = state.message_room(&user, message_id)?;
+        let room = state.room_mut(&user, &room_id)?;
+        let at = room
+            .messages
+            .iter()
+            .position(|message| message.id == message_id)
+            .expect("found by message_room");
+        if room.messages[at].author.id != user {
+            return Err(error(codes::FORBIDDEN));
+        }
+        if room.messages[at].deleted {
+            return Err(error(codes::VERSION_CONFLICT));
+        }
+        if !request.is_valid() {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        if room.messages[at].body != request.body {
+            let edited_at = format!("2026-01-01T00:00:{:02}Z", room.events.len() % 60);
+            room.messages[at].body = request.body.clone();
+            room.messages[at].edited_at = Some(edited_at.clone());
+            let after = room.events.len();
+            let activity = room.activity;
+            room.add(
+                activity,
+                ConversationEvent::MessageEdited {
+                    message_id: message_id.into(),
+                    body: request.body,
+                    edited_at,
+                },
+            );
+            state.publish_events(&room_id, after, false);
+        }
+        let room = state.room(&user, &room_id)?;
+        Ok(room.view(&room.messages[at], &user))
+    }
+
+    async fn delete_message(&self, token: &str, message_id: &str) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let room_id = state.message_room(&user, message_id)?;
+        let room = state.room_mut(&user, &room_id)?;
+        let message = room
+            .messages
+            .iter_mut()
+            .find(|message| message.id == message_id)
+            .expect("found by message_room");
+        if message.author.id != user {
+            return Err(error(codes::FORBIDDEN));
+        }
+        if message.deleted {
+            return Ok(());
+        }
+        message.deleted = true;
+        message.body.clear();
+        message.mentions.clear();
+        message.reactions.clear();
+        message.attachments.clear();
+        room.reactions.retain(|(id, ..)| id != message_id);
+        room.pins.retain(|id| id != message_id);
+        let after = room.events.len();
+        let activity = room.activity;
+        room.add(
+            activity,
+            ConversationEvent::MessageDeleted {
+                message_id: message_id.into(),
+            },
+        );
+        state.publish_events(&room_id, after, false);
         Ok(())
     }
 

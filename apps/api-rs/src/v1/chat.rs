@@ -36,17 +36,37 @@ const SUMMARY: &str = "
     FROM conversations c JOIN conversation_members m ON m.conversation_id = c.id
     WHERE m.left_at IS NULL";
 
-const MESSAGE: &str = "
+/// Current state of messages as the viewer in `$1` sees them, in conversation `$2`.
+/// A deleted message is scrubbed here as well as at delete time.
+pub(super) const MESSAGE: &str = "
     SELECT jsonb_build_object(
         'id', m.id, 'conversation_id', m.conversation_id, 'seq', m.seq, 'client_id', m.client_id,
         'author', jsonb_build_object('id', u.id, 'display_name', u.display_name),
         'body', CASE WHEN m.deleted_at IS NULL THEN m.body ELSE '' END,
-        'reply_to', NULL, 'thread_root_id', NULL, 'mentions', '[]'::jsonb, 'reactions', '[]'::jsonb,
-        'pinned', false, 'attachments', '[]'::jsonb, 'announcement_headline', NULL,
+        'reply_to', (
+            SELECT jsonb_build_object(
+                'message_id', r.id,
+                'author', jsonb_build_object('id', ru.id, 'display_name', ru.display_name),
+                'excerpt', CASE WHEN r.deleted_at IS NULL THEN left(r.body, 160) ELSE '' END,
+                'deleted', r.deleted_at IS NOT NULL)
+            FROM chat.messages r JOIN users ru ON ru.id = r.author_id WHERE r.id = m.reply_to_id),
+        'thread_root_id', NULL,
+        'mentions', CASE WHEN m.deleted_at IS NULL THEN coalesce(
+            (SELECT jsonb_agg(mm.user_id ORDER BY mm.user_id) FROM message_mentions mm
+             WHERE mm.message_id = m.id), '[]'::jsonb) ELSE '[]'::jsonb END,
+        'reactions', CASE WHEN m.deleted_at IS NULL THEN coalesce(
+            (SELECT jsonb_agg(jsonb_build_object('emoji', g.emoji, 'count', g.n, 'mine', g.mine)
+                              ORDER BY g.first_at, g.emoji)
+             FROM (SELECT emoji, count(*) AS n, bool_or(user_id = $1) AS mine, min(created_at) AS first_at
+                   FROM message_reactions WHERE message_id = m.id GROUP BY emoji) g),
+            '[]'::jsonb) ELSE '[]'::jsonb END,
+        'pinned', m.deleted_at IS NULL
+                  AND EXISTS (SELECT 1 FROM message_pins p WHERE p.message_id = m.id),
+        'attachments', '[]'::jsonb, 'announcement_headline', NULL,
         'replies_locked', false, 'edited_at', m.edited_at, 'deleted', m.deleted_at IS NOT NULL,
         'created_at', m.created_at)
     FROM chat.messages m JOIN users u ON u.id = m.author_id
-    WHERE m.conversation_id = $1";
+    WHERE m.conversation_id = $2";
 
 #[derive(Deserialize)]
 pub(super) struct Page {
@@ -65,10 +85,10 @@ pub(super) struct MessagePage {
     limit: Option<u32>,
 }
 
-struct MemberAccess {
-    kind: String,
-    role: String,
-    last_seq: i64,
+pub(super) struct MemberAccess {
+    pub kind: String,
+    pub role: String,
+    pub last_seq: i64,
 }
 
 impl MemberAccess {
@@ -81,7 +101,7 @@ impl MemberAccess {
     }
 }
 
-async fn access(
+pub(super) async fn access(
     db: &mut PgConnection,
     auth: &Auth,
     id: Uuid,
@@ -108,7 +128,7 @@ async fn access(
     })
 }
 
-async fn begin_write<'a>(
+pub(super) async fn begin_write<'a>(
     app: &'a App,
     auth: &Auth,
 ) -> Result<
@@ -127,7 +147,7 @@ async fn begin_write<'a>(
     Ok((guard, app.pool.begin().await?))
 }
 
-fn conversation_id(id: &str) -> Result<Uuid, Error> {
+pub(super) fn conversation_id(id: &str) -> Result<Uuid, Error> {
     parse_id(id, CONVERSATION_NOT_FOUND)
 }
 
@@ -161,7 +181,7 @@ async fn detail(db: &mut PgConnection, id: Uuid, user: Uuid) -> Result<Conversat
     })
 }
 
-async fn next_seq(db: &mut PgConnection, id: Uuid) -> Result<i64, Error> {
+pub(super) async fn next_seq(db: &mut PgConnection, id: Uuid) -> Result<i64, Error> {
     Ok(sqlx::query_scalar(
         "UPDATE conversations SET last_seq = last_seq + 1, activity_at = clock_timestamp()
          WHERE id = $1 RETURNING last_seq",
@@ -171,7 +191,7 @@ async fn next_seq(db: &mut PgConnection, id: Uuid) -> Result<i64, Error> {
     .await?)
 }
 
-async fn append(
+pub(super) async fn append(
     db: &mut PgConnection,
     id: Uuid,
     seq: i64,
@@ -188,7 +208,31 @@ async fn append(
     })
 }
 
-async fn record(
+/// Like [`record`] but leaves the conversation where it is in the chat list
+/// (reactions, pins, edits and deletes do not count as new activity).
+pub(super) async fn record_quiet(
+    db: &mut PgConnection,
+    id: Uuid,
+    event: ConversationEvent,
+) -> Result<ServerEvent, Error> {
+    let seq = sqlx::query_scalar(
+        "UPDATE conversations SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq",
+    )
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    append(db, id, seq, event).await
+}
+
+/// Send `event` to every current member of the conversation.
+pub(super) fn fan_out(app: &App, members: Vec<Uuid>, event: ServerEvent) {
+    let push = Push::from(event);
+    for user in members {
+        app.hub.publish(user, push.clone());
+    }
+}
+
+pub(super) async fn record(
     db: &mut PgConnection,
     id: Uuid,
     event: ConversationEvent,
@@ -197,7 +241,7 @@ async fn record(
     append(db, id, seq, event).await
 }
 
-async fn active_members(db: &mut PgConnection, id: Uuid) -> Result<Vec<Uuid>, Error> {
+pub(super) async fn active_members(db: &mut PgConnection, id: Uuid) -> Result<Vec<Uuid>, Error> {
     Ok(sqlx::query_scalar(
         "SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL",
     )
@@ -221,7 +265,7 @@ async fn upserts(db: &mut PgConnection, id: Uuid) -> Result<Vec<(Uuid, ServerEve
         .collect())
 }
 
-fn publish(app: &App, updates: Vec<(Uuid, ServerEvent)>, events: Vec<ServerEvent>) {
+pub(super) fn publish(app: &App, updates: Vec<(Uuid, ServerEvent)>, events: Vec<ServerEvent>) {
     // Each user receives the upsert ahead of events, then sequence order.
     let events: Vec<Push> = events.into_iter().map(Push::from).collect();
     for (user, update) in updates {
@@ -542,8 +586,9 @@ pub(super) async fn messages(
     access(&mut tx, &auth, id, false).await?;
     let before = page.before.and_then(|seq| i64::try_from(seq).ok());
     let sql =
-        format!("{MESSAGE} AND ($2::bigint IS NULL OR m.seq < $2) ORDER BY m.seq DESC LIMIT $3");
+        format!("{MESSAGE} AND ($3::bigint IS NULL OR m.seq < $3) ORDER BY m.seq DESC LIMIT $4");
     let rows = sqlx::query_scalar::<_, SqlJson<Message>>(&sql)
+        .bind(auth.user_id)
         .bind(id)
         .bind(before)
         .bind(limit(page.limit))
@@ -564,8 +609,9 @@ pub(super) async fn send(
     if !request.is_valid() {
         return Err(Error::INVALID_REQUEST);
     }
-    let sql = format!("{MESSAGE} AND m.author_id = $2 AND m.client_id = $3");
+    let sql = format!("{MESSAGE} AND m.author_id = $3 AND m.client_id = $4");
     if let Some(SqlJson(message)) = sqlx::query_scalar::<_, SqlJson<Message>>(&sql)
+        .bind(auth.user_id)
         .bind(id)
         .bind(auth.user_id)
         .bind(&request.client_id)
@@ -574,40 +620,90 @@ pub(super) async fn send(
     {
         return Ok((StatusCode::OK, Json(message)));
     }
+    let reply_to = match request.reply_to_id.as_deref() {
+        None => None,
+        Some(reply) => {
+            let reply = parse_id(reply, Error::INVALID_REQUEST)?;
+            // The quoted message must belong to this conversation.
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM chat.messages WHERE id = $1 AND conversation_id = $2",
+            )
+            .bind(reply)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::INVALID_REQUEST)?;
+            Some(reply)
+        }
+    };
+    // Ids that are not valid or not current members are dropped, not rejected.
+    let mentioned: Vec<Uuid> = request
+        .mentions
+        .iter()
+        .filter_map(|mention| Uuid::parse_str(mention).ok())
+        .collect();
+    let mentions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM conversation_members
+         WHERE conversation_id = $1 AND left_at IS NULL AND user_id = ANY($2)",
+    )
+    .bind(id)
+    .bind(&mentioned)
+    .fetch_all(&mut *tx)
+    .await?;
     let seq = next_seq(&mut tx, id).await?;
     let message_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO chat.messages (conversation_id, seq, author_id, client_id, body)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO chat.messages (conversation_id, seq, author_id, client_id, body, reply_to_id)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(id)
     .bind(seq)
     .bind(auth.user_id)
     .bind(request.client_id)
     .bind(request.body)
+    .bind(reply_to)
     .fetch_one(&mut *tx)
     .await?;
-    let sql = format!("{MESSAGE} AND m.id = $2");
-    let SqlJson(message) = sqlx::query_scalar::<_, SqlJson<Message>>(&sql)
-        .bind(id)
-        .bind(message_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO message_mentions (message_id, user_id)
+         SELECT $1, user_id FROM unnest($2::uuid[]) AS user_id",
+    )
+    .bind(message_id)
+    .bind(&mentions)
+    .execute(&mut *tx)
+    .await?;
+    let message = load_message(&mut tx, auth.user_id, id, message_id).await?;
+    // The stored event is the same for every member, so `mine` stays false in it.
+    let shared = load_message(&mut tx, Uuid::nil(), id, message_id).await?;
     let event = append(
         &mut tx,
         id,
         seq,
         ConversationEvent::MessageCreated {
-            message: Box::new(message.clone()),
+            message: Box::new(shared),
         },
     )
     .await?;
     let members = active_members(&mut tx, id).await?;
     tx.commit().await?;
-    let push = Push::from(event);
-    for user in members {
-        app.hub.publish(user, push.clone());
-    }
+    fan_out(&app, members, event);
     Ok((StatusCode::CREATED, Json(message)))
+}
+
+/// One message as `viewer` sees it.
+pub(super) async fn load_message(
+    db: &mut PgConnection,
+    viewer: Uuid,
+    conversation: Uuid,
+    message: Uuid,
+) -> Result<Message, Error> {
+    let sql = format!("{MESSAGE} AND m.id = $3");
+    let SqlJson(message) = sqlx::query_scalar::<_, SqlJson<Message>>(&sql)
+        .bind(viewer)
+        .bind(conversation)
+        .bind(message)
+        .fetch_one(db)
+        .await?;
+    Ok(message)
 }
 
 pub(super) async fn read(

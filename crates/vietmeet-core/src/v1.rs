@@ -11,6 +11,16 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_CLIENT_ID_BYTES: usize = 128;
 /// Most other members a group chat may be created with.
 pub const MAX_GROUP_OTHERS: usize = 250;
+/// Most messages a conversation may have pinned at once.
+pub const MAX_PINS: usize = 20;
+/// The reactions a client may add (one grapheme each). Anything else is `400 invalid_request`.
+pub const REACTION_EMOJI: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "😡", "🎉", "🙏"];
+
+/// Whether `emoji` is one of [`REACTION_EMOJI`].
+pub fn is_reaction_emoji(emoji: &str) -> bool {
+    REACTION_EMOJI.contains(&emoji)
+}
+
 /// WebSocket close code sent when the session is revoked or signed out.
 pub const CLOSE_SESSION_REVOKED: u16 = 4401;
 
@@ -207,6 +217,22 @@ impl SendMessage {
     }
 }
 
+/// `PATCH /messages/{id}` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditMessage {
+    /// New Markdown source.
+    pub body: String,
+}
+
+impl EditMessage {
+    /// The same body checks as [`SendMessage::is_valid`] (`400 invalid_request`).
+    pub fn is_valid(&self) -> bool {
+        !self.body.trim().is_empty()
+            && self.body.len() <= MAX_BODY_BYTES
+            && !self.body.contains('\0')
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageQuote {
     pub message_id: String,
@@ -279,6 +305,19 @@ pub enum ConversationEvent {
     },
     TitleUpdated {
         title: String,
+    },
+    /// M2: `added` is false when the user removed their reaction.
+    ReactionChanged {
+        message_id: String,
+        emoji: String,
+        user_id: String,
+        added: bool,
+    },
+    /// M2
+    PinChanged {
+        message_id: String,
+        pinned: bool,
+        by: String,
     },
 }
 

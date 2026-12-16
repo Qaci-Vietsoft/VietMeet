@@ -106,9 +106,10 @@ jobs:
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           STACK_RESULT: ${{ needs.stack.result }}
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
+          SPEC_NEEDED: ${{ needs.changes.outputs.spec }}
           STACK_NEEDED: ${{ needs.changes.outputs.stack }}
         run: |
           test "$CHANGES_RESULT" = "success" &&
-          test "$OPENSPEC_RESULT" = "success" &&
+          { test "$OPENSPEC_RESULT" = "success" || { test "$OPENSPEC_RESULT" = "skipped" && test "$SPEC_NEEDED" != "true"; }; } &&
           { test "$DESKTOP_RESULT" = "success" || { test "$DESKTOP_RESULT" = "skipped" && test "$RUST_NEEDED" != "true"; }; } &&
           { test "$STACK_RESULT" = "success" || { test "$STACK_RESULT" = "skipped" && test "$STACK_NEEDED" != "true"; }; }
