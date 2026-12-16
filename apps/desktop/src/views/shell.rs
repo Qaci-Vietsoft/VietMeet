@@ -125,6 +125,10 @@ impl App {
             self.account_menu_window(ui);
         }
 
+        // Search results (M4).
+        self.search_tick(ui.ctx());
+        self.search_results_panel(ui, store.as_ref());
+
         // New chat dialog.
         if self.new_chat.open {
             self.new_chat_dialog(ui);
@@ -158,16 +162,20 @@ impl App {
                 }
                 self.theme_toggle(ui);
 
-                // Search input (M1 shell placeholder; online/offline search arrives in M4).
+                // Search input (M4): results open in a list under the box.
                 let search_width = (ui.available_width() - 24.0).clamp(140.0, 380.0);
                 if search_width >= 140.0 {
-                    ui.add(
+                    let response = ui.add(
                         egui::TextEdit::singleline(&mut self.search_query)
                             .hint_text(RichText::new("Tìm kiếm…").color(t.muted_fg))
                             .margin(Margin::symmetric(12, 10))
                             .desired_width(search_width)
                             .min_size(vec2(search_width, ds::TAP_TARGET)),
                     );
+                    self.search_rect = Some(response.rect);
+                    if response.changed() {
+                        self.search.changed_at = Some(std::time::Instant::now());
+                    }
                 }
             });
         });

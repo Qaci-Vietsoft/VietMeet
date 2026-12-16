@@ -3,6 +3,7 @@ mod conversation;
 mod meeting;
 pub(crate) mod new_chat;
 mod prejoin;
+mod search;
 pub(crate) mod shell;
 #[cfg(test)]
 mod shell_tests;

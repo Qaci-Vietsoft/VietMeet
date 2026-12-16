@@ -8,7 +8,7 @@ use nokhwa::utils::CameraIndex;
 use tokio::runtime::Runtime;
 use vietmeet_client::v1::{
     Conversation, ConversationKind, CreateConversation, DevSignIn, FakeV1Client, HttpV1Client,
-    MessageQuote, Session as V1Session, User, V1Client, codes,
+    Message, MessageQuote, SearchQuery, SearchResults, Session as V1Session, User, V1Client, codes,
 };
 use vietmeet_client::{
     ApiError, FakeClient, HttpMeetingClient, JoinRequest, Joined, Meeting, MeetingClient,
@@ -22,7 +22,8 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
-use crate::sync::{BackoffConfig, SyncSession};
+use crate::search::{self, SearchState};
+use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
 use crate::views::new_chat::NewChatDialog;
 use crate::widgets::Textures;
 use crate::{fonts, theme};
@@ -72,6 +73,7 @@ enum Msg {
     SignedIn(Result<V1Session, ApiError>),
     DirectoryUsers(String, Result<Vec<User>, ApiError>),
     ConversationCreated(Result<Conversation, ApiError>),
+    SearchDone(String, Result<SearchResults, ApiError>),
 }
 
 #[derive(Default)]
@@ -163,6 +165,8 @@ pub struct App {
     pub chat_draft: String,
     pub chat_ime: ImeGuard,
     pub search_query: String,
+    pub search: SearchState,
+    pub search_rect: Option<egui::Rect>,
     pub show_account_menu: bool,
     pub new_chat: NewChatDialog,
 
@@ -282,6 +286,8 @@ impl App {
             chat_draft: String::new(),
             chat_ime: ImeGuard::default(),
             search_query: String::new(),
+            search: SearchState::default(),
+            search_rect: None,
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
             replying_to: None,
@@ -345,6 +351,8 @@ impl App {
         self.scroll_to_message = None;
         self.highlighted_message = None;
         self.show_account_menu = false;
+        self.search_query.clear();
+        self.search.reset();
         self.new_chat.reset();
         self.signing_in = false;
         self.signin_error = None;
@@ -397,6 +405,105 @@ impl App {
             .unwrap_or_default();
         self.chat_ime.reset();
         self.draft_dirty_since = None;
+    }
+
+    /// Debounced top-bar search: device results at once, server results when online.
+    pub fn search_tick(&mut self, ctx: &egui::Context) {
+        let query = self.search_query.trim().to_owned();
+        if !search::is_searchable(&query) {
+            self.search.reset();
+            return;
+        }
+        self.search.open = true;
+        let Some(changed) = self.search.changed_at else {
+            return;
+        };
+        if self.search.searched == query {
+            self.search.changed_at = None;
+            return;
+        }
+        if changed.elapsed() < search::DEBOUNCE {
+            ctx.request_repaint_after(search::DEBOUNCE);
+            return;
+        }
+        self.search.changed_at = None;
+        self.search.searched = query.clone();
+        self.search.error = None;
+        // Device results are cheap and are the fallback when the server cannot answer.
+        let store = self.sync.as_ref().map(|s| s.snapshot());
+        self.search.messages = self
+            .local_store
+            .as_ref()
+            .map(|ls| ls.search_messages(&query, search::GROUP_LIMIT))
+            .unwrap_or_default();
+        self.search.people = store
+            .as_ref()
+            .map(|st| search::local_people(st, &query, search::GROUP_LIMIT))
+            .unwrap_or_default();
+        let online = store
+            .as_ref()
+            .is_some_and(|st| st.status == SyncStatus::Online);
+        let Some(auth) = &self.auth else { return };
+        if !online {
+            self.search.source = search::Source::Device;
+            self.search.loading = false;
+            return;
+        }
+        self.search.source = search::Source::Online;
+        self.search.loading = true;
+        let v1 = self.v1.clone();
+        let token = auth.token.clone();
+        self.spawn(async move {
+            let request = SearchQuery {
+                q: query.clone(),
+                limit: Some(search::GROUP_LIMIT as u32),
+                ..Default::default()
+            };
+            Msg::SearchDone(query.clone(), v1.search(&token, request).await)
+        });
+    }
+
+    /// Close the result list and clear the box (after opening a hit).
+    pub fn close_search(&mut self) {
+        self.search_query.clear();
+        self.search.reset();
+    }
+
+    /// Open the chat of a message hit and jump to the message.
+    pub fn open_message_hit(&mut self, message: &Message) {
+        self.select_conversation(message.conversation_id.clone());
+        self.tab = AppTab::Chat;
+        self.conv_tab = ConversationTab::Messages;
+        self.scroll_to_message = Some(message.id.clone());
+        self.highlighted_message = Some((message.id.clone(), Instant::now()));
+        self.close_search();
+    }
+
+    /// Open the 1:1 chat with `user`, creating it when none exists.
+    pub fn open_person_hit(&mut self, user: User) {
+        let existing = self.sync.as_ref().and_then(|s| {
+            let st = s.snapshot();
+            st.conversations
+                .values()
+                .find(|c| {
+                    c.summary.kind == ConversationKind::Direct
+                        && c.members.iter().any(|m| m.id == user.id)
+                })
+                .map(|c| c.summary.id.clone())
+        });
+        self.close_search();
+        match existing {
+            Some(id) => {
+                self.select_conversation(id);
+                self.tab = AppTab::Chat;
+                self.conv_tab = ConversationTab::Messages;
+            }
+            None => {
+                self.new_chat.reset();
+                self.new_chat.selected = vec![user];
+                self.submit_new_chat();
+            }
+        }
     }
 
     pub fn open_new_chat(&mut self) {
@@ -786,6 +893,16 @@ impl App {
                         match result {
                             Ok(users) => self.new_chat.results = users,
                             Err(e) => self.new_chat.error = Some(v1_error_text(&e)),
+                        }
+                    }
+                }
+                Msg::SearchDone(query, result) => {
+                    if self.search.searched == query {
+                        self.search.loading = false;
+                        match result {
+                            Ok(results) => self.search.apply_online(results),
+                            // Keep the device results and say so.
+                            Err(_) => self.search.source = search::Source::Device,
                         }
                     }
                 }

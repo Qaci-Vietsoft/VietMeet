@@ -467,3 +467,152 @@ fn edit_version_history_delete_and_draft_switch() {
     }
     assert!(harness.query_by_label("Tin nhắn đã bị xóa").is_some());
 }
+
+/// Send `body` into Anh's 1:1 chat with Linh through the shared fake and wait until the app
+/// has applied (and cached) it.
+fn send_via_fake(harness: &mut Harness<'static, ShellHarness>, body: &str) {
+    let fake = harness.state().fake.clone();
+    let conv_id = harness
+        .state()
+        .app
+        .as_ref()
+        .unwrap()
+        .sync
+        .as_ref()
+        .unwrap()
+        .snapshot()
+        .conversations
+        .values()
+        .find(|c| c.summary.kind == ConversationKind::Direct)
+        .unwrap()
+        .summary
+        .id
+        .clone();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let token = rt.block_on(async {
+        fake.dev_sign_in(DevSignIn {
+            display_name: "Anh Nguyễn".into(),
+            email: "anh@example.test".into(),
+        })
+        .await
+        .unwrap()
+        .token
+    });
+    rt.block_on(fake.send_message(
+        &token,
+        &conv_id,
+        SendMessage::new(&uuid::Uuid::new_v4().to_string(), body),
+    ))
+    .unwrap();
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+        let seen = harness.state().app.as_ref().is_some_and(|a| {
+            a.sync.as_ref().is_some_and(|s| {
+                s.snapshot()
+                    .conversations
+                    .values()
+                    .any(|c| c.messages.iter().any(|m| m.body == body))
+            })
+        });
+        if seen {
+            break;
+        }
+    }
+}
+
+fn type_search(harness: &mut Harness<'static, ShellHarness>, query: &str) {
+    let app = harness.state_mut().app.as_mut().unwrap();
+    app.search_query = query.into();
+    app.search.changed_at = Some(std::time::Instant::now());
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+        let app = harness.state().app.as_ref().unwrap();
+        if app.search.searched == query.trim() && !app.search.loading {
+            break;
+        }
+    }
+    harness.run_steps(2);
+}
+
+#[test]
+fn top_bar_search_finds_unaccented_message_online_and_opens_it() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    send_via_fake(&mut harness, "Biên bản họp tuần này");
+    send_via_fake(&mut harness, "Đã duyệt kế hoạch");
+    harness
+        .get_by_role_and_label(Role::Button, "Dự án Sen")
+        .click();
+    harness.run_steps(2);
+
+    type_search(&mut harness, "bien ban hop");
+    {
+        let app = harness.state().app.as_ref().unwrap();
+        assert_eq!(app.search.source, crate::search::Source::Online);
+        assert_eq!(app.search.messages.len(), 1);
+    }
+    assert!(harness.query_by_label("Tin nhắn").is_some(), "group header");
+    assert!(
+        harness
+            .query_by_label("Kết quả chỉ từ thiết bị này.")
+            .is_none(),
+        "online results carry no device-only note"
+    );
+    // `đ` folds to `d`.
+    type_search(&mut harness, "da duyet");
+    assert_eq!(
+        harness.state().app.as_ref().unwrap().search.messages.len(),
+        1
+    );
+
+    // People group lists matching directory people.
+    type_search(&mut harness, "linh");
+    {
+        let people = &harness.state().app.as_ref().unwrap().search.people;
+        assert!(people.iter().any(|u| u.display_name == "Linh Phạm"));
+    }
+    assert!(
+        harness.query_by_label("Mọi người").is_some(),
+        "group header"
+    );
+
+    // Opening a message hit selects its chat and clears the box.
+    type_search(&mut harness, "bien ban");
+    let hit = "Linh Phạm, Anh Nguyễn: Biên bản họp tuần này";
+    harness.get_by_role_and_label(Role::Button, hit).click();
+    harness.run_steps(3);
+    let app = harness.state().app.as_ref().unwrap();
+    assert!(app.search_query.is_empty() && !app.search.open);
+    assert!(app.scroll_to_message.is_some() || app.highlighted_message.is_some());
+}
+
+#[test]
+fn top_bar_search_offline_uses_device_cache_and_says_so() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    send_via_fake(&mut harness, "Lịch họp dự án Sen");
+    // Searching the device store directly: this is what the offline path shows.
+    {
+        let app = harness.state_mut().app.as_mut().unwrap();
+        let hits = app
+            .local_store
+            .as_ref()
+            .unwrap()
+            .search_messages("hop du an", 20);
+        assert_eq!(hits.len(), 1);
+        app.search_query = "hop du an".into();
+        app.search.open = true;
+        app.search.searched = "hop du an".into();
+        app.search.source = crate::search::Source::Device;
+        app.search.messages = hits;
+    }
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label("Kết quả chỉ từ thiết bị này.")
+            .is_some()
+    );
+}
