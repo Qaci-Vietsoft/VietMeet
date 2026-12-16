@@ -23,10 +23,12 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
+use crate::meetings::{FakeMeetings, MeetingDetail, MeetingsApi, PocMeetings};
 use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
 use crate::search::{self, SearchState};
 use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
 use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
+use crate::views::calendar::{CalendarOp, CalendarState};
 use crate::views::new_chat::NewChatDialog;
 use crate::views::posts::ChannelOp;
 use crate::views::teams::{PeoplePicker, TeamDialog};
@@ -86,6 +88,12 @@ pub(crate) enum Msg {
         Result<Vec<(Team, Vec<Channel>)>, ApiError>,
     ),
     TeamPeople(String, Result<Vec<User>, ApiError>),
+    /// A calendar change finished: what it was, its result, and the reloaded week.
+    CalendarDone(
+        CalendarOp,
+        Result<Option<MeetingDetail>, ApiError>,
+        Result<Vec<MeetingDetail>, ApiError>,
+    ),
     /// A channel change finished: channel, what it was, its error, and the reloaded channel.
     ChannelDone(
         String,
@@ -106,6 +114,7 @@ pub struct Devices {
 pub fn error_text(error: &ApiError) -> &'static str {
     match error.code.as_str() {
         "room_not_found" => "Không tìm thấy phòng",
+        "meeting_cancelled" => "Cuộc họp đã bị hủy.",
         "invalid_request" => "Thông tin không hợp lệ. Hãy kiểm tra tên hiển thị.",
         "transport_error" | "invalid_url" => {
             "Không kết nối được máy chủ VietMeet. Hãy kiểm tra mạng rồi thử lại."
@@ -131,7 +140,7 @@ pub fn v1_error_text(error: &ApiError) -> &'static str {
 
 pub struct App {
     runtime: Runtime,
-    client: Arc<dyn MeetingClient>,
+    pub(crate) client: Arc<dyn MeetingClient>,
     v1: Arc<dyn V1Client>,
     pub config: Config,
     pub settings: Settings,
@@ -196,6 +205,15 @@ pub struct App {
     // M7 posts, notes and links (see posts.rs: adapter until the server routes exist).
     pub posts_api: Arc<dyn PostsApi>,
     pub posts: PostsState,
+    // M8 meetings and the Lịch tab (see meetings.rs: adapter until the server routes exist).
+    pub meetings_api: Arc<dyn MeetingsApi>,
+    pub calendar: CalendarState,
+    /// The signed-in meeting being joined or attended (for its link and conversation).
+    pub meeting: Option<MeetingDetail>,
+    /// `vietmeet://join/{code}` from the command line, opened once signed in.
+    pub pending_join: Option<String>,
+    /// Links forwarded by a second instance (see `single_instance`).
+    pub link_inbox: Option<std::sync::mpsc::Receiver<String>>,
     pub team_dialog: TeamDialog,
     pub team_people: PeoplePicker,
 
@@ -227,7 +245,10 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
-        Self::with_v1_client(ctx, config, v1)
+        let mut app = Self::with_v1_client(ctx, config, v1)?;
+        // The OS starts `desktop vietmeet://join/{code}` for a deep link.
+        app.pending_join = crate::meetings::deep_link_arg(std::env::args().skip(1));
+        Ok(app)
     }
 
     pub fn with_v1_client(
@@ -246,6 +267,20 @@ impl App {
                 HttpMeetingClient::new(&config.api_url)
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
+        };
+        let meetings_api: Arc<dyn MeetingsApi> = if config.fake {
+            // The media fixture knows one room.
+            Arc::new(FakeMeetings::new(
+                v1.clone(),
+                &config.api_url,
+                Some("demo-room"),
+            ))
+        } else {
+            Arc::new(PocMeetings::new(
+                v1.clone(),
+                client.clone(),
+                &config.api_url,
+            ))
         };
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
@@ -324,6 +359,11 @@ impl App {
             teams: TeamsState::default(),
             posts_api: Arc::new(V1Posts::new(v1.clone())),
             posts: PostsState::default(),
+            meetings_api,
+            calendar: CalendarState::default(),
+            meeting: None,
+            pending_join: None,
+            link_inbox: None,
             team_dialog: TeamDialog::default(),
             team_people: PeoplePicker::default(),
             replying_to: None,
@@ -392,6 +432,8 @@ impl App {
         self.new_chat.reset();
         self.teams = TeamsState::default();
         self.posts = PostsState::default();
+        self.calendar = CalendarState::default();
+        self.meeting = None;
         self.team_dialog = TeamDialog::default();
         self.team_people = PeoplePicker::default();
         self.activity_filter = Default::default();
@@ -757,7 +799,7 @@ impl App {
         true
     }
 
-    fn enter_prejoin(&mut self, code: String) {
+    pub(crate) fn enter_prejoin(&mut self, code: String) {
         self.code = code;
         self.screen = Screen::PreJoin;
         self.join_error = None;
@@ -903,6 +945,7 @@ impl App {
         self.join_error = None;
         self.generation += 1;
         self.busy = false;
+        self.meeting = None;
         self.screen = Screen::Start;
     }
 
@@ -958,8 +1001,13 @@ impl App {
                         Ok(meeting) => self.enter_prejoin(meeting.code),
                         Err(e) if e.code == "room_not_found" => {
                             self.code_error = Some(error_text(&e));
+                            self.calendar.join_error =
+                                Some("Cuộc họp không tồn tại hoặc đã bị hủy.");
                         }
-                        Err(e) => self.start_error = Some(error_text(&e)),
+                        Err(e) => {
+                            self.start_error = Some(error_text(&e));
+                            self.calendar.join_error = Some(error_text(&e));
+                        }
                     }
                 }
                 Msg::Joined(result) if self.screen == Screen::PreJoin => match result {
@@ -1052,6 +1100,7 @@ impl App {
                         }
                     }
                 }
+                Msg::CalendarDone(op, result, list) => self.apply_calendar_done(op, result, list),
                 Msg::ChannelDone(channel, op, op_error, data) => {
                     self.apply_channel_done(channel, op, op_error, data);
                 }

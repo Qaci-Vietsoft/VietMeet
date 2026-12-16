@@ -1,4 +1,5 @@
 mod activity;
+pub(crate) mod calendar;
 pub(crate) mod chat_panel;
 mod conversation;
 mod meeting;

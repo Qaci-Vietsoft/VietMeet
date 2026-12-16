@@ -97,6 +97,8 @@ struct ShellHarness {
     app: Option<App>,
     signed_in: bool,
     fake: Arc<FakeV1Client>,
+    /// Draw only the in-meeting chat panel.
+    meeting_panel: bool,
 }
 
 fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarness> {
@@ -115,7 +117,9 @@ fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarnes
                 return;
             };
             app.drive_for_test();
-            if app.auth.is_none() {
+            if state.meeting_panel && app.auth.is_some() {
+                app.chat_panel(ui, &crate::chat::ChatView::default());
+            } else if app.auth.is_none() {
                 app.signin_screen(ui);
             } else {
                 app.shell_screen(ui);
@@ -125,6 +129,7 @@ fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarnes
             app: None,
             signed_in,
             fake,
+            meeting_panel: false,
         },
     );
     harness.run_steps(4);
@@ -233,23 +238,16 @@ fn narrow_window_collapses_list_pane_and_toggles_via_sidebar_button() {
 }
 
 #[test]
-fn lich_tab_reaches_poc_meeting_start_form() {
+fn lich_tab_shows_meet_now_schedule_and_join_by_code() {
     let mut harness = open_shell(vec2(1100.0, 700.0), true);
     harness.get_by_role_and_label(Role::Button, "Lịch").click();
-    harness.run_steps(2);
+    settle(&mut harness, |a| a.calendar.loaded);
     assert_eq!(harness.state().app.as_ref().unwrap().tab, AppTab::Calendar);
-    assert!(
-        harness
-            .query_by_role_and_label(Role::Button, "Tạo phòng")
-            .is_some(),
-        "Lịch tab should show PoC Tạo phòng button"
-    );
-    assert!(
-        harness
-            .query_by_role_and_label(Role::Button, "Vào phòng bằng mã")
-            .is_some(),
-        "Lịch tab should show PoC Vào phòng bằng mã button"
-    );
+    harness.get_by_role_and_label(Role::Button, "Họp ngay");
+    harness.get_by_role_and_label(Role::Button, "Lên lịch họp");
+    harness.get_by_role_and_label(Role::Button, "Vào bằng mã");
+    harness.get_by_role_and_label(Role::Button, "Hôm nay");
+    assert!(harness.get_all_by_label("Không có cuộc họp").count() >= 7);
 }
 
 #[test]
@@ -1159,4 +1157,210 @@ fn channel_reloads_on_socket_events_from_other_devices() {
     settle(&mut harness, |a| {
         a.posts.note.as_ref().is_some_and(|n| n.version == 1)
     });
+}
+
+fn open_calendar() -> Harness<'static, ShellHarness> {
+    let mut harness = open_shell(vec2(1100.0, 760.0), true);
+    harness.get_by_role_and_label(Role::Button, "Lịch").click();
+    settle(&mut harness, |a| a.calendar.loaded);
+    harness
+}
+
+#[test]
+fn meet_now_opens_pre_join_with_the_meeting_link() {
+    let mut harness = open_calendar();
+    harness
+        .get_by_role_and_label(Role::Button, "Họp ngay")
+        .click();
+    settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
+    let app = harness.state().app.as_ref().unwrap();
+    assert_eq!(app.code, "demo-room");
+    let meeting = app.meeting.as_ref().unwrap();
+    assert_eq!(meeting.deep_link, "vietmeet://join/demo-room");
+    assert!(meeting.join_url.ends_with("/m/demo-room"));
+}
+
+#[test]
+fn schedule_dialog_checks_times_then_saves_and_the_organizer_can_cancel() {
+    let mut harness = open_calendar();
+    harness
+        .get_by_role_and_label(Role::Button, "Lên lịch họp")
+        .click();
+    harness.run_steps(3);
+    let date = {
+        let a = app_mut(&mut harness);
+        let day = a.calendar.week + chrono::Duration::days(2);
+        day.format("%d/%m/%Y").to_string()
+    };
+    {
+        let d = &mut app_mut(&mut harness).calendar.dialog;
+        d.title = "Giao ban".into();
+        d.date = date;
+        d.start = "09:30".into();
+        d.end = "09:00".into();
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Lưu").click();
+    harness.run_steps(2);
+    harness.get_by_label("Giờ kết thúc phải sau giờ bắt đầu.");
+    assert!(app_mut(&mut harness).calendar.meetings.is_empty());
+
+    app_mut(&mut harness).calendar.dialog.end = "10:00".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Lưu").click();
+    settle(&mut harness, |a| !a.calendar.meetings.is_empty());
+    assert!(!app_mut(&mut harness).calendar.dialog.open);
+    harness.get_by_label("Giao ban");
+    harness.get_by_label("09:30–10:00");
+    harness.get_by_role_and_label(Role::Button, "Sao chép liên kết");
+    // Days away: no Join button.
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Tham gia")
+            .is_none()
+            || app_mut(&mut harness).calendar.week + chrono::Duration::days(2)
+                <= chrono::Utc::now().date_naive() + chrono::Duration::days(1)
+    );
+
+    harness
+        .get_by_role_and_label(Role::Button, "Hủy họp")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("Hủy cuộc họp này?");
+    harness
+        .get_by_role_and_label(Role::Button, "Hủy cuộc họp")
+        .click();
+    settle(&mut harness, |a| a.calendar.meetings[0].cancelled);
+    harness.get_by_label("Đã hủy");
+}
+
+#[test]
+fn join_button_shows_only_inside_the_ten_minute_window() {
+    use crate::meetings::{DEFAULT_ZONE, MeetingKind, NewMeeting};
+    let mut harness = open_calendar();
+    let (token, api) = {
+        let a = app_mut(&mut harness);
+        (
+            a.auth.as_ref().unwrap().token.clone(),
+            a.meetings_api.clone(),
+        )
+    };
+    let now = crate::views::calendar::now();
+    let make = |title: &str, from: i64, minutes: i64| NewMeeting {
+        kind: MeetingKind::Scheduled,
+        title: Some(title.into()),
+        starts_at: Some((now + chrono::Duration::minutes(from)).to_rfc3339()),
+        ends_at: Some((now + chrono::Duration::minutes(from + minutes)).to_rfc3339()),
+        time_zone: DEFAULT_ZONE.into(),
+        invitee_ids: vec![],
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(api.create(&token, make("Sắp bắt đầu", 5, 30)))
+        .unwrap();
+    rt.block_on(api.create(&token, make("Còn lâu", 60, 30)))
+        .unwrap();
+    app_mut(&mut harness).reload_calendar();
+    settle(&mut harness, |a| a.calendar.meetings.len() == 2);
+    // Only the meeting that starts in 5 minutes can be joined; the one in an hour cannot.
+    let joins = harness
+        .query_all_by_role_and_label(Role::Button, "Tham gia")
+        .count();
+    let crossing_midnight = now.date_naive() != (now + chrono::Duration::minutes(90)).date_naive();
+    if !crossing_midnight {
+        assert_eq!(joins, 1);
+    }
+    harness
+        .get_by_role_and_label(Role::Button, "Tham gia")
+        .click();
+    settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
+    assert_eq!(
+        app_mut(&mut harness).meeting.as_ref().unwrap().title,
+        "Sắp bắt đầu"
+    );
+}
+
+#[test]
+fn join_by_code_or_link_goes_to_pre_join_and_unknown_codes_are_refused() {
+    let mut harness = open_calendar();
+    app_mut(&mut harness).calendar.join_input = "khong-co-phong".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Vào bằng mã")
+        .click();
+    settle(&mut harness, |a| a.calendar.join_error.is_some());
+    harness.get_by_label("Cuộc họp không tồn tại hoặc đã bị hủy.");
+    assert_eq!(app_mut(&mut harness).screen, crate::app::Screen::Start);
+
+    app_mut(&mut harness).calendar.join_input = "vietmeet://join/demo-room".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Vào bằng mã")
+        .click();
+    settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
+    assert_eq!(app_mut(&mut harness).code, "demo-room");
+}
+
+#[test]
+fn a_deep_link_from_the_command_line_opens_pre_join_after_sign_in() {
+    let mut harness = open_calendar();
+    app_mut(&mut harness).pending_join = Some("vietmeet://join/demo-room".into());
+    settle(&mut harness, |a| a.screen == crate::app::Screen::PreJoin);
+    let a = app_mut(&mut harness);
+    assert_eq!(a.code, "demo-room");
+    assert!(a.pending_join.is_none());
+}
+
+#[test]
+fn meeting_chat_uses_the_meeting_conversation_when_there_is_one() {
+    let mut harness = open_shell(vec2(500.0, 600.0), true);
+    harness.state_mut().meeting_panel = true;
+    // Stand in for the meeting's conversation with the seeded group chat.
+    let (conv_id, mut detail) = {
+        let a = app_mut(&mut harness);
+        let store = a.sync.as_ref().unwrap().snapshot();
+        let conv = store
+            .conversations
+            .values()
+            .find(|c| c.summary.kind == ConversationKind::Group)
+            .unwrap();
+        let detail = crate::meetings::MeetingDetail {
+            code: "demo-room".into(),
+            kind: crate::meetings::MeetingKind::Instant,
+            title: "Cuộc họp nhanh".into(),
+            organizer: vietmeet_client::v1::UserRef {
+                id: store.me.id.clone(),
+                display_name: store.me.display_name.clone(),
+            },
+            starts_at: None,
+            ends_at: None,
+            time_zone: crate::meetings::DEFAULT_ZONE.into(),
+            conversation_id: None,
+            join_url: String::new(),
+            deep_link: String::new(),
+            cancelled: false,
+            invitees: Vec::new(),
+        };
+        (conv.summary.id.clone(), detail)
+    };
+    // No conversation yet: the PoC chat panel.
+    app_mut(&mut harness).meeting = Some(detail.clone());
+    harness.run_steps(3);
+    harness.get_by_label("Chưa có tin nhắn.");
+    // With the conversation id, the panel shows that conversation and sends into it.
+    detail.conversation_id = Some(conv_id.clone());
+    app_mut(&mut harness).meeting = Some(detail);
+    harness.run_steps(3);
+    app_mut(&mut harness).draft = "Xin chào cả họp".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Gửi").click();
+    settle(&mut harness, |a| {
+        a.sync
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .conversations
+            .get(&conv_id)
+            .is_some_and(|c| c.messages.iter().any(|m| m.body == "Xin chào cả họp"))
+    });
+    harness.get_by_label("Xin chào cả họp");
 }

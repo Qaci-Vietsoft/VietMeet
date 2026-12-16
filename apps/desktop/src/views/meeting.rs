@@ -169,8 +169,12 @@ impl App {
                 ui.label("Mã phòng");
             }
             ui.add(egui::Label::new(code));
-            if icon_button(ui, Icon::Copy, "Sao chép mã phòng").clicked() {
-                ui.ctx().copy_text(self.code.clone());
+            let (label, text) = match &self.meeting {
+                Some(m) => ("Sao chép liên kết", m.join_url.clone()),
+                None => ("Sao chép mã phòng", self.code.clone()),
+            };
+            if icon_button(ui, Icon::Copy, label).clicked() {
+                ui.ctx().copy_text(text);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.theme_toggle(ui);

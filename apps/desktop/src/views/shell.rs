@@ -34,6 +34,7 @@ impl App {
         let window_width = ui.ctx().content_rect().width();
         let narrow = window_width < COLLAPSE_WIDTH;
         self.poll_sync_events();
+        self.open_pending_join();
         let store = self.sync.as_ref().map(|s| s.snapshot());
         let total_unread = store.as_ref().map_or(0, ChatStore::total_unread);
         let activity_unread = store.as_ref().map_or(0, |s| s.activity.unread);
@@ -97,7 +98,7 @@ impl App {
                         self.conversation_pane(ui, store);
                     }
                 }
-                AppTab::Calendar => self.calendar_poc_pane(ui),
+                AppTab::Calendar => self.calendar_pane(ui),
                 AppTab::Settings => self.settings_pane(ui),
                 AppTab::Activity => self.activity_pane(ui, store.as_ref()),
                 AppTab::Teams => self.teams_content_pane(ui),
@@ -125,6 +126,7 @@ impl App {
         self.search_results_panel(ui, store.as_ref());
 
         self.team_dialog_window(ui);
+        self.schedule_dialog_window(ui);
 
         // New chat dialog.
         if self.new_chat.open {
