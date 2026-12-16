@@ -1127,11 +1127,13 @@ async fn pin_an_https_link() {
         .json()
         .await
         .unwrap();
-    assert!(links
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|l| l["title"] == "Báo cáo" && l["url"] == "https://example.vn/bao-cao"));
+    assert!(
+        links
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["title"] == "Báo cáo" && l["url"] == "https://example.vn/bao-cao")
+    );
 }
 
 /// Requirement: Pinned links
