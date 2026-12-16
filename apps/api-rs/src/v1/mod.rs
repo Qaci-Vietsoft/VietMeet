@@ -1,6 +1,7 @@
 mod activity;
 mod chat;
 mod edit;
+mod gate;
 mod identity;
 mod posts;
 mod rich;
@@ -31,8 +32,10 @@ const LAST_OWNER: Error = Error(StatusCode::CONFLICT, codes::LAST_OWNER);
 const REPLIES_LOCKED: Error = Error(StatusCode::FORBIDDEN, codes::REPLIES_LOCKED);
 const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, codes::FORBIDDEN);
 const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFLICT);
+const RATE_LIMITED: Error = Error(StatusCode::TOO_MANY_REQUESTS, codes::RATE_LIMITED);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
+pub(super) use gate::SignInGate;
 pub(super) use socket::LocalHub;
 
 pub(super) fn routes() -> Router<App> {

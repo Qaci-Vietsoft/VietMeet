@@ -23,6 +23,7 @@ struct App {
     livekit: Arc<LiveKit>,
     chat_updates: tokio::sync::watch::Sender<()>,
     dev_auth: bool,
+    gate: Arc<v1::SignInGate>,
     hub: Arc<v1::LocalHub>,
     chat_writes: Arc<tokio::sync::Mutex<()>>,
 }
@@ -191,12 +192,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             livekit,
             chat_updates: tokio::sync::watch::Sender::new(()),
             dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
+            gate: Arc::new(v1::SignInGate::from_env()),
             hub: Arc::default(),
             chat_writes: Arc::default(),
         });
     let port = env::var("VIETMEET_PORT").unwrap_or_else(|_| "8080".into());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 mod chat;

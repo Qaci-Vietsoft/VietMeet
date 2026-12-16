@@ -25,13 +25,25 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(35);
 pub struct HttpV1Client {
     base: Url,
     client: Client,
+    invite_code: Option<String>,
 }
 
 impl HttpV1Client {
     /// Construct from the server root, such as `http://127.0.0.1:18080`.
     pub fn new(server: &str) -> Result<Self> {
         let (base, client) = crate::http::transport(server)?;
-        Ok(Self { base, client })
+        Ok(Self {
+            base,
+            client,
+            invite_code: None,
+        })
+    }
+
+    /// Send the shared invite code with [`V1Client::dev_sign_in`] (servers that set
+    /// `VIETMEET_DEV_INVITE_CODE`).
+    pub fn with_invite_code(mut self, code: impl Into<String>) -> Self {
+        self.invite_code = Some(code.into());
+        self
     }
 
     fn url(&self, path: &[&str]) -> Url {
@@ -102,7 +114,11 @@ struct Page {
 #[async_trait]
 impl V1Client for HttpV1Client {
     async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session> {
-        json(self.client.post(self.url(&["auth", "dev"])).json(&request)).await
+        let mut post = self.client.post(self.url(&["auth", "dev"])).json(&request);
+        if let Some(code) = &self.invite_code {
+            post = post.header(INVITE_CODE_HEADER, code);
+        }
+        json(post).await
     }
 
     async fn logout(&self, token: &str) -> Result<()> {

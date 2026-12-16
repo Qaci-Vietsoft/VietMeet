@@ -34,6 +34,10 @@ pub const MAX_URL_BYTES: usize = 2048;
 /// Name of the channel every team starts with.
 pub const GENERAL_CHANNEL: &str = "Chung";
 
+/// Request header that carries the shared invite code to `POST /auth/dev` when the server sets
+/// `VIETMEET_DEV_INVITE_CODE`.
+pub const INVITE_CODE_HEADER: &str = "x-vietmeet-invite-code";
+
 /// WebSocket close code sent when the session is revoked or signed out.
 pub const CLOSE_SESSION_REVOKED: u16 = 4401;
 

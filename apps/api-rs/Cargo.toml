@@ -13,3 +13,4 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 vietmeet-core.workspace = true
+subtle = "2"

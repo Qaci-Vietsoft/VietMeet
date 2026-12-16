@@ -18,7 +18,7 @@ Read with [proposal.md](proposal.md), the delta specs and [ADR 0001](../../../do
 
 ### What changes
 
-1. **Identity.** Every `/api/v1` route except `auth/*`, `healthz` and the LiveKit/F-Eco webhooks needs `Authorization: Bearer <session token>`. Until F-SDK lands (M16), `POST /api/v1/auth/dev` creates sessions when the server runs with `VIETMEET_DEV_AUTH=1` (Compose and CI set it; release config must not). Sessions are random 32-byte tokens stored as `sha256` like the PoC chat token.
+1. **Identity.** Every `/api/v1` route except `auth/*`, `healthz` and the LiveKit/F-Eco webhooks needs `Authorization: Bearer <session token>`. Until F-SDK lands (M16), `POST /api/v1/auth/dev` creates sessions when the server runs with `VIETMEET_DEV_AUTH=1` (Compose and CI set it; release config must not). Cloud test deployments may keep it on behind a shared invite code: when `VIETMEET_DEV_INVITE_CODE` is set, `POST /auth/dev` needs the header `X-VietMeet-Invite-Code` with that value (constant-time compare, `403 forbidden` otherwise) and allows 10 attempts per minute per client IP and per email (`429 rate_limited`). `VIETMEET_TRUSTED_PROXY_HOPS=n` takes the client IP from the n-th last `X-Forwarded-For` entry (0, the default, uses the socket peer). With the variable unset nothing is gated or limited. Sessions are random 32-byte tokens stored as `sha256` like the PoC chat token.
 2. **Conversations.** Chats (1:1, group), channels and meeting chats are all rows of `conversations` with a `kind`. Every change inside a conversation (message created, edited, deleted, reaction, pin, member change, file comment) is appended to `conversation_events` with the next `seq` of that conversation. The event log is the single sync mechanism: live push and catch-up use the same events.
 3. **Writes over REST, pushes over one socket.** Clients mutate with REST calls (idempotent where it matters, so the offline queue just replays REST calls). `GET /api/v1/ws` is one WebSocket per device that pushes events for everything the user can see. The client sends nothing on it except WebSocket pings. This keeps one code path for online and offline sends.
 4. **Fan-out.** One API process for the MVP. Fan-out uses an in-process `tokio::sync::broadcast` per user, fed after commit. The `Hub` trait hides it so Redis pub/sub can replace it when the API runs on more than one node (not MVP).
@@ -105,7 +105,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 
 | Method and path | Request | Response |
 |---|---|---|
-| `POST /auth/dev` | `DevSignIn { display_name, email }` | `200 Session { token, user }`; `404 not_found` when dev auth is off; `400` on empty name or bad email |
+| `POST /auth/dev` | `DevSignIn { display_name, email }` | `200 Session { token, user }`; `404 not_found` when dev auth is off; `400` on empty name or bad email; `403 forbidden` / `429 rate_limited` only with the invite code gate |
 | `POST /auth/logout` | — | `204`; the session is revoked and its sockets close with 4401 |
 | `GET /me` | — | `User` |
 | `GET /users?q=&limit=` | — | `[User]` of the caller's org, `q` matched unaccented on name and email |
