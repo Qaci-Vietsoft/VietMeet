@@ -1,14 +1,5 @@
 ## ADDED Requirements
 
-### Requirement: 1:1 and group VoIP audio and video calls [Wave: MVP]
-
-The system SHALL allow users to place 1:1 and group VoIP audio/video calls (`POST /calls`) directly from a chat, contact card, or the Calls tab, ringing recipients over WebSocket and OS notifications with Accept (audio/video) and Decline controls, and maintaining a searchable call history (outgoing, incoming, missed) plus Speed Dial contacts.
-
-#### Scenario: Incoming 1:1 call ringing and acceptance
-
-- **WHEN** user A initiates a video call to user B
-- **THEN** user B receives an incoming call toast/notification with Accept Audio, Accept Video, and Decline actions, and accepting joins both users to a LiveKit call room with sub-second media setup.
-
 ### Requirement: Call hold, transfer, and voicemail [Wave: Beta]
 
 The system SHALL allow users during an active 1:1 VoIP call to place the call on hold, perform a blind or consultative transfer to another organization member, and leave an audio voicemail message when a recipient does not answer or is in Do Not Disturb.

@@ -62,4 +62,4 @@ The PoC proved native media, window sharing and Vietnamese room chat for anonymo
 - `crates/vietmeet-client`: new `V1Client` transport next to the PoC `MeetingClient`.
 - `apps/desktop`: Teams-style shell (app bar, list pane, content pane) using the existing VietSoft tokens in `theme.rs`; the PoC meeting views move under the Calendar/meeting flow.
 - `infra/docker-compose.yml`, `scripts/dev.sh`, CI: a stack integration job on GitHub-hosted runners.
-- `openspec/changes/add-vietmeet-v1` still lists the MVP as milestone 1. Owner decision: narrow that change to Beta/GA or close it once this change is approved.
+- `openspec/changes/add-vietmeet-v1` has been narrowed to Beta/GA only (MVP moved to this change).

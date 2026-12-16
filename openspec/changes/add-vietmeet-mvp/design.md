@@ -355,9 +355,9 @@ Each milestone is sized for one Backend and one Frontend worker in about one day
 
 ## 6. Risks and open decisions (owner)
 
-1. **9.3 is late.** Planned 10–17/12 with 13.5 person-days; M1–M4 finish 20/12 at best. Either accept the slip into 9.2/9.4 or move rows 10–11 (offline queue, search) after 9.4.
-2. **One large change.** This change spans 17 milestones; the process prefers 2–3 day changes. Proposal: approve this change as the MVP spec and plan, then split apply work into one change per milestone (`add-chat-core`, `add-chat-rich`, …) that copies the relevant requirements, or apply this change milestone by milestone with one PR each. Owner picks.
-3. **`add-vietmeet-v1`.** Its MVP section overlaps this change. Narrow it to Beta/GA or close it.
+1. **9.3 is late (decided 16/12).** Accept the slip (M1–M4 end about 20/12) and keep the milestone order.
+2. **One large change (decided 16/12).** Keep ONE change `add-vietmeet-mvp` and apply it milestone by milestone with one PR per milestone.
+3. **`add-vietmeet-v1` (decided 16/12).** Remove its MVP part (now covered by `add-vietmeet-mvp`) and keep only its Beta/GA parts as the post-MVP backlog.
 4. **F-SDK and F-Eco APIs.** WBS 9.11 has 0.25 person-days. The F-SDK crate, test issuer and F-Eco notification and webhook signature formats are not in this repo. Until they arrive, dev sign-in carries all milestones and M15/M16/M17 use stubs.
 5. **Organisation and admin source.** The MVP needs an org per user and an admin flag. Assumed: org from the F-Eco token claim, admin from F-Eco role or a server config list. Needs confirmation.
 6. **Recording encoder and PDF renderer licences** (M11, M14) need a check before 9.14.
