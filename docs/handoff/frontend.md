@@ -31,9 +31,9 @@
 - Driven by hand on Linux (isolated X display, no camera/mic): sign-in, 1:1 and group chat, reaction, quote, edit, delete, search with and without diacritics, activity, team and channel post, Meet now, join by copied link, lobby admit, hand, reaction, attendance CSV, meeting chat.
 
 ## Next / known gaps
-- Chat unread badges are `last_seq - read_seq`, so membership, edit and delete events count too (a new three-person group shows 4 after one message). A real count needs a contract change.
-- Floating meeting reactions are white and hard to see over a tile without video.
-- A participant who closes the app abruptly stays listed; attendance leave times depend on the LiveKit webhook.
+- Fixed and rechecked with two real windows: unread badges count only other people's messages (`ConversationState::unread_count`), floating meeting reactions are drawn on a card, and a participant whose LiveKit connection ends leaves the list (`attendance.rs` webhook -> `follow_connections`).
+- A guest who closes the app while waiting in the lobby stays in the lobby list (no LiveKit connection yet, so no webhook).
+- A cloud deployment must point the LiveKit webhook at `/livekit/webhook`, or closed apps stay listed.
 - Not checked: real camera/mic/speaker, a real Vietnamese IME, screen share between two apps, Windows and macOS by hand.
 - `vietmeet_client::MeetingClient` (PoC) has no user left in the app.
 - Reactions use the first 5 of `REACTION_EMOJI` (`room::MEETING_EMOJI`); egui renders them monochrome.
@@ -44,7 +44,7 @@
 - A message hit older than the loaded window does not scroll (the conversation pane has no "load around message" yet).
 - "Tệp" (files) group is not shown; arrives with M13.
 - Real offline search through `App` is covered by FTS unit tests and a headless test of the device note; there is no headless test that flips the sync status to offline.
-- Flaky under full-suite load: `shell_tests::edit_version_history_delete_and_draft_switch` and `shell_tests::notes_save_keeps_the_old_version_and_a_stale_save_conflicts` (timing; both pass on the next full run).
+- Flaky under full-suite load: `shell_tests::notes_save_keeps_the_old_version_and_a_stale_save_conflicts` (timing; passes on the next run). A test that waits on the store must call `run_steps` again before its next click.
 
 ## Test commands
 ```sh
