@@ -9,7 +9,7 @@ axum = { version = "0.8", features = ["ws"] }
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "uuid", "json"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "json"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 vietmeet-core.workspace = true

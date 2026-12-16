@@ -1,0 +1,22 @@
+name: Deploy cloud test API
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: vietmeet-cloud-test-deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Request deployment of the tagged commit
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.VIETMEET_TEST_DEPLOY_HOOK }}
+        run: |
+          test -n "$RENDER_DEPLOY_HOOK"
+          curl --silent --fail --output /dev/null --max-time 30 \
+            --get --data-urlencode "ref=$(git rev-parse HEAD)" "$RENDER_DEPLOY_HOOK"

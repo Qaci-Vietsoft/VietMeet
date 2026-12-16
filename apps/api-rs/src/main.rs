@@ -178,22 +178,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let pool = PgPool::connect(&env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&pool).await?;
-    let app = Router::new()
+    let mut app = Router::new()
         .nest("/api/v1", v1::routes())
-        .route("/healthz", get(|| async { "ok" }))
-        .route("/api/v1/meetings", post(create))
-        .route("/api/v1/meetings/{code}", get(lookup))
-        .route("/api/v1/meetings/{code}/join", post(join))
-        .route("/api/v1/meetings/{code}/messages", get(chat::history))
-        .route("/api/v1/meetings/{code}/ws", get(chat::upgrade))
-        .with_state(App {
-            pool,
-            livekit,
-            chat_updates: tokio::sync::watch::Sender::new(()),
-            dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
-            hub: Arc::default(),
-            chat_writes: Arc::default(),
-        });
+        .route("/healthz", get(|| async { "ok" }));
+    if env::var("VIETMEET_DISABLE_POC_MEETINGS").as_deref() != Ok("1") {
+        app = app
+            .route("/api/v1/meetings", post(create))
+            .route("/api/v1/meetings/{code}", get(lookup))
+            .route("/api/v1/meetings/{code}/join", post(join))
+            .route("/api/v1/meetings/{code}/messages", get(chat::history))
+            .route("/api/v1/meetings/{code}/ws", get(chat::upgrade));
+    }
+    let app = app.with_state(App {
+        pool,
+        livekit,
+        chat_updates: tokio::sync::watch::Sender::new(()),
+        dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
+        hub: Arc::default(),
+        chat_writes: Arc::default(),
+    });
     let port = env::var("VIETMEET_PORT").unwrap_or_else(|_| "8080".into());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     axum::serve(listener, app).await?;
