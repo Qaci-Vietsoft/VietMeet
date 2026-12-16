@@ -108,6 +108,15 @@ impl LocalStore {
                 body TEXT NOT NULL,
                 recorded_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS note_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_versions_channel
+                ON note_versions (channel_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_message_versions_msg
                 ON message_versions (message_id, id DESC);
             CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
@@ -495,6 +504,43 @@ impl LocalStore {
         rows.flatten().collect()
     }
 
+    /// Keep a channel note body (the text of `version`) on this device. Saving the same
+    /// version twice is a no-op.
+    pub fn record_note_version(
+        &self,
+        channel_id: &str,
+        version: u64,
+        body: &str,
+        recorded_at: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO note_versions (channel_id, version, body, recorded_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM note_versions WHERE channel_id = ?1 AND version = ?2)",
+            params![channel_id, version as i64, body, recorded_at],
+        );
+    }
+
+    /// The note versions this device kept for `channel_id`, newest first:
+    /// `(version, body, recorded_at)`.
+    pub fn list_note_versions(&self, channel_id: &str) -> Vec<(u64, String, String)> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT version, body, recorded_at FROM note_versions
+             WHERE channel_id = ?1 ORDER BY version DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([channel_id], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get(1)?, row.get(2)?))
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
     /// Delete all stored local versions of `message_id` (called on `message_deleted`).
     pub fn delete_message_versions(&self, message_id: &str) {
         let conn = self.conn.lock().unwrap();
@@ -530,6 +576,21 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn note_versions_are_kept_once_per_version() {
+        let dir = temp_dir("note-versions");
+        let store = LocalStore::open(&dir, "acct").unwrap();
+        store.record_note_version("c1", 1, "một", "2026-12-17T01:00:00Z");
+        store.record_note_version("c1", 1, "một (lặp)", "2026-12-17T01:00:01Z");
+        store.record_note_version("c1", 2, "hai", "2026-12-17T02:00:00Z");
+        store.record_note_version("c2", 1, "khác", "2026-12-17T02:00:00Z");
+        let versions = store.list_note_versions("c1");
+        assert_eq!(versions.len(), 2);
+        assert_eq!((versions[0].0, versions[0].1.as_str()), (2, "hai"));
+        assert_eq!((versions[1].0, versions[1].1.as_str()), (1, "một"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn sample_user(id: &str, name: &str) -> User {

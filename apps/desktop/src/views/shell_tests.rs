@@ -832,7 +832,7 @@ fn app_mut<'a>(harness: &'a mut Harness<'static, ShellHarness>) -> &'a mut App {
 }
 
 #[test]
-fn teams_create_team_add_members_and_open_a_channel_conversation() {
+fn teams_create_team_add_members_and_open_a_channel() {
     let mut harness = open_shell(vec2(1200.0, 760.0), true);
     harness.get_by_role_and_label(Role::Button, "Nhóm").click();
     settle(&mut harness, |a| a.teams.loaded);
@@ -878,7 +878,7 @@ fn teams_create_team_add_members_and_open_a_channel_conversation() {
     );
     harness.get_by_label_contains("Chủ nhóm");
 
-    // A new channel of three people has a conversation: the chat view opens on it.
+    // A new channel opens on its Posts tab.
     harness
         .get_by_role_and_label(Role::Button, "Quay lại")
         .click();
@@ -893,17 +893,13 @@ fn teams_create_team_add_members_and_open_a_channel_conversation() {
         .get_by_role_and_label(Role::Button, "Tạo kênh")
         .click();
     settle(&mut harness, |a| a.teams.selected.is_some());
-    settle(&mut harness, |a| {
-        a.selected_conversation.is_some() && a.teams.selected.is_some()
-    });
+    settle(&mut harness, |a| a.posts.loaded);
     let app = harness.state().app.as_ref().unwrap();
     let (_, channel) = app.teams.selected_channel().unwrap();
     assert_eq!(channel.name, "Thiết kế");
-    assert_eq!(
-        app.selected_conversation.as_deref(),
-        Some(channel.id.as_str())
-    );
-    assert!(harness.get_all_by_label("# Thiết kế").count() >= 2); // channel strip + chat header
+    assert_eq!(app.posts.channel.as_deref(), Some(channel.id.as_str()));
+    harness.get_by_label("Chưa có bài đăng");
+    harness.get_by_role_and_label(Role::Button, "Ghi chú");
 }
 
 #[test]
@@ -977,4 +973,157 @@ fn teams_last_owner_cannot_leave() {
     settle(&mut harness, |a| a.team_dialog.error.is_some());
     harness.get_by_label("Nhóm phải có ít nhất một chủ nhóm.");
     assert_eq!(harness.state().app.as_ref().unwrap().teams.teams.len(), 1);
+}
+
+/// Create a team, open its `Chung` channel and wait for the channel data.
+fn open_general_channel() -> Harness<'static, ShellHarness> {
+    let mut harness = open_shell(vec2(1200.0, 760.0), true);
+    harness.get_by_role_and_label(Role::Button, "Nhóm").click();
+    settle(&mut harness, |a| a.teams.loaded);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm đầu tiên")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).team_dialog.name = "Kế toán".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm")
+        .click();
+    settle(&mut harness, |a| !a.teams.teams.is_empty());
+    harness
+        .get_by_role_and_label(Role::Button, "Kênh Chung")
+        .click();
+    settle(&mut harness, |a| a.posts.loaded);
+    harness
+}
+
+#[test]
+fn posts_announcement_needs_headline_then_publishes_with_banner() {
+    let mut harness = open_general_channel();
+    {
+        let a = app_mut(&mut harness);
+        a.posts.new_post = "Công ty nghỉ từ 28/01.".into();
+        a.posts.announce = true;
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Đăng").click();
+    harness.run_steps(2);
+    harness.get_by_label("Hãy nhập tiêu đề cho thông báo.");
+    assert!(app_mut(&mut harness).posts.posts.is_empty());
+
+    app_mut(&mut harness).posts.headline = "Nghỉ Tết".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Đăng").click();
+    settle(&mut harness, |a| !a.posts.posts.is_empty());
+    harness.get_by_label("📢 Nghỉ Tết");
+    assert!(app_mut(&mut harness).posts.new_post.is_empty());
+}
+
+#[test]
+fn posts_reply_shows_under_the_post_and_owner_can_lock() {
+    let mut harness = open_general_channel();
+    app_mut(&mut harness).posts.new_post = "Họp tuần".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Đăng").click();
+    settle(&mut harness, |a| !a.posts.posts.is_empty());
+    let id = app_mut(&mut harness).posts.posts[0].root.id.clone();
+    app_mut(&mut harness)
+        .posts
+        .replies
+        .entry(id)
+        .or_default()
+        .text = "Em xác nhận".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Gửi").click();
+    settle(&mut harness, |a| a.posts.posts[0].reply_count == 1);
+    harness.get_by_label("Em xác nhận");
+
+    harness
+        .get_by_role_and_label(Role::Button, "Khóa trả lời")
+        .click();
+    settle(&mut harness, |a| a.posts.posts[0].root.replies_locked);
+    harness.get_by_role_and_label(Role::Button, "Mở khóa trả lời");
+    harness.get_by_label("Chỉ chủ nhóm được trả lời");
+}
+
+#[test]
+fn notes_save_keeps_the_old_version_and_a_stale_save_conflicts() {
+    let mut harness = open_general_channel();
+    harness
+        .get_by_role_and_label(Role::Button, "Ghi chú")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("Kênh chưa có ghi chú.");
+    harness
+        .get_by_role_and_label(Role::Button, "Chỉnh sửa")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).posts.note_draft = "# Quy trình\nBước 1".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Lưu").click();
+    settle(&mut harness, |a| {
+        a.posts.note.as_ref().is_some_and(|n| n.version == 1)
+    });
+    assert!(!app_mut(&mut harness).posts.note_editing);
+
+    // Edit again, but someone else saves version 2 first.
+    harness
+        .get_by_role_and_label(Role::Button, "Chỉnh sửa")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).posts.note_draft = "Của tôi".into();
+    {
+        let a = app_mut(&mut harness);
+        let (token, channel) = (
+            a.auth.as_ref().unwrap().token.clone(),
+            a.posts.channel.clone().unwrap(),
+        );
+        let api = a.posts_api.clone();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(api.put_note(&token, &channel, "Của người khác", 1))
+            .unwrap();
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Lưu").click();
+    settle(&mut harness, |a| a.posts.note_conflict.is_some());
+    harness.get_by_label("Ghi chú đã được người khác cập nhật.");
+    // The draft is kept; reloading shows the other version.
+    assert_eq!(app_mut(&mut harness).posts.note_draft, "Của tôi");
+    harness.get_by_role_and_label(Role::Button, "Sao chép nội dung của tôi");
+    harness
+        .get_by_role_and_label(Role::Button, "Tải lại bản mới")
+        .click();
+    settle(&mut harness, |a| a.posts.note_conflict.is_none());
+    let a = app_mut(&mut harness);
+    assert_eq!(a.posts.note_draft, "Của người khác");
+    assert_eq!(a.posts.note.as_ref().unwrap().version, 2);
+}
+
+#[test]
+fn pinned_link_must_be_https_and_becomes_a_tab() {
+    let mut harness = open_general_channel();
+    harness
+        .get_by_role_and_label(Role::Button, "Ghim liên kết")
+        .click();
+    harness.run_steps(3);
+    {
+        let a = app_mut(&mut harness);
+        a.posts.link_title = "Báo cáo".into();
+        a.posts.link_url = "http://example.vn/bao-cao".into();
+    }
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Ghim").click();
+    harness.run_steps(2);
+    harness.get_by_label("Chỉ ghim được liên kết bắt đầu bằng https://.");
+    assert!(app_mut(&mut harness).posts.links.is_empty());
+
+    app_mut(&mut harness).posts.link_url = "https://example.vn/bao-cao".into();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Ghim").click();
+    settle(&mut harness, |a| !a.posts.links.is_empty());
+    assert!(!app_mut(&mut harness).posts.link_dialog);
+    harness.get_by_label("Báo cáo").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Mở trong trình duyệt");
 }

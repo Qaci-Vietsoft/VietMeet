@@ -9,7 +9,6 @@ use vietmeet_client::v1::User;
 use crate::app::App;
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::Icon;
-use crate::sync::ChatStore;
 use crate::teams::{Channel, Team, TeamRole, TeamsApi};
 use crate::theme::{Tokens, ds};
 use crate::views::shell::empty_state;
@@ -165,11 +164,10 @@ impl App {
             self.team_dialog.open(TeamDialogKind::NewTeam);
         }
         match action {
-            Some(ListAction::Toggle(id)) => {
-                if !self.teams.expanded.remove(&id) {
-                    self.teams.expanded.insert(id);
-                }
+            Some(ListAction::Toggle(id)) if !self.teams.expanded.remove(&id) => {
+                self.teams.expanded.insert(id);
             }
+            Some(ListAction::Toggle(_)) => {}
             Some(ListAction::Channel(team, channel)) => self.select_channel(&team, &channel),
             Some(ListAction::NewChannel(team)) => {
                 self.team_dialog.open(TeamDialogKind::NewChannel(team));
@@ -182,7 +180,7 @@ impl App {
         }
     }
 
-    pub(crate) fn teams_content_pane(&mut self, ui: &mut Ui, store: Option<&ChatStore>) {
+    pub(crate) fn teams_content_pane(&mut self, ui: &mut Ui) {
         if let Some(team_id) = self.teams.members_of.clone() {
             self.members_panel(ui, &team_id);
             return;
@@ -230,21 +228,13 @@ impl App {
                     }
                 });
             });
-        let in_store = store.is_some_and(|s| s.conversations.contains_key(&channel.id));
-        match store {
-            Some(store) if in_store => {
-                if self.selected_conversation.as_deref() != Some(channel.id.as_str()) {
-                    self.select_conversation(channel.id.clone());
-                }
-                self.conversation_pane(ui, store);
-            }
-            _ => empty_state(
-                ui,
-                Icon::Chat,
-                "Kênh chưa có hội thoại",
-                "Kênh cần ít nhất ba người để có hội thoại khi máy chủ chưa hỗ trợ kênh. Hãy thêm thành viên vào nhóm.",
-            ),
-        }
+        let me = self
+            .auth
+            .as_ref()
+            .map(|a| a.user.id.clone())
+            .unwrap_or_default();
+        let role = team.role_of(&me);
+        self.channel_body(ui, &channel.id, role);
     }
 
     fn members_panel(&mut self, ui: &mut Ui, team_id: &str) {

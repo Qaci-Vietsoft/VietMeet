@@ -23,10 +23,12 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
+use crate::posts::{self, FakePosts, PostsApi, PostsError, PostsState};
 use crate::search::{self, SearchState};
 use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
 use crate::teams::{self, Channel, FakeTeams, Team, TeamsState};
 use crate::views::new_chat::NewChatDialog;
+use crate::views::posts::ChannelOp;
 use crate::views::teams::{PeoplePicker, TeamDialog};
 use crate::widgets::Textures;
 use crate::{fonts, theme};
@@ -68,7 +70,7 @@ pub struct AuthState {
 const FRAME_TIME: Duration = Duration::from_millis(33);
 
 /// Results of work done off the UI thread.
-enum Msg {
+pub(crate) enum Msg {
     Room(Result<Meeting, ApiError>),
     Joined(Result<Joined, ApiError>),
     Devices(Devices),
@@ -84,6 +86,13 @@ enum Msg {
         Result<Vec<(Team, Vec<Channel>)>, ApiError>,
     ),
     TeamPeople(String, Result<Vec<User>, ApiError>),
+    /// A channel change finished: channel, what it was, its error, and the reloaded channel.
+    ChannelDone(
+        String,
+        ChannelOp,
+        Option<PostsError>,
+        Result<posts::ChannelSnapshot, ApiError>,
+    ),
 }
 
 #[derive(Default)]
@@ -184,6 +193,9 @@ pub struct App {
     // M6 teams and channels (see teams.rs: adapter until the server routes exist).
     pub teams_api: Arc<FakeTeams>,
     pub teams: TeamsState,
+    // M7 posts, notes and links (see posts.rs: adapter until the server routes exist).
+    pub posts_api: Arc<dyn PostsApi>,
+    pub posts: PostsState,
     pub team_dialog: TeamDialog,
     pub team_people: PeoplePicker,
 
@@ -235,6 +247,7 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
+        let teams_api = Arc::new(FakeTeams::new(v1.clone()));
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
         if let Some(name) = &config.name {
@@ -308,8 +321,10 @@ impl App {
             activity_filter: Default::default(),
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
-            teams_api: Arc::new(FakeTeams::new(v1.clone())),
+            teams_api: teams_api.clone(),
             teams: TeamsState::default(),
+            posts_api: Arc::new(FakePosts::new(v1.clone(), teams_api)),
+            posts: PostsState::default(),
             team_dialog: TeamDialog::default(),
             team_people: PeoplePicker::default(),
             replying_to: None,
@@ -377,6 +392,7 @@ impl App {
         self.search.reset();
         self.new_chat.reset();
         self.teams = TeamsState::default();
+        self.posts = PostsState::default();
         self.team_dialog = TeamDialog::default();
         self.team_people = PeoplePicker::default();
         self.activity_filter = Default::default();
@@ -691,7 +707,7 @@ impl App {
     }
 
     /// Run `work` on the runtime and deliver its result back to the UI.
-    fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
+    pub(crate) fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
         let (outbox, repaint, generation) =
             (self.outbox.clone(), self.repaint.clone(), self.generation);
         self.runtime.spawn(async move {
@@ -1033,6 +1049,9 @@ impl App {
                             self.team_people.results = users;
                         }
                     }
+                }
+                Msg::ChannelDone(channel, op, op_error, data) => {
+                    self.apply_channel_done(channel, op, op_error, data);
                 }
                 Msg::TeamsDone(op_error, select, loaded) => {
                     self.apply_teams_done(op_error, select, loaded);

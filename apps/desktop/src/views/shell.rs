@@ -99,7 +99,7 @@ impl App {
                 AppTab::Calendar => self.calendar_poc_pane(ui),
                 AppTab::Settings => self.settings_pane(ui),
                 AppTab::Activity => self.activity_pane(ui, store.as_ref()),
-                AppTab::Teams => self.teams_content_pane(ui, store.as_ref()),
+                AppTab::Teams => self.teams_content_pane(ui),
                 AppTab::Calls => empty_state(
                     ui,
                     Icon::Phone,

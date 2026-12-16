@@ -3,6 +3,7 @@ pub(crate) mod chat_panel;
 mod conversation;
 mod meeting;
 pub(crate) mod new_chat;
+pub(crate) mod posts;
 mod prejoin;
 mod search;
 pub(crate) mod shell;

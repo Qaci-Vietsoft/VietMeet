@@ -166,6 +166,18 @@ impl FakeTeams {
         self.created.lock().unwrap().remove(id)
     }
 
+    /// The caller's role in the team of channel `channel_id`, when they can see the channel.
+    pub fn channel_role(&self, user_id: &str, channel_id: &str) -> Option<TeamRole> {
+        let state = self.state.lock().unwrap();
+        state.teams.values().find_map(|t| {
+            let channel = t.channels.iter().find(|c| c.channel.id == channel_id)?;
+            if !channel.members.contains(user_id) {
+                return None;
+            }
+            t.team.role_of(user_id)
+        })
+    }
+
     /// Group chat for a channel; `None` below the three-person minimum of the V1 fake.
     async fn back_channel(
         &self,

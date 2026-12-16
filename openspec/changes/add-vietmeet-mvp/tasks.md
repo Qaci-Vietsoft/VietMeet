@@ -51,7 +51,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 7.1 T: scenario tests for Threaded channel posts, Announcements, Lock replies, Channel Notes tab, Pinned links
 - [ ] 7.2 B: posts, replies, lock, notes, links; integration tests
-- [ ] 7.3 F: Posts tab, announcement composer, Notes editor, link tabs; unit tests
+- [x] 7.3 F: Posts tab, announcement composer, Notes editor, link tabs; unit tests
 
 ## 8. M8 — Meetings and calendar (9.5)
 
