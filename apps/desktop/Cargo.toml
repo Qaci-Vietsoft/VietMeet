@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 vietmeet-client.workspace = true
-eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"] }
+eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts", "clipboard"] }
 livekit = "=0.13.0"
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
