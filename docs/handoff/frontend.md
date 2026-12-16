@@ -14,6 +14,11 @@
 - M11 `XyzHuy/add-recording-ui` → `XyzHuy/integrate-mvp`, PR #34 (it merges that branch and the Backend `XyzHuy/add-recording-notice-api`, PR #31).
 - M12 `XyzHuy/add-calls-ui` → M11 branch (it merges `XyzHuy/add-calls-api`, PR #33, which contains #31, and `XyzHuy/integrate-mvp`).
 
+## Blocked (2026-12-17)
+- PR #34 (M11) cannot go green yet: `integrate-mvp` (since `e9d54b7`) conflicts with the M11 API (#31) in `apps/api-rs/src/v1/meetings/attendance.rs` and `crates/vietmeet-client/tests/v1_in_meeting.rs`. A backend worker merges `integrate-mvp` into the M11/M12 API branches after #32 lands. Then: merge those into `XyzHuy/add-recording-ui`, merge that into `XyzHuy/add-calls-ui` (no force-push), run the workspace tests, mark #34 ready.
+- PR #35 (M12) was green on `d7c705d`; M11 and M12 are not part of the first integration merge.
+- M11 and M12 have no scenario tests yet (tasks 11.1, 12.1).
+
 ## Done
 - M12: `views/calls.rs` (ringing and "Đang gọi" windows, call buttons in 1:1 and group chat headers, "Cuộc gọi" tab with speed dial, people/group search and history; `App::apply_call` is the one place a socket event or a poll changes call state). A connected call reuses the meeting screen (`calls.current`): no participant list, chat, hand, reactions or recording; leaving calls `end_call`. A missed-call Activity item opens the tab. `views/devices.rs` (speaker picker, "Thử loa", mic level meter, blocked-mic explanation, "Khử tiếng ồn", in-meeting "Thiết bị" window, list refresh every 3 s); `media/session.rs` switches devices and, with noise suppression off, captures the mic itself and runs `AudioProcessingModule` without NS. Header shows "Kết nối tốt" / "Mạng yếu" / "Mất kết nối" (a dot in very narrow windows). Uses the real `V1Client`.
   Not checked: a call or device switch against a real server and LiveKit (test runs stop at the media connection), real devices (switching, unplug, meter, ring tone, echo quality with NS off), permission denial on a real OS (macOS may give silence instead of an error), Windows and macOS at run time. No OS notification for a ringing call (M15).
