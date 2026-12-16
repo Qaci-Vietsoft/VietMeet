@@ -65,6 +65,8 @@ pub mod codes {
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
     pub const RATE_LIMITED: &str = "rate_limited";
     pub const ROOM_NOT_FOUND: &str = "room_not_found";
+    pub const RECORDING_DISABLED: &str = "recording_disabled";
+    pub const RECORDING_ACTIVE: &str = "recording_active";
     pub const PARTICIPANT_NOT_FOUND: &str = "participant_not_found";
     pub const MEETING_CANCELLED: &str = "meeting_cancelled";
     pub const NOT_IN_LOBBY: &str = "not_in_lobby";
@@ -444,6 +446,11 @@ pub enum ServerEvent {
     ParticipantChanged {
         code: String,
         participant: Participant,
+    },
+    /// The current recorder, or null when recording stops.
+    RecordingChanged {
+        code: String,
+        by: Option<UserRef>,
     },
     /// An ephemeral reaction for the meeting's admitted participants.
     MeetingReaction {
@@ -909,6 +916,10 @@ impl MeetingRole {
         !matches!(self, Self::Attendee)
     }
 
+    pub fn can_record(self) -> bool {
+        matches!(self, Self::Organizer | Self::Presenter)
+    }
+
     /// Organizer and co-hosts admit, remove and change roles.
     pub fn can_manage(self) -> bool {
         matches!(self, Self::Organizer | Self::Cohost)
@@ -992,4 +1003,10 @@ pub fn attendance_csv(rows: &[AttendanceRow]) -> Vec<u8> {
         csv.push_str("\r\n");
     }
     csv.into_bytes()
+}
+
+/// `PUT /meetings/{code}/recording` body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetRecording {
+    pub active: bool,
 }

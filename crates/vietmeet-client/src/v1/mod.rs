@@ -218,6 +218,8 @@ pub trait V1Client: Send + Sync {
     /// Download the attendance CSV, including its UTF-8 BOM.
     async fn attendance_csv(&self, token: &str, code: &str) -> Result<Vec<u8>>;
 
+    async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()>;
+
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

@@ -663,6 +663,14 @@ impl V1Client for HttpV1Client {
             .to_vec())
     }
 
+    async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()> {
+        empty(
+            self.request(Method::PUT, &["meetings", code, "recording"], token)?
+                .json(&SetRecording { active }),
+        )
+        .await
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
         let mut url = self.url(&["ws"]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
