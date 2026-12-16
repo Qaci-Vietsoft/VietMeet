@@ -21,7 +21,10 @@ use vietmeet_client::{
     ClientEvent, HttpMeetingClient, JoinRequest, Joined, MeetingClient, Message, ServerEvent,
 };
 
-const API: &str = "http://127.0.0.1:18080";
+/// API root; `scripts/dev.sh test` sets it from `API_PORT`.
+fn api() -> String {
+    std::env::var("VIETMEET_API_URL").unwrap_or_else(|_| "http://127.0.0.1:18080".into())
+}
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 async fn join(client: &HttpMeetingClient, code: &str) -> Joined {
@@ -37,7 +40,8 @@ async fn join(client: &HttpMeetingClient, code: &str) -> Joined {
 }
 
 async fn ws(code: &str, token: &str, after: u64) -> Socket {
-    let url = format!("ws://127.0.0.1:18080/api/v1/meetings/{code}/ws?after={after}");
+    let root = api().replacen("http", "ws", 1);
+    let url = format!("{root}/api/v1/meetings/{code}/ws?after={after}");
     let mut request = url.into_client_request().unwrap();
     request
         .headers_mut()
@@ -79,7 +83,7 @@ async fn read(socket: &mut Socket) -> Message {
 #[ignore = "requires the VietMeet Compose stack"]
 async fn concurrent_writers_and_replay() {
     timeout(Duration::from_secs(30), async {
-        let client = HttpMeetingClient::new(API).unwrap();
+        let client = HttpMeetingClient::new(&api()).unwrap();
         let room = client.create().await.unwrap().code;
         assert_eq!(client.get(&room).await.unwrap().code, room);
         for code in ["", ".", ".."] {
@@ -191,7 +195,7 @@ async fn read_command(proxy: &mut WebSocketStream<TcpStream>) -> Frame {
 #[ignore = "requires the VietMeet Compose stack"]
 async fn transport_recovers_after_commit_without_echo() {
     timeout(Duration::from_secs(15), async {
-        let client = HttpMeetingClient::new(API).unwrap();
+        let client = HttpMeetingClient::new(&api()).unwrap();
         let room = client.create().await.unwrap().code;
         let participant = join(&client, &room).await;
         let peer = join(&client, &room).await;

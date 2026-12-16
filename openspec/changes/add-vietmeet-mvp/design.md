@@ -1,0 +1,364 @@
+# Design: VietMeet MVP
+
+Read with [proposal.md](proposal.md), the delta specs and [ADR 0001](../../../docs/adr/0001-vietmeet-architecture.md). This file holds how; the specs hold what.
+
+## 1. Architecture
+
+### What the PoC keeps
+
+| Part | Kept as is | Changes in the MVP |
+|---|---|---|
+| Cargo workspace (`apps/desktop`, `apps/api-rs`, `crates/vietmeet-core`, `crates/vietmeet-client`) | Layout, edition, crate names | New modules only |
+| `apps/api-rs` (Axum 0.8, sqlx 0.8, PostgreSQL 17, `sqlx::migrate!`) | Error shape `{"code": "..."}`, token hashing (`sha256` in SQL), "subscribe, replay, drop overlap" socket pattern, per-scope `seq` allocated under row lock | Signed-in users and sessions, one user socket, many modules |
+| LiveKit server v1.14.0 + `livekit` 0.13.0 SDK, `eframe` 0.37 (wgpu) | Media session, video textures, window/screen capture, `probe_sfu` example | Grants by role, simulcast and adaptive stream on, LiveKit webhooks |
+| Desktop VietSoft theme (`theme.rs` tokens, Be Vietnam Pro, 44 px targets, light/dark) | All tokens; meeting, pre-join and chat panel views | Wrapped in the Teams shell (below) |
+| `FakeClient` pattern | Screens are developed against a fake | `FakeV1Client` with fixtures next to the real `V1Client` |
+| Compose stack (`infra/docker-compose.yml`) | PostgreSQL, LiveKit, Redis, MinIO, api-rs | API gets `VIETMEET_DEV_AUTH`; MinIO bucket init in M13 |
+| PoC endpoints `/api/v1/meetings/...` | Unchanged until M8 | M8 adds a session requirement (`poc-meeting` MODIFIED) |
+
+### What changes
+
+1. **Identity.** Every `/api/v1` route except `auth/*`, `healthz` and the LiveKit/F-Eco webhooks needs `Authorization: Bearer <session token>`. Until F-SDK lands (M16), `POST /api/v1/auth/dev` creates sessions when the server runs with `VIETMEET_DEV_AUTH=1` (Compose and CI set it; release config must not). Sessions are random 32-byte tokens stored as `sha256` like the PoC chat token.
+2. **Conversations.** Chats (1:1, group), channels and meeting chats are all rows of `conversations` with a `kind`. Every change inside a conversation (message created, edited, deleted, reaction, pin, member change, file comment) is appended to `conversation_events` with the next `seq` of that conversation. The event log is the single sync mechanism: live push and catch-up use the same events.
+3. **Writes over REST, pushes over one socket.** Clients mutate with REST calls (idempotent where it matters, so the offline queue just replays REST calls). `GET /api/v1/ws` is one WebSocket per device that pushes events for everything the user can see. The client sends nothing on it except WebSocket pings. This keeps one code path for online and offline sends.
+4. **Fan-out.** One API process for the MVP. Fan-out uses an in-process `tokio::sync::broadcast` per user, fed after commit. The `Hub` trait hides it so Redis pub/sub can replace it when the API runs on more than one node (not MVP).
+5. **Desktop shell.** Teams layout: a 68 px app bar on the left (Hoạt động, Trò chuyện, Nhóm, Lịch, Cuộc gọi, Tệp, then Cài đặt at the bottom), a list pane (320 px, collapsible under 900 px window width) and a content pane with a header and tabs. A top bar holds search and the user's avatar with presence. Meetings open in the content pane and pop out to their own window when the user navigates elsewhere. All colours, spacing, radii and type sizes come from `theme.rs` (`ds::*` and `Tokens`); no new colour literals.
+6. **Local store.** SQLite (`rusqlite` with bundled SQLite and FTS5) at `<data dir>/<account id hash>/cache.db`; `<data dir>` is `FECO_APP_DATA_DIR`, else the PoC `VIETMEET_DATA_DIR` default. It holds conversations, messages, cursors, drafts, the outbox, message versions and the FTS index. Only the desktop reads it; it is never uploaded.
+
+### Ownership (same split as the PoC)
+
+- **Backend worker:** `apps/api-rs`, migrations, `crates/vietmeet-core`, `crates/vietmeet-client` (HTTP + socket transport), `infra`, API integration tests.
+- **Frontend worker:** `apps/desktop` (views, local store, LiveKit, OS integration), desktop unit tests.
+- **Contract changes** go in the same PR as a `vietmeet-core` type change and an update of §3 of this file. Either worker may propose one; the other must agree before merging. The JSON fixtures in `crates/vietmeet-core/tests/v1_contract.rs` are the tie-breaker.
+
+## 2. Data model (PostgreSQL)
+
+Migrations live in `apps/api-rs/migrations/`, numbered from `0003_` on, one file per milestone or less, never edited after merge. All ids are `uuid` (serialised as strings), times are `timestamptz` (serialised RFC 3339 UTC).
+
+| Table | Columns (key ones) | Milestone |
+|---|---|---|
+| `orgs` | `id`, `name`, `policies jsonb` | M1 (dev org), M17 (policies) |
+| `users` | `id`, `org_id`, `display_name`, `email` (unique per org), `feco_sub` (nullable, pairwise), `is_admin`, `deleted_at` | M1 |
+| `sessions` | `token_hash bytea pk`, `user_id`, `device_label`, `created_at`, `last_seen_at`, `revoked_at` | M1 |
+| `conversations` | `id`, `org_id`, `kind` (`direct`,`group`,`channel`,`meeting`), `title`, `direct_key` (unique, sorted user pair, direct only), `last_seq`, `created_at` | M1 |
+| `conversation_members` | `conversation_id`, `user_id`, `role` (`member`,`owner`), `read_seq`, `muted`, `joined_at`, `left_at` | M1 (+`muted` M15) |
+| `messages` | `id`, `conversation_id`, `seq` (seq of its `created` event), `author_id`, `client_id`, `body` (Markdown), `reply_to_id`, `thread_root_id` (channel replies), `announcement_headline`, `replies_locked`, `edited_at`, `deleted_at`, `created_at`; unique `(conversation_id, author_id, client_id)` | M1 (+thread/announcement M7) |
+| `message_mentions` | `message_id`, `user_id` | M2 |
+| `message_reactions` | `message_id`, `user_id`, `emoji`; pk all three | M2 |
+| `message_pins` | `conversation_id`, `message_id`, `pinned_by`, `pinned_at` | M2 |
+| `conversation_events` | `conversation_id`, `seq`, `kind`, `payload jsonb`, `created_at`; pk `(conversation_id, seq)` | M1 |
+| `activity` | `id`, `user_id`, `kind`, `actor_id`, `conversation_id`, `message_id`, `file_id`, `call_id`, `preview`, `read_at`, `created_at` | M5 |
+| `teams` | `id`, `org_id`, `name`, `description`, `created_at` | M6 |
+| `team_members` | `team_id`, `user_id`, `role` (`owner`,`member`) | M6 |
+| `channels` | `conversation_id pk`, `team_id`, `name`, `name_key` (lowercase, unique per team), `private`, `is_general` | M6 |
+| `channel_notes` | `channel_id`, `body`, `version`, `updated_by`, `updated_at` | M7 |
+| `channel_links` | `id`, `channel_id`, `title`, `url` (https only), `created_by` | M7 |
+| `meetings` (PoC table, extended) | `code pk`, `last_seq` (PoC), + `id`, `org_id`, `kind` (`instant`,`scheduled`,`call`), `title`, `organizer_id`, `starts_at`, `ends_at`, `time_zone`, `lobby` (`everyone`,`invitees_bypass`,`org_bypass`), `conversation_id`, `cancelled_at`, `recording_by` | M8 |
+| `meeting_invitees` | `meeting_id`, `user_id` | M8 |
+| `participants` (PoC table, extended) | + `user_id`, `role` (`organizer`,`cohost`,`presenter`,`attendee`), `state` (`lobby`,`admitted`,`denied`,`removed`,`left`), `hand_raised_at` | M8, M9, M10 |
+| `attendance` | `meeting_id`, `user_id`, `participant_id`, `joined_at`, `left_at` | M10 |
+| `calls` | `id`, `meeting_code`, `caller_id`, `conversation_id`, `video`, `state` (`ringing`,`active`,`ended`), `end_reason`, `started_at`, `answered_at`, `ended_at` | M12 |
+| `call_parties` | `call_id`, `user_id`, `outcome` (`answered`,`declined`,`missed`) | M12 |
+| `speed_dial` | `user_id`, `target_id`, `position` | M12 |
+| `files` | `id`, `conversation_id`, `name`, `name_key`, `current_version`, `deleted_at` | M13 |
+| `file_versions` | `file_id`, `version`, `object_key`, `size`, `mime`, `sha256`, `uploaded_by`, `state` (`pending`,`ready`), `created_at` | M13 |
+| `message_attachments` | `message_id`, `file_id`, `version` | M13 |
+| `file_comments` | `id`, `file_id`, `author_id`, `body`, `created_at`, `deleted_at` | M14 |
+| `presence` | `user_id pk`, `manual_status`, `message`, `message_expires_at`, `idle`, `updated_at` | M15 |
+| `notification_outbox` | `id`, `user_id`, `kind`, `payload`, `attempts`, `next_attempt_at`, `sent_at` | M15 |
+| `webhook_events` | `event_id pk`, `type`, `received_at` | M17 |
+
+Search (M4): `CREATE EXTENSION unaccent` plus `pg_trgm`; an immutable wrapper `vm_unaccent(text)` and GIN trigram indexes on `lower(vm_unaccent(messages.body))`, `users.display_name` and `files.name`. Vietnamese `đ/Đ` is mapped to `d` explicitly because `unaccent` rules differ between builds. The desktop FTS5 table uses the `unicode61 remove_diacritics 2` tokenizer plus the same `đ → d` fold before indexing and querying.
+
+## 3. API and realtime contract
+
+Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Common codes: `invalid_request` (400), `invalid_token` (401), `forbidden` (403), `not_found` and specific `*_not_found` (404), `version_conflict`/`already_exists` (409), `payload_too_large` (413), `limit_reached`/`quota_exceeded` (422), `rate_limited` (429), `internal_error` (500). Lists use `?limit=` (default 50, max 200) and a cursor (`before`/`after`). Times in requests and responses are RFC 3339; clients display them in the user's zone (default `Asia/Ho_Chi_Minh`).
+
+### 3.1 Socket (all milestones)
+
+`GET /api/v1/ws` with the session bearer token. The server sends text frames with JSON `ServerEvent` objects tagged by `type`; it closes with code 4401 when the session is revoked. Clients answer pings; the server drops a socket after 30 s without a pong.
+
+| `type` | Payload | From |
+|---|---|---|
+| `hello` | `{ "user": User }` | M1 |
+| `conversation_event` | `{ "conversation_id", "seq", "event": ConversationEvent }` | M1 |
+| `conversation_upserted` | `{ "conversation": ConversationSummary }` (new conversation or changed title/membership) | M1 |
+| `conversation_removed` | `{ "conversation_id" }` (user left or was removed) | M1 |
+| `read_updated` | `{ "conversation_id", "read_seq" }` (from another device of the same user) | M1 |
+| `activity_created` / `activity_read` | `{ "item": ActivityItem }` / `{ "ids": [...] }` or `{ "all": true }` | M5 |
+| `team_upserted` / `team_removed` | `{ "team": Team }` / `{ "team_id" }` | M6 |
+| `meeting_updated` | `{ "meeting": MeetingDetail }` | M8 |
+| `lobby_changed` | `{ "code", "waiting": [Participant] }` to organizer/co-hosts | M9 |
+| `lobby_decision` | `{ "code", "admitted": bool, "joined": Joined? }` to the waiting device | M9 |
+| `participant_changed` | `{ "code", "participant": Participant }` (role, hand, state) | M9, M10 |
+| `meeting_reaction` | `{ "code", "participant_id", "emoji" }` (not stored) | M10 |
+| `recording_changed` | `{ "code", "by": UserRef? }` | M11 |
+| `call_ringing` / `call_updated` | `{ "call": Call }` | M12 |
+| `presence_changed` | `{ "user_id", "presence": Presence }` | M15 |
+| `error` | `{ "code" }` | M1 |
+
+`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment }` (M14). The socket only carries events for conversations where the user is a current member.
+
+**Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
+
+### 3.2 M1: sign-in, directory, chats, messages
+
+| Method and path | Request | Response |
+|---|---|---|
+| `POST /auth/dev` | `DevSignIn { display_name, email }` | `200 Session { token, user }`; `404 not_found` when dev auth is off; `400` on empty name or bad email |
+| `POST /auth/logout` | — | `204`; the session is revoked and its sockets close with 4401 |
+| `GET /me` | — | `User` |
+| `GET /users?q=&limit=` | — | `[User]` of the caller's org, `q` matched unaccented on name and email |
+| `GET /users/{id}` | — | `User`; `404 user_not_found` |
+| `GET /conversations` | — | `[ConversationSummary]` for kinds `direct`, `group` (channels from M6, meetings from M8), most recent activity first |
+| `POST /conversations` | `CreateConversation { kind: "direct" or "group", member_ids, title? }` | `201 Conversation`, or `200` with the existing one for a repeated `direct`; `404 user_not_found`; `422 limit_reached` over 250 others |
+| `GET /conversations/{id}` | — | `Conversation` (summary + `members: [User]`); `404 conversation_not_found` for non-members too |
+| `PATCH /conversations/{id}` | `{ title }` | `Conversation` (group only) |
+| `POST /conversations/{id}/members` | `{ user_ids }` | `204` (group only) |
+| `DELETE /conversations/{id}/members/{user_id}` | — | `204`; `me` means the caller (leave) |
+| `GET /conversations/{id}/events?after=&limit=` | — | `[Event { seq, event: ConversationEvent }]` ascending |
+| `GET /conversations/{id}/messages?before=&limit=` | — | `[Message]` current state, descending by `seq` (scrollback) |
+| `POST /conversations/{id}/messages` | `SendMessage { client_id, body, reply_to_id?, thread_root_id?, mentions?, attachments?, announcement_headline? }` (M1 uses `client_id`, `body`) | `201 Message`; `200` with the stored message for a repeated `client_id`; `400 invalid_request` for empty body, body > 16 KiB, `client_id` empty or > 128 bytes or containing NUL |
+| `PUT /conversations/{id}/read` | `{ seq }` | `204`; never moves `read_seq` backwards |
+
+`User { id, display_name, email, is_admin }`. `ConversationSummary { id, kind, title?, member_count, last_seq, read_seq, last_message?: MessagePreview, muted }` where `title` is null for `direct` (the client shows the other member). `Message { id, conversation_id, seq, client_id, author: UserRef, body, reply_to?: MessageQuote, thread_root_id?, mentions: [Uuid], reactions: [ReactionCount], pinned, attachments: [Attachment], announcement_headline?, replies_locked, edited_at?, deleted, created_at }`; when `deleted` is true `body` is empty and `reactions`, `attachments` and `mentions` are empty. M1 fills `reactions`, `mentions`, `attachments` with `[]` and `pinned` with `false`.
+
+The M1 types are in `crates/vietmeet-core/src/v1.rs` (scaffolded with this change). Later milestones add their types there in the same style.
+
+### 3.3 M2: rich chat
+
+`PUT /messages/{id}/reactions/{emoji}` and `DELETE …` (emoji URL-encoded, one grapheme from the allowed set in `vietmeet-core`), both `204`, idempotent. `PUT /messages/{id}/pin` and `DELETE …`, `422 limit_reached` at 20 pins. `GET /conversations/{id}/pins` → `[Message]`. Mentions: the client sends `mentions: [user_id]` and writes `@[Tên](user_id)` in `body`; the server drops ids that are not members (they render as text). `reply_to_id` must be in the same conversation; `MessageQuote { message_id, author: UserRef, excerpt, deleted }`. Markdown is rendered by the desktop with `pulldown-cmark` (CommonMark, no raw HTML, links only `https:`, `http:` and `mailto:`; `http:` shows the URL).
+
+### 3.4 M3: edit, delete, offline
+
+`PATCH /messages/{id}` `{ body }` → `Message` (author only, `403` otherwise; deleted messages `409`). `DELETE /messages/{id}` → `204`, idempotent, author only. Offline: the outbox table holds `(local_id, conversation_id, client_id, request json, state, error)`; `client_id` is a UUID v4 generated when the user presses send, so replays are idempotent. A `403`/`404` on replay marks that item failed and continues with the next. Message versions: the desktop stores the old body on every `message_edited` it applies; `message_deleted` deletes the versions. Drafts are saved 500 ms after the last keystroke and on conversation switch.
+
+### 3.5 M4: search
+
+`GET /search?q=&kind=messages|people|files&conversation_id=&limit=&before=` → `{ messages: [SearchHit { message: Message, conversation: ConversationSummary }], people: [User], files: [FileSummary] }`. Only current memberships are searched. Minimum query 2 characters after trimming. Ranking: trigram similarity then recency.
+
+### 3.6 M5: activity
+
+`GET /activity?filter=all|unread|mentions|replies|reactions|missed_calls&before=&limit=` → `[ActivityItem { id, kind: mention|reply|reaction|missed_call|file_comment|meeting_invite|meeting_changed, actor: UserRef, conversation_id?, message_id?, file_id?, call_id?, meeting_code?, preview, read, created_at }]`. `GET /activity/unread-count` → `{ count }`. `POST /activity/{id}/read`, `POST /activity/read-all` → `204`. Items are created in the same transaction as their source event; sources that land later (calls M12, file comments M14, meeting invites M8) add their own kinds.
+
+### 3.7 M6–M7: teams and channels
+
+M6: `GET /teams`, `POST /teams { name, description? }` (creates a `Chung` general channel), `GET/PATCH /teams/{id}`, `POST /teams/{id}/members { user_id, role }`, `PATCH /teams/{id}/members/{user_id} { role }`, `DELETE /teams/{id}/members/{user_id}` (`409 last_owner`). `GET /teams/{id}/channels` → `[Channel { id (= conversation id), team_id, name, private, is_general }]`, `POST /teams/{id}/channels { name, private, member_ids? }` (`409 already_exists`), `PATCH/DELETE /channels/{id}`, `POST/DELETE /channels/{id}/members…` (private only). Channel conversations appear in `GET /conversations` and use the M1 message endpoints.
+
+M7: posts are messages with `thread_root_id = null`; replies set `thread_root_id`. `GET /conversations/{id}/posts?before=` → `[Post { root: Message, reply_count, last_replies: [Message] (up to 2), last_activity_at }]` ordered by last activity. `GET /conversations/{id}/posts/{message_id}/replies`. `PATCH /messages/{id} { replies_locked }` (author or team owner). Replies to a locked post from non-owners → `403 replies_locked`. Notes: `GET /channels/{id}/note` → `{ body, version, updated_by, updated_at }`, `PUT /channels/{id}/note { body, base_version }` → `409 version_conflict` with the current note. Links: `GET /channels/{id}/links`, `POST { title, url }` (`400` unless `https://`), `DELETE /channels/{id}/links/{link_id}`.
+
+### 3.8 M8–M10: meetings
+
+M8 changes the PoC routes to require a session (`poc-meeting` MODIFIED) and extends them:
+`POST /meetings { kind: instant|scheduled, title?, starts_at?, ends_at?, time_zone?, invitee_ids? }` → `201 MeetingDetail { code, kind, title, organizer: UserRef, starts_at?, ends_at?, time_zone, lobby, conversation_id, join_url, deep_link, cancelled, recording_by? }`; `GET /meetings?from=&to=` (calendar); `GET/PATCH/DELETE /meetings/{code}` (organizer; DELETE cancels). `join_url` is `{VIETMEET_PUBLIC_URL}/m/{code}`, `deep_link` is `vietmeet://join/{code}`. `POST /meetings/{code}/join {}` → `JoinResult { admitted: Joined } | { lobby: { participant_id } }`; `Joined` keeps the PoC fields; `chat_token` is dropped and meeting chat uses the conversation endpoints. Display name comes from the user. `GET /meetings/{code}/messages` and `/meetings/{code}/ws` are removed in M8 after the desktop switches.
+
+M9: `GET /meetings/{code}/participants` → `[Participant { id, user: UserRef, role, state, hand_raised_at? }]`; `POST /meetings/{code}/participants/{pid}/admit` and `/deny`; `PATCH /meetings/{code}/participants/{pid} { role }`; `DELETE /meetings/{code}/participants/{pid}` (remove). LiveKit grants: `canPublishSources` excludes `screen_share` for attendees; role changes call LiveKit `RoomService.UpdateParticipant`, removal calls `RemoveParticipant` (Twirp over HTTP with an API JWT). Media tokens are minted only for `admitted` participants.
+
+M10: `PUT /meetings/{code}/hand { raised }`, `DELETE /meetings/{code}/participants/{pid}/hand` (organizer, co-host), `POST /meetings/{code}/reactions { emoji }` (5 per second per participant, `429` beyond), `GET /meetings/{code}/attendance.csv` (organizer, co-host; UTF-8 with BOM, columns `Tên, Email, Vào lúc, Rời lúc, Tổng thời gian (phút)`). `POST /livekit/webhook` (verified with the LiveKit API secret) records `participant_joined/left` into `attendance`. Desktop: room options `adaptive_stream: true, dynacast: true`, camera published with simulcast (three layers); layouts are client-only, using the SDK's active-speaker events.
+
+### 3.9 M11: recording
+
+`PUT /meetings/{code}/recording { active }` → `204`, `403 recording_disabled` by policy. `recording_by` is in `MeetingDetail`, so pre-join shows it. The API clears it on the recorder's `participant_left` webhook. The desktop records locally: the composed meeting view frames (wgpu readback at ≤ 15 fps) and the mixed remote + local audio, encoded VP8/Opus into WebM. The encoder choice (libvpx through `vpx-encode` or a bundled FFmpeg build) is the M11 spike; it needs a licence check before release.
+
+### 3.10 M12: calls and devices
+
+`POST /calls { user_ids | conversation_id, video }` → `201 Call { id, meeting_code, caller: UserRef, parties: [CallParty { user, outcome? }], video, state, end_reason?, started_at, answered_at?, ended_at? }`; `404/409 unavailable` when no callee has a connected socket. `POST /calls/{id}/accept` → `Joined`, `POST /calls/{id}/decline`, `POST /calls/{id}/end`. The server ends unanswered calls after 45 s (`missed`). `GET /calls?before=` history. `GET /speed-dial`, `PUT /speed-dial/{user_id}`, `DELETE /speed-dial/{user_id}` (`422 limit_reached` at 50). A call is a meeting of kind `call` without lobby. Devices (9.8) are client-only: device list refresh on OS change events, `LocalAudioTrack` options for AEC/NS, connection quality from the SDK, settings stored in the desktop config file.
+
+### 3.11 M13–M14: files
+
+M13: `POST /files { conversation_id, name, size, mime, sha256 }` → `201 { file_id, version, upload_url, expires_at }` (presigned PUT to MinIO, 15 min); `413 payload_too_large`, `422 quota_exceeded`. Same name (case-insensitive) in a channel → new version of the existing file. `POST /files/{id}/versions/{v}/complete` → `FileSummary` after the API checks the object size. The message then carries `attachments: [{ file_id, version }]`. `GET /files/{id}/download?version=` → `{ url, expires_at }`. `GET /conversations/{id}/files` → `[FileSummary { id, name, current_version, size, mime, uploaded_by, updated_at }]`. Bucket `vietmeet-files`, objects `org/<org>/file/<file>/v<n>`; `MINIO_PUBLIC_URL` is the host-reachable endpoint used to sign URLs.
+
+M14: `GET /files/{id}/versions`; `GET/POST /files/{id}/comments { body }` (`410 file_deleted`), each comment emits `file_comment` on the parent conversation and an Activity item for the file's uploader. Preview is client-side: PNG/JPEG with `image`, Markdown with the M2 renderer, PDF with `pdfium-render` and a bundled PDFium binary per platform (licence BSD-3; binary size noted in 9.14). Unsupported or failed preview falls back to download.
+
+### 3.12 M15: presence and notifications
+
+`PUT /me/presence { status: available|busy|dnd|away|null, message?, message_expires_at? }` (`null` status returns to automatic), `PUT /me/idle { idle }` (desktop sends after 10 min without input), `GET /presence?user_ids=` → `{ user_id: Presence { status, message?, message_expires_at? } }`. Effective status: manual if set, else `busy` while in an admitted meeting or active call, else `away` if idle, else `available`; `offline` 60 s after the last socket closes. `PUT /conversations/{id}/mute { muted }`. OS notifications are desktop-only (`notify-rust` on Linux/macOS, WinRT toasts on Windows); click opens `vietmeet://chat/{id}`, `vietmeet://channel/{team}/{channel}/{message}`, `vietmeet://call/{id}` or `vietmeet://join/{code}`. F-Eco forwarding goes through `notification_outbox` with retry; the F-Eco notification API is an open item (§6).
+
+### 3.13 M16–M17: account, packaging, admin
+
+M16: `POST /auth/feco/exchange { launch_code } | { code, code_verifier, redirect_uri }` → `Session`; the API validates with F-Eco and maps `(org, pairwise sub)` to a user. Desktop stores the session token with `keyring` (Windows Credential Manager, macOS Keychain, Secret Service). `integrations/f-eco/f-app.toml`, `vietmeet://` scheme registration, no updater.
+
+M17: `GET/PUT /admin/policies { lobby_default, recording_allowed, max_file_mb, quota_gb }` (admins only, `400` on invalid). `POST /webhooks/feco` verifies the F-Eco signature, inserts `event_id` into `webhook_events` (`ON CONFLICT DO NOTHING` → `200` without side effects), then handles `consent.revoked` (revoke sessions, close sockets) and `user.deleted` (set `deleted_at`, anonymise name to "Người dùng đã bị xóa").
+
+## 4. Milestone plan (WBS order)
+
+Each milestone is sized for one Backend and one Frontend worker in about one day. Frontend starts against `FakeV1Client` fixtures from the contract types, then switches to the real API when Backend merges. Dates are targets; 9.3 was planned 10–17/12 and is already late (see §6).
+
+| M | WBS | Target | Scope (VS-FEAT-01 rows) |
+|---|---|---|---|
+| M1 | 9.3 | 16–17/12 | Dev sign-in, directory, 1:1 and group chat, real-time delivery, catch-up, Teams shell (row 6) |
+| M2 | 9.3 | 18/12 | Markdown, @mentions, reactions, quote reply, pins (rows 7, 8) |
+| M3 | 9.3 | 19/12 | Edit, delete, drafts, local versions, offline read and send queue (rows 9, 10) |
+| M4 | 9.3 | 20/12 | Unaccented search online and offline (row 11) |
+| M5 | 9.2 | 21/12 | Activity feed, filters, read state (rows 4, 5) |
+| M6 | 9.4 | 22/12 | Teams, roles, standard and private channels (row 13) |
+| M7 | 9.4 | 23/12 | Posts, replies, announcements, reply lock, Notes, links (rows 14, 15) |
+| M8 | 9.5 | 24/12 | Signed-in meetings, Meet now, scheduling, Lịch tab, deep link, meeting chat (row 17) |
+| M9 | 9.5 | 26/12 | Lobby and roles, presenter-only share (rows 19, 24) |
+| M10 | 9.5 | 28–29/12 | Layouts, simulcast, hand raise, reactions, attendance CSV (rows 20, 21, 22, 23) |
+| M11 | 9.6 | 30/12 | Local recording and notice (row 33) |
+| M12 | 9.7, 9.8 | 31/12 | Calls, history, speed dial; device check and switching, noise suppression, network indicator (rows 36, 39) |
+| M13 | 9.9 | 02/01 | Upload, send, download, Files tab, limits, quota (row 41) |
+| M14 | 9.9 | 05/01 | Comments, preview, channel versions (rows 41, 42) |
+| M15 | 9.10 | 06/01 | Presence, status message, OS notifications, mute, F-Eco forwarding (rows 44, 45) |
+| M16 | 9.11 | 07/01 | F-Eco sign-in, keychain, per-account data, f-app.toml (row 48) |
+| M17 | 9.12 | 07/01 | Policies, lifecycle webhooks (row 49) |
+| — | 9.13 | 08–13/01 | Scenario test runs on Windows and macOS builds, bug fixing |
+| — | 9.14 | 13–15/01 | Signed packages, release notes, M3 hand-over |
+
+### M1 — Chat core (9.3)
+
+- **Scope:** row 6; spec `chat`: Start a 1:1 or group chat; Real-time message delivery; Catch up after reconnecting. `account-packaging`: Development sign-in.
+- **Backend:** migration `0003_identity_chat.sql` (orgs, users, sessions, conversations, members, messages, conversation_events); session extractor; `/auth/dev`, `/auth/logout`, `/me`, `/users`; conversations and messages endpoints of §3.2; `Hub` with per-user broadcast; `/ws` with hello, events and 4401 on revoke; `V1Client` HTTP + socket in `vietmeet-client` (with `FakeV1Client`); integration tests against Compose.
+- **Frontend:** Teams shell (app bar, list pane, content pane, top bar) using `theme.rs`; dev sign-in screen (name + email; remembered in config); chat list with unread badge; new chat dialog with people picker; conversation view with the PoC IME-safe composer; pending/sent/failed states; the sync algorithm of §3.1 (in memory, SQLite comes in M3); the PoC "Họp" start/pre-join/meeting views reachable from the Lịch app-bar button unchanged.
+- **Done means:** two desktops signed in as different users exchange messages in 1:1 and group chats live; killing and restoring the API shows missed messages once; scenario tests for the M1 requirements pass in CI; PoC meeting still works.
+- **Tests:** API integration tests (`crates/vietmeet-client/tests/v1_chat.rs`, Compose, run by the new `stack` CI job); `vietmeet-core` contract fixtures; desktop unit tests for sync buffering and gap detection with `FakeV1Client`.
+
+### M2 — Rich chat (9.3)
+
+- **Scope:** rows 7, 8; Markdown formatting; @mentions; Reactions; Quote reply; Pin messages.
+- **Backend:** migration for mentions, reactions, pins; §3.3 endpoints and events; mention filtering to members.
+- **Frontend:** Markdown renderer (`pulldown-cmark` → egui layout, code blocks monospace); `@` suggestion popup; reaction bar and picker; reply-with-quote; pinned list header.
+- **Done means:** scenarios for those requirements pass; raw HTML and `javascript:` links shown as text.
+- **Tests:** API integration tests per endpoint; renderer unit tests with hostile input.
+
+### M3 — Edit, delete, offline (9.3)
+
+- **Scope:** rows 9, 10; Edit; Delete; Local version history; Drafts; Read chats offline; Send while offline.
+- **Backend:** §3.4 endpoints and events; `Message.deleted` scrubbing.
+- **Frontend:** SQLite store (`rusqlite`, bundled) per account; persist conversations, messages, cursors; outbox replay; drafts; version history panel; offline banner.
+- **Done means:** sending two messages offline then reconnecting delivers each once in order; restart restores drafts and cached chats; account switch shows no other account's data.
+- **Tests:** desktop unit tests for store and outbox (temp dirs); API integration tests for edit/delete authorisation and idempotent delete.
+
+### M4 — Search (9.3)
+
+- **Scope:** row 11; Vietnamese unaccented search.
+- **Backend:** `unaccent`, `pg_trgm`, `vm_unaccent`, indexes; `/search`.
+- **Frontend:** top-bar search with result groups; FTS5 index fed by the store; offline label.
+- **Done means:** `bien ban hop` finds "Biên bản họp" online and offline; `đ` folding covered.
+- **Tests:** API tests with Vietnamese fixtures incl. `đ`; FTS5 unit tests.
+
+### M5 — Activity (9.2)
+
+- **Scope:** rows 4, 5; Activity feed; Open the source; Filters; Read state.
+- **Backend:** `activity` table; creation inside mention, reply, reaction transactions; §3.6 endpoints and events.
+- **Frontend:** Activity list with filter chips, unread badge on the app bar, open-to-source navigation with highlight.
+- **Done means:** a mention shows on the other user's Activity live and navigates to the message; counts agree across two devices.
+- **Tests:** API integration tests per kind and filter; navigation unit tests with fakes.
+
+### M6 — Teams and channels (9.4)
+
+- **Scope:** row 13; Create a team; Membership and roles; Standard channels; Private channels.
+- **Backend:** migration; §3.7 M6 endpoints; visibility rules applied in `GET /conversations`, `/events`, `/search` and socket fan-out.
+- **Frontend:** Teams list with expandable channels; team and channel creation dialogs; member management; channel view reusing the conversation view.
+- **Done means:** a non-member of a private channel cannot see it in list, socket or search.
+- **Tests:** API integration tests for each permission rule, including last owner.
+
+### M7 — Posts, Notes, links (9.4)
+
+- **Scope:** rows 14, 15; Threaded posts; Announcements; Lock replies; Notes tab; Pinned links (Files tab arrives in M13).
+- **Backend:** thread columns; `/posts`; lock; notes with optimistic version; links.
+- **Frontend:** channel Posts tab (post cards with collapsed replies), announcement composer, Notes editor with preview and local versions, link tabs that open the system browser.
+- **Done means:** two members editing a note concurrently get a conflict, not a silent overwrite.
+- **Tests:** API integration tests; note-conflict and URL validation unit tests.
+
+### M8 — Meetings and calendar (9.5)
+
+- **Scope:** row 17; Meet now; Schedule; Calendar tab; Join by link or code; `poc-meeting` MODIFIED entry; Meeting chat history.
+- **Backend:** migration extending `meetings` and `participants`; session-authenticated PoC routes; §3.8 M8 endpoints; meeting conversation; drop PoC chat routes after the desktop switch in the same milestone.
+- **Frontend:** Lịch tab (day/week, Join button rule), schedule dialog with people picker and time zone, Meet now, copy link, `vietmeet://` handler (single-instance forwarding), meeting chat panel using the conversation view.
+- **Done means:** a scheduled meeting appears for the invitee and both join from Lịch; the deep link opens pre-join; anonymous join is refused.
+- **Tests:** API integration tests (PoC compose tests updated to sign in first; that is an implementer integration test, not a scenario test); deep-link parsing unit tests.
+
+### M9 — Lobby and roles (9.5)
+
+- **Scope:** rows 19, 24; Meeting roles; Presenter-only sharing; Lobby.
+- **Backend:** participant states; admit/deny/remove/role endpoints; grants by role; LiveKit RoomService client.
+- **Frontend:** lobby waiting screen, lobby list for organizers with Cho vào/Từ chối, participant panel with role menu, share button disabled with reason.
+- **Done means:** a denied user never receives a LiveKit token; demoting a sharer stops the share.
+- **Tests:** API integration tests incl. token absence; LiveKit permission update checked against the Compose LiveKit.
+
+### M10 — In-meeting features (9.5)
+
+- **Scope:** rows 20, 21, 22, 23; Audio and video quality on weak networks; Video layouts; Raise hand; Live reactions; Attendance report.
+- **Backend:** hand and reaction endpoints with rate limit; LiveKit webhook receiver and attendance; CSV export.
+- **Frontend:** layout switcher (Gallery, Speaker, Pin), simulcast/adaptive stream options, raised-hand queue, floating reactions, network-quality-driven video pause notice.
+- **Done means:** rejoin merges into one attendance row; four synthetic clients with a 500 kbit/s limit keep audio.
+- **Tests:** API integration tests for attendance math and CSV encoding; bandwidth test via `tc` in a Linux container is done by the test agent on the build.
+
+### M11 — Recording (9.6)
+
+- **Scope:** row 33; Local meeting recording; Recording notice.
+- **Backend:** recording flag endpoint, policy check, clear on leave webhook.
+- **Frontend:** encoder spike first (half day), then recorder, red banner, pre-join notice, folder choice, disk-full handling.
+- **Done means:** a two-minute recording plays in a common player; every participant saw the banner.
+- **Tests:** API tests for policy and clearing; desktop test that writes a short synthetic recording and probes it.
+
+### M12 — Calls and devices (9.7, 9.8)
+
+- **Scope:** rows 36, 39; Place, answer or decline a call; Call history; Speed dial; Device check; Switch devices; Noise suppression; Network indicator.
+- **Backend:** calls and speed dial endpoints, 45 s timer, missed-call Activity items.
+- **Frontend:** call buttons in chat header, ringing window, Calls tab with history and speed dial; pre-join mic level and speaker test; in-meeting device menu; NS toggle; network indicator.
+- **Done means:** accept on one device stops the other ringing; unplugging the camera keeps the call.
+- **Tests:** API integration tests for call states and timeout (timer injectable); device code unit-tested with the synthetic media path.
+
+### M13 — Files: send (9.9)
+
+- **Scope:** row 41 (S0 part); Send a file; Files tab.
+- **Backend:** MinIO bucket init in Compose; presigned upload and download; limits and quota; attachments on messages; Files list.
+- **Frontend:** attach button and drag-and-drop, progress and retry, file cards, Files tab for chats and channels.
+- **Done means:** a file round-trips byte-identical between two users; a non-member gets `404`.
+- **Tests:** API integration tests against Compose MinIO; size and quota edge tests.
+
+### M14 — Files: comments, preview, versions (9.9)
+
+- **Scope:** rows 41 (S1), 42; Comments on a file; File preview; Channel file versions.
+- **Backend:** versions on same-name channel uploads, comments endpoints and events, activity.
+- **Frontend:** preview pane (image, PDF, Markdown), comments thread, versions list.
+- **Done means:** second same-name upload shows v2 with v1 downloadable.
+- **Tests:** API integration tests; preview unit tests with a damaged PDF fixture.
+
+### M15 — Presence and notifications (9.10)
+
+- **Scope:** rows 44, 45; Set presence; Automatic presence; Status message; OS notifications; Mute; F-Eco forwarding.
+- **Backend:** presence table and effective-status computation; idle; expiry job; mute; outbox worker (F-Eco client stubbed until the API is known).
+- **Frontend:** presence menu and dot everywhere a user appears; status message dialog; OS notifications with click-to-open; mute toggles; idle detection.
+- **Done means:** joining a meeting turns the user Busy for others and back to Rảnh after.
+- **Tests:** API integration tests incl. expiry with an injectable clock; notification routing unit tests.
+
+### M16 — Sign-in and packaging (9.11)
+
+- **Scope:** row 48; F-Eco sign-in; Session in OS credential store; Per-account local data; Updates only through F-Launcher.
+- **Backend:** `/auth/feco/exchange`; user mapping by pairwise sub.
+- **Frontend:** F-SDK launch-code and browser PKCE flows; `keyring`; per-account data folders; `f-app.toml`; dev sign-in hidden in release builds.
+- **Done means:** started from F-Launcher with a test launch code, the user lands signed in; dev sign-in returns `404` with dev auth off.
+- **Tests:** API tests with a stubbed F-Eco issuer; desktop unit tests for account folder isolation.
+
+### M17 — Admin (9.12)
+
+- **Scope:** row 49; Organisation policies; F-Eco lifecycle webhooks.
+- **Backend:** policies endpoints and enforcement points (lobby default M8, recording M11, file size and quota M13); webhook receiver with signature and idempotency.
+- **Frontend:** Cài đặt > Quản trị page for admins.
+- **Done means:** replaying the same webhook twice changes nothing the second time; a bad signature is rejected.
+- **Tests:** API integration tests for each policy and webhook case.
+
+### 9.13 and 9.14
+
+9.13 runs the scenario suites on Windows and macOS builds (CI matrix plus the test agent per `docs/quy-trinh/11-kiem-thu-va-xac-minh.md`) and fixes bugs through `fix-…` changes or in this change while open. 9.14 produces signed packages via `f-dev`, the release notes and the M3 hand-over.
+
+## 5. Testing approach
+
+- Scenario tests are written by the test agent from the approved delta specs (folder `tests/scenario/` per crate, test names quoting the scenario), not by the implementers.
+- Implementers write unit tests and API integration tests. API integration tests run against the Compose stack (`crates/vietmeet-client/tests/*.rs`, `#[ignore = "requires the VietMeet Compose stack"]`) and run in the new `stack` CI job on `ubuntu-latest` with `scripts/dev.sh test`.
+- Desktop screens are developed and unit-tested against `FakeV1Client`; real-device and IME checks stay with the test agent and the reviewer.
+- Every bug fix starts with a failing test that reproduces it.
+
+## 6. Risks and open decisions (owner)
+
+1. **9.3 is late.** Planned 10–17/12 with 13.5 person-days; M1–M4 finish 20/12 at best. Either accept the slip into 9.2/9.4 or move rows 10–11 (offline queue, search) after 9.4.
+2. **One large change.** This change spans 17 milestones; the process prefers 2–3 day changes. Proposal: approve this change as the MVP spec and plan, then split apply work into one change per milestone (`add-chat-core`, `add-chat-rich`, …) that copies the relevant requirements, or apply this change milestone by milestone with one PR each. Owner picks.
+3. **`add-vietmeet-v1`.** Its MVP section overlaps this change. Narrow it to Beta/GA or close it.
+4. **F-SDK and F-Eco APIs.** WBS 9.11 has 0.25 person-days. The F-SDK crate, test issuer and F-Eco notification and webhook signature formats are not in this repo. Until they arrive, dev sign-in carries all milestones and M15/M16/M17 use stubs.
+5. **Organisation and admin source.** The MVP needs an org per user and an admin flag. Assumed: org from the F-Eco token claim, admin from F-Eco role or a server config list. Needs confirmation.
+6. **Recording encoder and PDF renderer licences** (M11, M14) need a check before 9.14.
+7. **Hosting.** Production API, LiveKit with TURN/TLS and MinIO are not part of this change; M3 delivery needs a hosting decision.

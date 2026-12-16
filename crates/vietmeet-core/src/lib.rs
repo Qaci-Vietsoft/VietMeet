@@ -1,6 +1,8 @@
 //! Wire types shared by the API and desktop transports.
 use serde::{Deserialize, Serialize};
 
+pub mod v1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meeting {
     pub code: String,

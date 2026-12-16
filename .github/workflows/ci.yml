@@ -14,6 +14,7 @@ jobs:
     outputs:
       rust: ${{ steps.paths.outputs.rust }}
       spec: ${{ steps.paths.outputs.spec }}
+      stack: ${{ steps.paths.outputs.stack }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -28,6 +29,13 @@ jobs:
               - '.github/workflows/ci.yml'
             spec:
               - 'openspec/**'
+              - '.github/workflows/ci.yml'
+            stack:
+              - 'apps/api-rs/**'
+              - 'crates/**'
+              - 'infra/**'
+              - 'scripts/dev.sh'
+              - 'Cargo.*'
               - '.github/workflows/ci.yml'
   openspec:
     needs: changes
@@ -74,9 +82,21 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: runner.os == 'Linux'
         run: cargo test --locked --workspace
+  # API integration tests against the Compose stack (PostgreSQL, LiveKit, Redis, MinIO, api-rs).
+  stack:
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: scripts/dev.sh up
+      - run: scripts/dev.sh test
+      - if: failure()
+        run: docker compose -f infra/docker-compose.yml logs --tail 200
   ci-ok:
     if: always()
-    needs: [changes, desktop, openspec]
+    needs: [changes, desktop, openspec, stack]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs succeeded
@@ -84,8 +104,11 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           OPENSPEC_RESULT: ${{ needs.openspec.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
+          STACK_RESULT: ${{ needs.stack.result }}
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
+          STACK_NEEDED: ${{ needs.changes.outputs.stack }}
         run: |
           test "$CHANGES_RESULT" = "success" &&
           test "$OPENSPEC_RESULT" = "success" &&
-          { test "$DESKTOP_RESULT" = "success" || { test "$DESKTOP_RESULT" = "skipped" && test "$RUST_NEEDED" != "true"; }; }
+          { test "$DESKTOP_RESULT" = "success" || { test "$DESKTOP_RESULT" = "skipped" && test "$RUST_NEEDED" != "true"; }; } &&
+          { test "$STACK_RESULT" = "success" || { test "$STACK_RESULT" = "skipped" && test "$STACK_NEEDED" != "true"; }; }
