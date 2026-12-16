@@ -15,7 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use vietmeet_client::v1::{
     CLOSE_SESSION_REVOKED, Conversation, ConversationEvent, ConversationKind, ConversationSummary,
-    Event, Message, MessagePreview, ReadCursor, SendMessage, ServerEvent, User, V1Client, codes,
+    Event, Message, MessagePreview, ReactionCount, ReadCursor, SendMessage, ServerEvent, User,
+    V1Client, codes,
 };
 
 use crate::media::session::Repaint;
@@ -443,6 +444,45 @@ fn apply_event_unchecked(
         }
         ConversationEvent::TitleUpdated { title } => {
             conv.summary.title = Some(title);
+        }
+        // Keep cached messages current; the M2 interface (reaction bar, pin list) is Frontend's task 2.3.
+        ConversationEvent::ReactionChanged {
+            message_id,
+            emoji,
+            user_id,
+            added,
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                let mine = user_id == me_id;
+                match msg.reactions.iter().position(|r| r.emoji == emoji) {
+                    Some(at) if added => {
+                        msg.reactions[at].count += 1;
+                        msg.reactions[at].mine |= mine;
+                    }
+                    Some(at) => {
+                        msg.reactions[at].count = msg.reactions[at].count.saturating_sub(1);
+                        if mine {
+                            msg.reactions[at].mine = false;
+                        }
+                        if msg.reactions[at].count == 0 {
+                            msg.reactions.remove(at);
+                        }
+                    }
+                    None if added => msg.reactions.push(ReactionCount {
+                        emoji,
+                        count: 1,
+                        mine,
+                    }),
+                    None => {}
+                }
+            }
+        }
+        ConversationEvent::PinChanged {
+            message_id, pinned, ..
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                msg.pinned = pinned;
+            }
         }
     }
 }

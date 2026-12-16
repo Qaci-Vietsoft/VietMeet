@@ -50,6 +50,8 @@ impl HttpV1Client {
         {
             let code = if path.first() == Some(&"users") || path.get(2) == Some(&"members") {
                 codes::USER_NOT_FOUND
+            } else if path.first() == Some(&"messages") {
+                codes::MESSAGE_NOT_FOUND
             } else {
                 codes::CONVERSATION_NOT_FOUND
             };
@@ -236,6 +238,36 @@ impl V1Client for HttpV1Client {
                 .json(&request),
         )
         .await
+    }
+
+    async fn react(&self, token: &str, message_id: &str, emoji: &str) -> Result<()> {
+        empty(self.request(
+            Method::PUT,
+            &["messages", message_id, "reactions", emoji],
+            token,
+        )?)
+        .await
+    }
+
+    async fn unreact(&self, token: &str, message_id: &str, emoji: &str) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["messages", message_id, "reactions", emoji],
+            token,
+        )?)
+        .await
+    }
+
+    async fn pin(&self, token: &str, message_id: &str) -> Result<()> {
+        empty(self.request(Method::PUT, &["messages", message_id, "pin"], token)?).await
+    }
+
+    async fn unpin(&self, token: &str, message_id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["messages", message_id, "pin"], token)?).await
+    }
+
+    async fn pins(&self, token: &str, id: &str) -> Result<Vec<Message>> {
+        json(self.request(Method::GET, &["conversations", id, "pins"], token)?).await
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {

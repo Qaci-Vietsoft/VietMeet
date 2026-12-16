@@ -251,3 +251,63 @@ fn socket_frames() {
     .unwrap();
     assert!(matches!(hello, ServerEvent::Hello { user } if user.is_admin));
 }
+
+#[test]
+fn rich_message_shape() {
+    let mut value = message_json();
+    value["reply_to"] = json!({
+        "message_id": "0a0b0c0d-0000-4000-8000-000000000009",
+        "author": {"id": "6f1c3c1e-0000-4000-8000-000000000002", "display_name": "Nguyễn Văn Hà"},
+        "excerpt": "Họp lúc 9 giờ?",
+        "deleted": false
+    });
+    value["mentions"] = json!(["6f1c3c1e-0000-4000-8000-000000000001"]);
+    value["reactions"] = json!([{"emoji": "👍", "count": 2, "mine": true}]);
+    value["pinned"] = json!(true);
+    let mut rich = message();
+    rich.reply_to = Some(MessageQuote {
+        message_id: "0a0b0c0d-0000-4000-8000-000000000009".into(),
+        author: author(),
+        excerpt: "Họp lúc 9 giờ?".into(),
+        deleted: false,
+    });
+    rich.mentions = vec!["6f1c3c1e-0000-4000-8000-000000000001".into()];
+    rich.reactions = vec![ReactionCount {
+        emoji: "👍".into(),
+        count: 2,
+        mine: true,
+    }];
+    rich.pinned = true;
+    assert_wire(&rich, value);
+}
+
+#[test]
+fn rich_chat_events() {
+    assert_wire(
+        &ConversationEvent::ReactionChanged {
+            message_id: "m1".into(),
+            emoji: "👍".into(),
+            user_id: "u1".into(),
+            added: true,
+        },
+        json!({"kind": "reaction_changed", "message_id": "m1", "emoji": "👍", "user_id": "u1", "added": true}),
+    );
+    assert_wire(
+        &ConversationEvent::PinChanged {
+            message_id: "m1".into(),
+            pinned: false,
+            by: "u1".into(),
+        },
+        json!({"kind": "pin_changed", "message_id": "m1", "pinned": false, "by": "u1"}),
+    );
+}
+
+#[test]
+fn reaction_emoji_allowed_set() {
+    assert!(is_reaction_emoji("👍"));
+    assert!(is_reaction_emoji("❤️"));
+    assert!(!is_reaction_emoji("👍👍"));
+    assert!(!is_reaction_emoji("x"));
+    assert!(!is_reaction_emoji(""));
+    assert_eq!(MAX_PINS, 20);
+}

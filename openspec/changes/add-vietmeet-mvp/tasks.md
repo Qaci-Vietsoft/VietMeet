@@ -20,7 +20,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 2. M2 — Rich chat (9.3)
 
 - [ ] 2.1 T: scenario tests for Markdown formatting, @mentions, Reactions, Quote reply, Pin messages
-- [ ] 2.2 B: mentions, reactions, pins, replies; events; integration tests
+- [x] 2.2 B: mentions, reactions, pins, replies; events; integration tests
 - [ ] 2.3 F: Markdown renderer, mention picker, reactions, quote reply, pinned list; unit tests
 
 ## 3. M3 — Edit, delete, offline (9.3)
