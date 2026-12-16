@@ -293,3 +293,81 @@ fn other_tabs_render_empty_state() {
         assert_eq!(harness.state().app.as_ref().unwrap().tab, expected);
     }
 }
+
+#[test]
+fn rich_chat_reactions_reply_quote_pins_and_mention_popup() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    // Select the seeded 1:1 chat with Linh Phạm ("Chào Linh!").
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm")
+        .click();
+    harness.run_steps(3);
+
+    // Add and toggle 👍 reaction via picker.
+    harness
+        .get_by_role_and_label(Role::Button, "Cảm xúc")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "👍").click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "👍 1")
+            .is_some(),
+        "reaction pill 👍 1 should appear"
+    );
+    harness.get_by_role_and_label(Role::Button, "👍 1").click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "👍 1")
+            .is_none(),
+        "reaction pill should disappear after removing own reaction"
+    );
+
+    // Pin message and open pinned list from header.
+    harness.get_by_role_and_label(Role::Button, "Ghim").click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Đã ghim (1)")
+            .is_some(),
+        "header should show Đã ghim (1)"
+    );
+    harness
+        .get_by_role_and_label(Role::Button, "Đã ghim (1)")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().app.as_ref().unwrap().show_pins);
+
+    // Start reply with quote.
+    harness
+        .get_by_role_and_label(Role::Button, "Trả lời")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().app.as_ref().unwrap().replying_to.is_some());
+    assert!(harness.query_by_label("Hủy trả lời").is_some());
+
+    // Type `@Lin` and verify mention popup inserts `@[Linh Phạm](id) `.
+    harness
+        .state_mut()
+        .app
+        .as_mut()
+        .unwrap()
+        .chat_draft
+        .push_str("Chào @Lin");
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("Nhắc tên thành viên").is_some(),
+        "@ mention popup should appear"
+    );
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm  (linh@example.test)")
+        .click();
+    harness.run_steps(2);
+    let draft = &harness.state().app.as_ref().unwrap().chat_draft;
+    assert!(
+        draft.starts_with("Chào @[Linh Phạm](") && draft.ends_with(") "),
+        "mention should be inserted into draft, got: {draft:?}"
+    );
+}

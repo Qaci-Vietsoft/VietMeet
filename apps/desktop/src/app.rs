@@ -8,7 +8,7 @@ use nokhwa::utils::CameraIndex;
 use tokio::runtime::Runtime;
 use vietmeet_client::v1::{
     Conversation, ConversationKind, CreateConversation, DevSignIn, FakeV1Client, HttpV1Client,
-    Session as V1Session, User, V1Client, codes,
+    MessageQuote, Session as V1Session, User, V1Client, codes,
 };
 use vietmeet_client::{
     ApiError, FakeClient, HttpMeetingClient, JoinRequest, Joined, Meeting, MeetingClient,
@@ -21,6 +21,7 @@ use crate::media::{
     session::{Audio, Command, Repaint, Session, Setup, Status},
     video::{CameraChoice, VideoCapture, list_cameras},
 };
+use crate::rich_client::{FakeRichClient, HttpRichClient, RichChatClient};
 use crate::sync::SyncSession;
 use crate::views::new_chat::NewChatDialog;
 use crate::widgets::Textures;
@@ -111,6 +112,7 @@ pub struct App {
     runtime: Runtime,
     client: Arc<dyn MeetingClient>,
     v1: Arc<dyn V1Client>,
+    rich: Arc<dyn RichChatClient>,
     pub config: Config,
     pub settings: Settings,
     saved: Settings,
@@ -164,6 +166,14 @@ pub struct App {
     pub search_query: String,
     pub show_account_menu: bool,
     pub new_chat: NewChatDialog,
+
+    // M2 rich chat UI state.
+    pub replying_to: Option<MessageQuote>,
+    pub show_pins: bool,
+    pub reaction_picker_for: Option<String>,
+    pub mention_selection: usize,
+    pub scroll_to_message: Option<String>,
+    pub highlighted_message: Option<(String, Instant)>,
 }
 
 impl App {
@@ -199,6 +209,11 @@ impl App {
                     .map_err(|_| "VIETMEET_API_URL is not a server root URL")?,
             )
         };
+        let rich: Arc<dyn RichChatClient> = if config.fake {
+            Arc::new(FakeRichClient::default())
+        } else {
+            Arc::new(HttpRichClient::new(&config.api_url))
+        };
         let mut settings = Settings::load(&config.data_dir);
         let saved = settings.clone();
         if let Some(name) = &config.name {
@@ -223,6 +238,7 @@ impl App {
             runtime,
             client,
             v1,
+            rich,
             code_input: config.room.clone().unwrap_or_default(),
             autojoin: config.autojoin,
             config,
@@ -269,6 +285,12 @@ impl App {
             search_query: String::new(),
             show_account_menu: false,
             new_chat: NewChatDialog::default(),
+            replying_to: None,
+            show_pins: false,
+            reaction_picker_for: None,
+            mention_selection: 0,
+            scroll_to_message: None,
+            highlighted_message: None,
         })
     }
 
@@ -308,6 +330,12 @@ impl App {
         self.selected_conversation = None;
         self.chat_draft.clear();
         self.chat_ime.reset();
+        self.replying_to = None;
+        self.show_pins = false;
+        self.reaction_picker_for = None;
+        self.mention_selection = 0;
+        self.scroll_to_message = None;
+        self.highlighted_message = None;
         self.show_account_menu = false;
         self.new_chat.reset();
         self.signing_in = false;
@@ -669,9 +697,10 @@ impl App {
                         Ok(session) => {
                             self.settings.name = session.user.display_name.clone();
                             self.settings.email = session.user.email.clone();
-                            let sync = SyncSession::start(
+                            let sync = SyncSession::start_with_rich(
                                 self.runtime.handle(),
                                 self.v1.clone(),
+                                self.rich.clone(),
                                 session.token.clone(),
                                 session.user.clone(),
                                 self.repaint.clone(),

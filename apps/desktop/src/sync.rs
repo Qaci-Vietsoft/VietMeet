@@ -6,19 +6,19 @@
 //! → gap detection on live events → FIFO outbox flush → exponential backoff with
 //! jitter) stays the same.
 use std::collections::HashMap;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
+use uuid::Uuid;
 use vietmeet_client::v1::{
     CLOSE_SESSION_REVOKED, Conversation, ConversationEvent, ConversationKind, ConversationSummary,
-    Event, Message, MessagePreview, ReadCursor, SendMessage, ServerEvent, User, V1Client, codes,
+    Event, Message, MessagePreview, MessageQuote, ReactionCount, ReadCursor, SendMessage,
+    ServerEvent, User, V1Client, codes,
 };
 
 use crate::media::session::Repaint;
+use crate::rich_client::{FakeRichClient, RichChatClient};
 
 /// Page size used for `GET /conversations/{id}/events?after=<cursor>`.
 const EVENTS_PAGE_LIMIT: u32 = 200;
@@ -35,7 +35,18 @@ pub enum PendingState {
 pub struct PendingMessage {
     pub client_id: String,
     pub body: String,
+    pub reply_to_id: Option<String>,
+    pub mentions: Vec<String>,
     pub state: PendingState,
+}
+
+impl PendingMessage {
+    pub fn to_request(&self) -> SendMessage {
+        let mut req = SendMessage::new(&self.client_id, &self.body);
+        req.reply_to_id = self.reply_to_id.clone();
+        req.mentions = self.mentions.clone();
+        req
+    }
 }
 
 /// Connection state of the `/api/v1/ws` sync session.
@@ -86,6 +97,13 @@ impl ConversationState {
         self.summary.last_seq.saturating_sub(self.summary.read_seq)
     }
 
+    pub fn pinned_messages(&self) -> Vec<&Message> {
+        self.messages
+            .iter()
+            .filter(|m| m.pinned && !m.deleted)
+            .collect()
+    }
+
     pub fn display_title(&self, me_id: &str) -> String {
         if let Some(title) = self.summary.title.as_deref()
             && !title.trim().is_empty()
@@ -123,7 +141,7 @@ impl ConversationState {
     }
 }
 
-/// Snapshot of all M1 chat state read by the UI thread.
+/// Snapshot of all chat state read by the UI thread.
 #[derive(Debug, Clone)]
 pub struct ChatStore {
     pub me: User,
@@ -131,6 +149,8 @@ pub struct ChatStore {
     /// Conversation IDs ordered by most recent activity first.
     pub order: Vec<String>,
     pub status: SyncStatus,
+    /// Transient notice (e.g. 20-pin limit reached) shown in the conversation pane.
+    pub notice: Option<String>,
 }
 
 impl ChatStore {
@@ -140,6 +160,7 @@ impl ChatStore {
             conversations: HashMap::new(),
             order: Vec::new(),
             status: SyncStatus::Connecting,
+            notice: None,
         }
     }
 
@@ -275,17 +296,67 @@ impl ChatStore {
     }
 
     pub fn enqueue_pending(&mut self, conversation_id: &str, client_id: String, body: String) {
+        self.enqueue_pending_rich(conversation_id, client_id, body, None, Vec::new());
+    }
+
+    pub fn enqueue_pending_rich(
+        &mut self,
+        conversation_id: &str,
+        client_id: String,
+        body: String,
+        reply_to_id: Option<String>,
+        mentions: Vec<String>,
+    ) {
         if let Some(conv) = self.conversations.get_mut(conversation_id) {
             conv.pending.push(PendingMessage {
                 client_id,
                 body,
+                reply_to_id,
+                mentions,
                 state: PendingState::Pending,
             });
         }
     }
 
-    pub fn mark_send_succeeded(&mut self, conversation_id: &str, message: Message) {
+    pub fn mark_send_succeeded(&mut self, conversation_id: &str, mut message: Message) {
         if let Some(conv) = self.conversations.get_mut(conversation_id) {
+            let pending_item = conv
+                .pending
+                .iter()
+                .find(|p| p.client_id == message.client_id)
+                .cloned();
+            if let Some(pending) = pending_item {
+                // Hydrate quote/mentions locally when running against the M1 FakeV1Client
+                // before backend M2 populates them on the server response.
+                if message.reply_to.is_none()
+                    && let Some(reply_id) = &pending.reply_to_id
+                    && let Some(orig) = conv.messages.iter().find(|m| &m.id == reply_id)
+                {
+                    message.reply_to = Some(MessageQuote {
+                        message_id: orig.id.clone(),
+                        author: orig.author.clone(),
+                        excerpt: if orig.deleted {
+                            String::new()
+                        } else {
+                            orig.body.chars().take(120).collect()
+                        },
+                        deleted: orig.deleted,
+                    });
+                }
+                if message.mentions.is_empty() && !pending.mentions.is_empty() {
+                    let member_ids: Vec<&str> =
+                        conv.members.iter().map(|u| u.id.as_str()).collect();
+                    if member_ids.is_empty() {
+                        message.mentions = pending.mentions;
+                    } else {
+                        message.mentions = pending
+                            .mentions
+                            .into_iter()
+                            .filter(|id| member_ids.iter().any(|m| m == id))
+                            .collect();
+                    }
+                }
+            }
             conv.pending.retain(|p| p.client_id != message.client_id);
             if message.seq == conv.cursor + 1 {
                 let seq = message.seq;
@@ -302,6 +373,13 @@ impl ChatStore {
                 conv.summary.last_seq = conv.summary.last_seq.max(message.seq);
                 conv.summary.read_seq = conv.summary.read_seq.max(message.seq);
                 update_preview(conv);
+            } else if let Some(existing) = conv.messages.iter_mut().find(|m| m.id == message.id) {
+                if existing.reply_to.is_none() {
+                    existing.reply_to = message.reply_to;
+                }
+                if existing.mentions.is_empty() {
+                    existing.mentions = message.mentions;
+                }
             }
         }
         self.rebuild_order();
@@ -316,11 +394,11 @@ impl ChatStore {
         }
     }
 
-    pub fn retry_failed(&mut self, conversation_id: &str, client_id: &str) -> Option<String> {
+    pub fn retry_failed(&mut self, conversation_id: &str, client_id: &str) -> Option<SendMessage> {
         let conv = self.conversations.get_mut(conversation_id)?;
         let item = conv.pending.iter_mut().find(|p| p.client_id == client_id)?;
         item.state = PendingState::Pending;
-        Some(item.body.clone())
+        Some(item.to_request())
     }
 
     pub fn remove_pending(&mut self, conversation_id: &str, client_id: &str) {
@@ -329,14 +407,70 @@ impl ChatStore {
         }
     }
 
+    /// Apply a reaction change locally (optimistic UI or server event).
+    pub fn apply_reaction(
+        &mut self,
+        conversation_id: &str,
+        message_id: &str,
+        emoji: &str,
+        added: bool,
+        is_me: bool,
+    ) {
+        let Some(conv) = self.conversations.get_mut(conversation_id) else {
+            return;
+        };
+        let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) else {
+            return;
+        };
+        if msg.deleted {
+            return;
+        }
+        if let Some(existing) = msg.reactions.iter_mut().find(|r| r.emoji == emoji) {
+            if added {
+                if !is_me || !existing.mine {
+                    existing.count = existing.count.saturating_add(1);
+                }
+                if is_me {
+                    existing.mine = true;
+                }
+            } else {
+                if !is_me || existing.mine {
+                    existing.count = existing.count.saturating_sub(1);
+                }
+                if is_me {
+                    existing.mine = false;
+                }
+            }
+            msg.reactions.retain(|r| r.count > 0);
+        } else if added {
+            msg.reactions.push(ReactionCount {
+                emoji: emoji.to_owned(),
+                count: 1,
+                mine: is_me,
+            });
+        }
+    }
+
+    /// Apply a pin/unpin change locally.
+    pub fn apply_pin(&mut self, conversation_id: &str, message_id: &str, pinned: bool) {
+        let Some(conv) = self.conversations.get_mut(conversation_id) else {
+            return;
+        };
+        if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id)
+            && !msg.deleted
+        {
+            msg.pinned = pinned;
+        }
+    }
+
     /// Collect all `Pending` items across conversations in FIFO order for outbox flush.
-    pub fn pending_outbox(&self) -> Vec<(String, String, String)> {
+    pub fn pending_outbox(&self) -> Vec<(String, SendMessage)> {
         let mut out = Vec::new();
         for id in &self.order {
             if let Some(conv) = self.conversations.get(id) {
                 for p in &conv.pending {
                     if p.state == PendingState::Pending {
-                        out.push((id.clone(), p.client_id.clone(), p.body.clone()));
+                        out.push((id.clone(), p.to_request()));
                     }
                 }
             }
@@ -425,9 +559,18 @@ fn apply_event_unchecked(
             if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
                 msg.body.clear();
                 msg.deleted = true;
+                msg.pinned = false;
                 msg.reactions.clear();
                 msg.attachments.clear();
                 msg.mentions.clear();
+            }
+            for msg in &mut conv.messages {
+                if let Some(quote) = &mut msg.reply_to
+                    && quote.message_id == message_id
+                {
+                    quote.deleted = true;
+                    quote.excerpt.clear();
+                }
             }
             update_preview(conv);
         }
@@ -462,12 +605,22 @@ pub fn send_error_text(code: &str) -> &'static str {
 enum SyncCommand {
     Send {
         conversation_id: String,
-        client_id: String,
-        body: String,
+        request: SendMessage,
     },
     MarkRead {
         conversation_id: String,
         seq: u64,
+    },
+    ToggleReaction {
+        conversation_id: String,
+        message_id: String,
+        emoji: String,
+        add: bool,
+    },
+    SetPin {
+        conversation_id: String,
+        message_id: String,
+        pin: bool,
     },
     ConversationCreated,
 }
@@ -477,7 +630,6 @@ pub struct SyncSession {
     store: Arc<Mutex<ChatStore>>,
     cmd_tx: mpsc::UnboundedSender<SyncCommand>,
     task: JoinHandle<()>,
-    next_id: AtomicU64,
 }
 
 impl Drop for SyncSession {
@@ -494,9 +646,29 @@ impl SyncSession {
         me: User,
         repaint: Repaint,
     ) -> Self {
-        Self::start_with_backoff(
+        Self::start_with_rich_and_backoff(
             runtime,
             client,
+            Arc::new(FakeRichClient::default()),
+            token,
+            me,
+            repaint,
+            BackoffConfig::default(),
+        )
+    }
+
+    pub fn start_with_rich(
+        runtime: &Handle,
+        client: Arc<dyn V1Client>,
+        rich: Arc<dyn RichChatClient>,
+        token: String,
+        me: User,
+        repaint: Repaint,
+    ) -> Self {
+        Self::start_with_rich_and_backoff(
+            runtime,
+            client,
+            rich,
             token,
             me,
             repaint,
@@ -512,10 +684,31 @@ impl SyncSession {
         repaint: Repaint,
         backoff: BackoffConfig,
     ) -> Self {
+        Self::start_with_rich_and_backoff(
+            runtime,
+            client,
+            Arc::new(FakeRichClient::default()),
+            token,
+            me,
+            repaint,
+            backoff,
+        )
+    }
+
+    pub fn start_with_rich_and_backoff(
+        runtime: &Handle,
+        client: Arc<dyn V1Client>,
+        rich: Arc<dyn RichChatClient>,
+        token: String,
+        me: User,
+        repaint: Repaint,
+        backoff: BackoffConfig,
+    ) -> Self {
         let store = Arc::new(Mutex::new(ChatStore::new(me)));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let task = runtime.spawn(run_sync_loop(
             client,
+            rich,
             token,
             store.clone(),
             cmd_rx,
@@ -526,7 +719,6 @@ impl SyncSession {
             store,
             cmd_tx,
             task,
-            next_id: AtomicU64::new(1),
         }
     }
 
@@ -534,40 +726,53 @@ impl SyncSession {
         self.store.lock().unwrap().clone()
     }
 
+    pub fn clear_notice(&self) {
+        self.store.lock().unwrap().notice = None;
+    }
+
     pub fn send(&self, conversation_id: &str, body: &str) -> Option<String> {
+        self.send_rich(conversation_id, body, None, Vec::new())
+    }
+
+    pub fn send_rich(
+        &self,
+        conversation_id: &str,
+        body: &str,
+        reply_to_id: Option<String>,
+        mentions: Vec<String>,
+    ) -> Option<String> {
         let body = body.trim();
         if body.is_empty() {
             return None;
         }
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let client_id = format!("c-{nanos}-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.store.lock().unwrap().enqueue_pending(
+        let client_id = Uuid::new_v4().to_string();
+        let mut request = SendMessage::new(&client_id, body);
+        request.reply_to_id = reply_to_id.clone();
+        request.mentions = mentions.clone();
+        self.store.lock().unwrap().enqueue_pending_rich(
             conversation_id,
             client_id.clone(),
             body.to_owned(),
+            reply_to_id,
+            mentions,
         );
         let _ = self.cmd_tx.send(SyncCommand::Send {
             conversation_id: conversation_id.to_owned(),
-            client_id: client_id.clone(),
-            body: body.to_owned(),
+            request,
         });
         Some(client_id)
     }
 
     pub fn retry(&self, conversation_id: &str, client_id: &str) {
-        let body = self
+        let request = self
             .store
             .lock()
             .unwrap()
             .retry_failed(conversation_id, client_id);
-        if let Some(body) = body {
+        if let Some(request) = request {
             let _ = self.cmd_tx.send(SyncCommand::Send {
                 conversation_id: conversation_id.to_owned(),
-                client_id: client_id.to_owned(),
-                body,
+                request,
             });
         }
     }
@@ -587,6 +792,39 @@ impl SyncSession {
         let _ = self.cmd_tx.send(SyncCommand::MarkRead {
             conversation_id: conversation_id.to_owned(),
             seq,
+        });
+    }
+
+    pub fn toggle_reaction(&self, conversation_id: &str, message_id: &str, emoji: &str) {
+        let add = {
+            let mut st = self.store.lock().unwrap();
+            let currently_mine = st
+                .conversations
+                .get(conversation_id)
+                .and_then(|c| c.messages.iter().find(|m| m.id == message_id))
+                .is_some_and(|m| m.reactions.iter().any(|r| r.emoji == emoji && r.mine));
+            let add = !currently_mine;
+            st.apply_reaction(conversation_id, message_id, emoji, add, true);
+            add
+        };
+        let _ = self.cmd_tx.send(SyncCommand::ToggleReaction {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+            emoji: emoji.to_owned(),
+            add,
+        });
+    }
+
+    pub fn set_pin(&self, conversation_id: &str, message_id: &str, pin: bool) {
+        {
+            let mut st = self.store.lock().unwrap();
+            st.notice = None;
+            st.apply_pin(conversation_id, message_id, pin);
+        }
+        let _ = self.cmd_tx.send(SyncCommand::SetPin {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+            pin,
         });
     }
 
@@ -666,11 +904,10 @@ async fn send_one(
     token: &str,
     store: &Arc<Mutex<ChatStore>>,
     conversation_id: &str,
-    client_id: &str,
-    body: &str,
+    req: SendMessage,
     repaint: &Repaint,
 ) {
-    let req = SendMessage::new(client_id, body);
+    let client_id = req.client_id.clone();
     match client.send_message(token, conversation_id, req).await {
         Ok(msg) => {
             store
@@ -683,7 +920,7 @@ async fn send_one(
             store
                 .lock()
                 .unwrap()
-                .mark_send_failed(conversation_id, client_id, e.code);
+                .mark_send_failed(conversation_id, &client_id, e.code);
             repaint();
         }
     }
@@ -778,6 +1015,7 @@ async fn handle_server_event(
 
 async fn run_sync_loop(
     client: Arc<dyn V1Client>,
+    rich: Arc<dyn RichChatClient>,
     token: String,
     store: Arc<Mutex<ChatStore>>,
     mut cmd_rx: mpsc::UnboundedReceiver<SyncCommand>,
@@ -943,11 +1181,8 @@ async fn run_sync_loop(
 
                 // Step 5: Flush pending outbox in FIFO order.
                 let outbox = store.lock().unwrap().pending_outbox();
-                for (conv_id, client_id, body) in outbox {
-                    send_one(
-                        &client, &token, &store, &conv_id, &client_id, &body, &repaint,
-                    )
-                    .await;
+                for (conv_id, req) in outbox {
+                    send_one(&client, &token, &store, &conv_id, req, &repaint).await;
                 }
 
                 if ws_closed {
@@ -983,20 +1218,61 @@ async fn run_sync_loop(
                         }
                         cmd = cmd_rx.recv() => {
                             match cmd {
-                                Some(SyncCommand::Send { conversation_id, client_id, body }) => {
+                                Some(SyncCommand::Send { conversation_id, request }) => {
                                     send_one(
                                         &client,
                                         &token,
                                         &store,
                                         &conversation_id,
-                                        &client_id,
-                                        &body,
+                                        request,
                                         &repaint,
                                     ).await;
                                 }
                                 Some(SyncCommand::MarkRead { conversation_id, seq }) => {
                                     if let Err(e) = client.read(&token, &conversation_id, ReadCursor { seq }).await {
                                         log::warn!("mark_read failed: {}", e.code);
+                                    }
+                                }
+                                Some(SyncCommand::ToggleReaction {
+                                    conversation_id,
+                                    message_id,
+                                    emoji,
+                                    add,
+                                }) => {
+                                    let res = if add {
+                                        rich.add_reaction(&token, &message_id, &emoji).await
+                                    } else {
+                                        rich.remove_reaction(&token, &message_id, &emoji).await
+                                    };
+                                    if let Err(e) = res {
+                                        log::warn!("reaction toggle failed: {}", e.code);
+                                        let mut st = store.lock().unwrap();
+                                        st.apply_reaction(&conversation_id, &message_id, &emoji, !add, true);
+                                        repaint();
+                                    }
+                                }
+                                Some(SyncCommand::SetPin {
+                                    conversation_id,
+                                    message_id,
+                                    pin,
+                                }) => {
+                                    let res = if pin {
+                                        rich.pin_message(&token, &conversation_id, &message_id).await
+                                    } else {
+                                        rich.unpin_message(&token, &conversation_id, &message_id).await
+                                    };
+                                    if let Err(e) = res {
+                                        log::warn!("pin update failed: {}", e.code);
+                                        let mut st = store.lock().unwrap();
+                                        st.apply_pin(&conversation_id, &message_id, !pin);
+                                        if e.code == codes::LIMIT_REACHED {
+                                            st.notice = Some(
+                                                "Đã đạt giới hạn 20 tin nhắn ghim. Hãy bỏ ghim một tin nhắn trước.".into(),
+                                            );
+                                        } else {
+                                            st.notice = Some("Không thể cập nhật ghim tin nhắn.".into());
+                                        }
+                                        repaint();
                                     }
                                 }
                                 Some(SyncCommand::ConversationCreated) => {
@@ -1362,25 +1638,137 @@ mod tests {
             PendingState::Failed { .. }
         ));
 
-        let body = store.retry_failed(&conv_id, "retry-1").unwrap();
+        let req = store.retry_failed(&conv_id, "retry-1").unwrap();
         assert_eq!(
             store.conversations[&conv_id].pending[0].state,
             PendingState::Pending
         );
 
         let sent = fake
-            .send_message(&an.token, &conv_id, SendMessage::new("retry-1", &body))
+            .send_message(&an.token, &conv_id, req.clone())
             .await
             .unwrap();
         // Sending again with the same client_id is idempotent.
-        let sent_again = fake
-            .send_message(&an.token, &conv_id, SendMessage::new("retry-1", &body))
-            .await
-            .unwrap();
+        let sent_again = fake.send_message(&an.token, &conv_id, req).await.unwrap();
         assert_eq!(sent.id, sent_again.id);
 
         store.mark_send_succeeded(&conv_id, sent);
         assert!(store.conversations[&conv_id].pending.is_empty());
         assert_eq!(store.conversations[&conv_id].messages.len(), 1);
+    }
+
+    #[test]
+    fn reactions_toggle_and_quote_deletion_updates_replies() {
+        let me = User {
+            id: "u1".into(),
+            display_name: "An".into(),
+            email: "an@example.test".into(),
+            is_admin: false,
+        };
+        let mut store = ChatStore::new(me.clone());
+        let summary = ConversationSummary {
+            id: "c1".into(),
+            kind: ConversationKind::Direct,
+            title: None,
+            member_count: 2,
+            last_seq: 0,
+            read_seq: 0,
+            last_message: None,
+            muted: false,
+        };
+        store.apply_conversation_list(vec![summary]);
+        let msg1 = Message {
+            id: "m1".into(),
+            conversation_id: "c1".into(),
+            seq: 1,
+            client_id: "cid-1".into(),
+            author: vietmeet_client::v1::UserRef {
+                id: "u1".into(),
+                display_name: "An".into(),
+            },
+            body: "Họp lúc 9 giờ?".into(),
+            reply_to: None,
+            thread_root_id: None,
+            mentions: vec![],
+            reactions: vec![],
+            pinned: false,
+            attachments: vec![],
+            announcement_headline: None,
+            replies_locked: false,
+            edited_at: None,
+            deleted: false,
+            created_at: "2026-12-16T09:00:00Z".into(),
+        };
+        let msg2 = Message {
+            id: "m2".into(),
+            conversation_id: "c1".into(),
+            seq: 2,
+            client_id: "cid-2".into(),
+            author: vietmeet_client::v1::UserRef {
+                id: "u2".into(),
+                display_name: "Linh".into(),
+            },
+            body: "Đồng ý".into(),
+            reply_to: Some(MessageQuote {
+                message_id: "m1".into(),
+                author: msg1.author.clone(),
+                excerpt: "Họp lúc 9 giờ?".into(),
+                deleted: false,
+            }),
+            thread_root_id: None,
+            mentions: vec![],
+            reactions: vec![],
+            pinned: false,
+            attachments: vec![],
+            announcement_headline: None,
+            replies_locked: false,
+            edited_at: None,
+            deleted: false,
+            created_at: "2026-12-16T09:01:00Z".into(),
+        };
+        store.apply_live_event(
+            "c1",
+            1,
+            ConversationEvent::MessageCreated {
+                message: Box::new(msg1),
+            },
+        );
+        store.apply_live_event(
+            "c1",
+            2,
+            ConversationEvent::MessageCreated {
+                message: Box::new(msg2),
+            },
+        );
+
+        // Two members react 👍 then current user removes it.
+        store.apply_reaction("c1", "m1", "👍", true, true);
+        store.apply_reaction("c1", "m1", "👍", true, false);
+        assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 2);
+        assert!(store.conversations["c1"].messages[0].reactions[0].mine);
+        store.apply_reaction("c1", "m1", "👍", false, true);
+        assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 1);
+        assert!(!store.conversations["c1"].messages[0].reactions[0].mine);
+
+        // Pin then delete original message clears pin, reactions, and marks quote deleted.
+        store.apply_pin("c1", "m1", true);
+        assert_eq!(store.conversations["c1"].pinned_messages().len(), 1);
+        store.apply_live_event(
+            "c1",
+            3,
+            ConversationEvent::MessageDeleted {
+                message_id: "m1".into(),
+            },
+        );
+        assert!(store.conversations["c1"].messages[0].deleted);
+        assert!(!store.conversations["c1"].messages[0].pinned);
+        assert!(store.conversations["c1"].messages[0].reactions.is_empty());
+        assert!(
+            store.conversations["c1"].messages[1]
+                .reply_to
+                .as_ref()
+                .unwrap()
+                .deleted
+        );
     }
 }

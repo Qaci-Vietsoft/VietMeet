@@ -255,6 +255,12 @@ impl App {
                 }
 
                 if let Some((id, last_seq)) = picked {
+                    if self.selected_conversation.as_deref() != Some(id.as_str()) {
+                        self.replying_to = None;
+                        self.reaction_picker_for = None;
+                        self.show_pins = false;
+                        self.mention_selection = 0;
+                    }
                     self.selected_conversation = Some(id.clone());
                     if last_seq > 0
                         && let Some(sync) = &self.sync
