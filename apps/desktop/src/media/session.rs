@@ -42,6 +42,15 @@ pub enum Status {
     Closed,
 }
 
+/// How my own connection is doing (LiveKit connection quality).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
+    #[default]
+    Good,
+    /// Video may pause to keep audio.
+    Poor,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Peer {
     pub id: String,
@@ -73,6 +82,7 @@ pub struct View {
     pub sharing: bool,
     /// The server took away the right to share the screen (role changed).
     pub share_denied: bool,
+    pub quality: Quality,
     pub notice: Option<String>,
 }
 
@@ -172,6 +182,9 @@ struct Local {
 fn options(source: TrackSource) -> TrackPublishOptions {
     TrackPublishOptions {
         source,
+        // The camera goes out in three layers so each receiver (and a weak link) gets one that
+        // fits; the screen has a single layer (see `start_share`).
+        simulcast: true,
         ..Default::default()
     }
 }
@@ -453,6 +466,10 @@ async fn run(
     repaint: Repaint,
 ) {
     let mut options = RoomOptions::default();
+    // Weak networks: receive only the layers that are shown, and stop sending layers nobody
+    // watches (design.md §3.8, M10).
+    options.adaptive_stream = true;
+    options.dynacast = true;
     options.join_retries = 1;
     options.connect_timeout = Duration::from_secs(10);
     let cancelled = AtomicBool::new(false);
@@ -550,6 +567,15 @@ async fn run(
                     log::info!("released a track of {}", participant.name());
                     slots.remove(sid.as_str());
                     meters.remove(sid.as_str());
+                }
+                Some(RoomEvent::ConnectionQualityChanged { quality, participant }) => {
+                    if matches!(participant, Participant::Local(_)) {
+                        use livekit::prelude::ConnectionQuality;
+                        view.lock().unwrap().quality = match quality {
+                            ConnectionQuality::Poor | ConnectionQuality::Lost => Quality::Poor,
+                            _ => Quality::Good,
+                        };
+                    }
                 }
                 Some(RoomEvent::ParticipantPermissionChanged { participant, permission }) => {
                     if matches!(participant, Participant::Local(_))

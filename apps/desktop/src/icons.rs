@@ -28,6 +28,12 @@ pub enum Icon {
     Plus,
     Sidebar,
     Refresh,
+    Hand,
+    Smile,
+    Layout,
+    Download,
+    Check,
+    Pin,
 }
 
 /// Paint `icon` centred in `rect` (drawn on a 24×24 grid).
@@ -242,6 +248,55 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 (18.5, 8.0),
             ]);
             line(&[(15.0, 8.0), (19.0, 8.0), (19.0, 4.0)]);
+        }
+        Icon::Hand => {
+            // Palm with four fingers and a thumb.
+            line(&[(8.0, 12.0), (8.0, 5.5)]);
+            line(&[(11.0, 11.0), (11.0, 4.0)]);
+            line(&[(14.0, 11.0), (14.0, 5.0)]);
+            line(&[(17.0, 12.0), (17.0, 7.5)]);
+            line(&[
+                (8.0, 12.0),
+                (5.5, 10.0),
+                (4.5, 11.5),
+                (8.0, 16.5),
+                (10.5, 20.0),
+                (15.0, 20.0),
+                (17.5, 17.0),
+                (17.0, 12.0),
+            ]);
+        }
+        Icon::Smile => {
+            painter.circle_stroke(p(12.0, 12.0), 8.5 * s, stroke);
+            painter.circle_filled(p(9.0, 10.0), 1.2 * s, stroke.color);
+            painter.circle_filled(p(15.0, 10.0), 1.2 * s, stroke.color);
+            line(&[(8.0, 14.5), (10.0, 16.5), (14.0, 16.5), (16.0, 14.5)]);
+        }
+        Icon::Layout => {
+            boxed(3.5, 4.5, 7.5, 7.0, 1.5);
+            boxed(13.0, 4.5, 7.5, 7.0, 1.5);
+            boxed(3.5, 14.0, 7.5, 5.5, 1.5);
+            boxed(13.0, 14.0, 7.5, 5.5, 1.5);
+        }
+        Icon::Download => {
+            line(&[(12.0, 4.0), (12.0, 15.0)]);
+            line(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
+            line(&[(5.0, 19.5), (19.0, 19.5)]);
+        }
+        Icon::Check => {
+            line(&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)]);
+        }
+        Icon::Pin => {
+            line(&[
+                (9.0, 4.0),
+                (15.0, 4.0),
+                (14.0, 10.0),
+                (17.0, 13.0),
+                (7.0, 13.0),
+                (10.0, 10.0),
+                (9.0, 4.0),
+            ]);
+            line(&[(12.0, 13.0), (12.0, 20.0)]);
         }
     }
 }

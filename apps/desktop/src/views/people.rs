@@ -1,10 +1,10 @@
-//! M9 room surfaces: the guest's waiting screen, the organizer's lobby requests, the
-//! participant panel with roles.
-use eframe::egui::{self, RichText, Sense, Ui, vec2};
+//! M9/M10 room surfaces: the guest's waiting screen, the organizer's lobby requests, the
+//! participant panel (roles, raised hands, attendance) and the floating reactions.
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
 use crate::app::App;
 use crate::fonts::{font_bold, font_medium};
-use crate::icons::Icon;
+use crate::icons::{self, Icon};
 use crate::room::{self, ParticipantState, Role, RoomParticipant};
 use crate::theme::{Tokens, ds};
 use crate::widgets::{
@@ -150,7 +150,7 @@ impl App {
         self.ime.reset();
     }
 
-    /// The participant panel: lobby and people with roles.
+    /// The participant panel: raised hands, lobby, people with roles.
     pub(crate) fn people_panel(&mut self, ui: &mut Ui) {
         let t = Tokens::of(ui);
         let mine = self.my_role();
@@ -158,6 +158,7 @@ impl App {
         let own_id = self.participant_id.clone();
         let list = self.room.participants.clone();
         let present = room::present(&list);
+        let queue = room::hand_queue(&list);
         let waiting = room::waiting(&list);
 
         ui.horizontal(|ui| {
@@ -176,6 +177,9 @@ impl App {
         if let Some(error) = self.room.error {
             banner(ui, Tone::Error, error);
         }
+        if let Some(note) = &self.room.export_note {
+            banner(ui, Tone::Info, note);
+        }
 
         let mut act: Option<PeopleAction> = None;
         egui::ScrollArea::vertical()
@@ -184,7 +188,7 @@ impl App {
                 if manage && !waiting.is_empty() {
                     section(ui, &format!("Đang chờ vào ({})", waiting.len()));
                     for p in &waiting {
-                        row(ui, p, false, |ui| {
+                        row(ui, p, false, None, |ui| {
                             if primary_button(ui, "Cho vào", 88.0).clicked() {
                                 act = Some(PeopleAction::Admit(p.id.clone()));
                             }
@@ -194,10 +198,20 @@ impl App {
                         });
                     }
                 }
+                if !queue.is_empty() {
+                    section(ui, &format!("Giơ tay ({})", queue.len()));
+                    for (index, p) in queue.iter().enumerate() {
+                        row(ui, p, p.id == own_id, Some(index + 1), |ui| {
+                            if manage && secondary_button(ui, "Hạ tay", 88.0).clicked() {
+                                act = Some(PeopleAction::LowerHand(p.id.clone()));
+                            }
+                        });
+                    }
+                }
                 section(ui, "Trong cuộc họp");
                 for p in &present {
                     let me = p.id == own_id;
-                    row(ui, p, me, |ui| {
+                    row(ui, p, me, None, |ui| {
                         if me {
                             return;
                         }
@@ -224,13 +238,63 @@ impl App {
                         }
                     });
                 }
+                if manage {
+                    ui.add_space(ds::GAP_COMPACT);
+                    let label = if self.room.exporting {
+                        "Đang xuất…"
+                    } else {
+                        "Xuất điểm danh (CSV)"
+                    };
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                        icons::paint(ui.painter(), rect, Icon::Download, t.heading);
+                        if secondary_button(ui, label, 200.0).clicked() {
+                            act = Some(PeopleAction::Export);
+                        }
+                    });
+                }
             });
         match act {
             Some(PeopleAction::Admit(id)) => self.admit(id),
             Some(PeopleAction::Deny(id)) => self.deny(id),
+            Some(PeopleAction::LowerHand(id)) => self.lower_hand(id),
             Some(PeopleAction::Role(id, role)) => self.change_role(id, role),
             Some(PeopleAction::Remove(id)) => self.remove_participant(id),
+            Some(PeopleAction::Export) => self.export_attendance(),
             None => {}
+        }
+    }
+
+    /// Reactions rise from the bottom of the stage and fade.
+    pub(crate) fn paint_reactions(&self, ui: &Ui, area: Rect) {
+        let now = std::time::Instant::now();
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("meeting_reactions"),
+        ));
+        for f in &self.room.floating {
+            let age =
+                now.duration_since(f.at).as_secs_f32() / room::REACTION_LIFETIME.as_secs_f32();
+            if !(0.0..1.0).contains(&age) {
+                continue;
+            }
+            let x = area.left() + 40.0 + f.lane * (area.width() - 120.0).max(0.0);
+            let y = area.bottom() - 40.0 - age * (area.height() * 0.7);
+            let alpha = if age > 0.7 { (1.0 - age) / 0.3 } else { 1.0 };
+            painter.text(
+                pos2(x, y),
+                Align2::CENTER_CENTER,
+                &f.emoji,
+                font_medium(34.0),
+                Color32::WHITE.gamma_multiply(alpha),
+            );
+            painter.text(
+                pos2(x, y + 26.0),
+                Align2::CENTER_CENTER,
+                &f.name,
+                font_medium(ds::TEXT_BADGE),
+                Color32::WHITE.gamma_multiply(alpha),
+            );
         }
     }
 }
@@ -238,8 +302,10 @@ impl App {
 enum PeopleAction {
     Admit(String),
     Deny(String),
+    LowerHand(String),
     Role(String, Role),
     Remove(String),
+    Export,
 }
 
 fn section(ui: &mut Ui, title: &str) {
@@ -253,7 +319,13 @@ fn section(ui: &mut Ui, title: &str) {
 }
 
 /// Avatar, name, role line and the actions the caller adds on the right/below.
-fn row(ui: &mut Ui, person: &RoomParticipant, me: bool, actions: impl FnOnce(&mut Ui)) {
+fn row(
+    ui: &mut Ui,
+    person: &RoomParticipant,
+    me: bool,
+    queue_position: Option<usize>,
+    actions: impl FnOnce(&mut Ui),
+) {
     let t = Tokens::of(ui);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -273,7 +345,18 @@ fn row(ui: &mut Ui, person: &RoomParticipant, me: bool, actions: impl FnOnce(&mu
                 (ui.available_width() - 28.0).max(60.0),
             );
             ui.horizontal(|ui| {
+                if let Some(n) = queue_position {
+                    ui.label(
+                        RichText::new(format!("{n}."))
+                            .font(font_bold(ds::TEXT_SMALL))
+                            .color(t.primary),
+                    );
+                }
                 ui.add(egui::Label::new(galley));
+                if person.hand_raised_at.is_some() {
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    icons::paint(ui.painter(), rect, Icon::Hand, t.wait_fg);
+                }
             });
             if person.state == ParticipantState::Admitted {
                 ui.label(

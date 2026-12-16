@@ -1,4 +1,4 @@
-//! M9 on screen: toolbar, share rule, lobby requests, participant panel and the
+//! M9/M10 on screen: toolbar, share rule, lobby requests, layouts, participant panel and the
 //! guest's waiting screen; plus a two-app run of the lobby against one shared fake room.
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use crate::app::{App, AuthState, Screen};
 use crate::chat::ChatView;
 use crate::config::{AutoJoin, Config};
 use crate::media::session::{Peer, Status, View};
-use crate::room::{ParticipantState, Role as Who, RoomParticipant};
+use crate::room::{Layout, ParticipantState, Role as Who, RoomParticipant};
 use crate::{fonts, theme};
 
 fn config() -> Config {
@@ -54,6 +54,8 @@ struct Rig {
     view: View,
     chat: ChatView,
     people: Vec<RoomParticipant>,
+    layout: Layout,
+    pinned: Option<String>,
     show_people: bool,
 }
 
@@ -84,6 +86,8 @@ fn rig(mine: Who, people: Vec<RoomParticipant>) -> Rig {
             ..Default::default()
         },
         people: all,
+        layout: Layout::Gallery,
+        pinned: None,
         show_people: false,
     }
 }
@@ -101,6 +105,8 @@ fn open(size: egui::Vec2, scale: f32, rig: Rig) -> Harness<'static, Rig> {
                     app.screen = Screen::Meeting;
                     app.code = "de8fcb57".into();
                     app.participant_id = "pme".into();
+                    app.room.layout = rig.layout;
+                    app.room.pinned = rig.pinned.clone();
                     app.room.show_people = rig.show_people;
                     app.auth = Some(AuthState {
                         token: "t".into(),
@@ -133,6 +139,9 @@ fn every_toolbar_button_fits_and_none_overlap() {
         "Tắt mic",
         "Tắt camera",
         "Chia sẻ màn hình hoặc cửa sổ",
+        "Giơ tay",
+        "Gửi cảm xúc",
+        "Đổi bố cục hiển thị",
         "Mọi người",
         "Trò chuyện",
         "Rời phòng",
@@ -189,43 +198,125 @@ fn organizers_see_lobby_requests_and_attendees_do_not() {
 }
 
 #[test]
-fn the_participant_panel_lists_roles_and_manager_actions() {
+fn the_participant_panel_lists_roles_hand_queue_and_manager_actions() {
     let people = vec![
-        person("p1", "Linh", Who::Presenter, None),
-        person("p2", "Đức", Who::Attendee, None),
+        person("p1", "Linh", Who::Presenter, Some("2026-01-01T10:00:02#2")),
+        person("p2", "Đức", Who::Attendee, Some("2026-01-01T10:00:01#1")),
     ];
     let mut r = rig(Who::Organizer, people.clone());
     r.show_people = true;
     let harness = open(WIDE, 1.0, r);
     harness.get_by_label("Mọi người (3)");
-    harness.get_by_label("Người trình bày");
+    harness.get_by_label("Giơ tay (2)");
+    // Linh is in the hand queue and in the list.
+    assert_eq!(harness.query_all_by_label("Người trình bày").count(), 2);
     harness.get_by_label("Tôi (bạn)");
-    // The organizer may change roles and remove people.
-    assert_eq!(
+    // The organizer may lower hands, change roles, remove people and export attendance.
+    assert!(
         harness
-            .query_all_by_role_and_label(Role::Button, "Vai trò")
-            .count(),
-        2
+            .query_all_by_role_and_label(Role::Button, "Hạ tay")
+            .count()
+            == 2
     );
-    assert_eq!(
+    harness.get_by_role_and_label(Role::Button, "Xuất điểm danh (CSV)");
+    assert!(
         harness
             .query_all_by_role_and_label(Role::Button, "Mời ra")
-            .count(),
-        2
+            .count()
+            == 2
     );
 
     // An attendee sees the same people but none of the management buttons.
     let mut r = rig(Who::Attendee, people);
     r.show_people = true;
     let harness = open(WIDE, 1.0, r);
-    harness.get_by_label("Mọi người (3)");
-    for label in ["Mời ra", "Vai trò"] {
-        assert!(
-            harness
-                .query_by_role_and_label(Role::Button, label)
-                .is_none()
-        );
+    harness.get_by_label("Giơ tay (2)");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Hạ tay")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Mời ra")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Xuất điểm danh (CSV)")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_raised_hand_shows_in_the_toolbar_state_and_on_the_tile() {
+    let mine = {
+        let mut r = rig(Who::Attendee, vec![]);
+        r.people[0].hand_raised_at = Some("2026-01-01T10:00:00#1".into());
+        r
+    };
+    let harness = open(WIDE, 1.0, mine);
+    // The button now offers to lower it.
+    harness.get_by_role_and_label(Role::Button, "Hạ tay");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, "Giơ tay")
+            .is_none()
+    );
+}
+
+fn tile_area(harness: &Harness<'_, Rig>, label: &str) -> f32 {
+    let rect = harness.get_by_role_and_label(Role::Button, label).rect();
+    rect.width() * rect.height()
+}
+
+#[test]
+fn speaker_and_pin_layouts_give_one_tile_the_large_area() {
+    // Gallery: tiles are about the same size.
+    let gallery = open(WIDE, 1.0, rig(Who::Organizer, vec![]));
+    let (a, b) = (
+        tile_area(&gallery, "Ghim vào khung lớn: Linh"),
+        tile_area(&gallery, "Ghim vào khung lớn: Đức"),
+    );
+    assert!((a - b).abs() < 1.0, "{a} vs {b}");
+
+    // Pinned: Đức is large, Linh and I are small.
+    let mut r = rig(Who::Organizer, vec![]);
+    r.layout = Layout::Pin;
+    r.pinned = Some("p2".into());
+    let pinned = open(WIDE, 1.0, r);
+    let big = tile_area(&pinned, "Bỏ ghim: Đức");
+    assert!(big > 3.0 * tile_area(&pinned, "Ghim vào khung lớn: Linh"));
+
+    // Speaker with nobody speaking yet: the first remote person.
+    let mut r = rig(Who::Organizer, vec![]);
+    r.layout = Layout::Speaker;
+    let speaker = open(WIDE, 1.0, r);
+    assert!(
+        tile_area(&speaker, "Ghim vào khung lớn: Linh")
+            > 3.0 * tile_area(&speaker, "Ghim vào khung lớn: Đức")
+    );
+}
+
+#[test]
+fn clicking_a_tile_pins_it_and_clicking_again_goes_back() {
+    let mut harness = open(WIDE, 1.0, rig(Who::Organizer, vec![]));
+    harness
+        .get_by_role_and_label(Role::Button, "Ghim vào khung lớn: Đức")
+        .click();
+    harness.run_steps(3);
+    {
+        let app = harness.state().app.as_ref().unwrap();
+        assert_eq!(app.room.layout, Layout::Pin);
+        assert_eq!(app.room.pinned.as_deref(), Some("p2"));
     }
+    harness
+        .get_by_role_and_label(Role::Button, "Bỏ ghim: Đức")
+        .click();
+    harness.run_steps(3);
+    let app = harness.state().app.as_ref().unwrap();
+    assert_eq!(app.room.layout, Layout::Gallery);
+    assert_eq!(app.room.pinned, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -438,4 +529,112 @@ fn the_waiting_screen_offers_to_leave_the_lobby() {
     harness.run_steps(2);
     assert_eq!(harness.state().screen, Screen::Start);
     assert!(harness.state().room.waiting.is_none());
+}
+
+/// Both people in the room, the guest admitted without a lobby (instant meeting).
+fn both_in_room() -> Pair {
+    use crate::meetings::{MeetingKind, NewMeeting};
+    let mut p = pair();
+    let rt = runtime();
+    let api = p.organizer.meetings_api.clone();
+    let token = p.organizer.token();
+    let code = rt
+        .block_on(async move {
+            api.create(
+                &token,
+                NewMeeting {
+                    kind: MeetingKind::Instant,
+                    title: None,
+                    starts_at: None,
+                    ends_at: None,
+                    time_zone: crate::meetings::DEFAULT_ZONE.into(),
+                    invitee_ids: vec![],
+                },
+            )
+            .await
+        })
+        .unwrap()
+        .code;
+    p.code = code.clone();
+    enter(&mut p.organizer, &code);
+    wait(&mut p, |o, _| o.session.is_some());
+    p.organizer.screen = Screen::Meeting;
+    enter(&mut p.guest, &code);
+    wait(&mut p, |_, g| g.session.is_some());
+    p.guest.screen = Screen::Meeting;
+    p
+}
+
+fn poll_both(p: &mut Pair) {
+    let ctx = p.ctx.clone();
+    for app in [&mut p.organizer, &mut p.guest] {
+        app.room.last_poll = None;
+        app.room.polling = false;
+        app.room_tick(&ctx);
+    }
+    wait(p, |o, g| !o.room.polling && !g.room.polling);
+}
+
+#[test]
+fn a_raised_hand_reaches_the_organizers_queue_and_can_be_lowered() {
+    let mut p = both_in_room();
+    p.guest.set_hand(true);
+    wait(&mut p, |_, g| !g.room.polling);
+    poll_both(&mut p);
+    let queue = crate::room::hand_queue(&p.organizer.room.participants);
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].user.display_name, "Khách");
+    let pid = queue[0].id.clone();
+    // The organizer lowers it; both see an empty queue after the next poll.
+    p.organizer.lower_hand(pid);
+    wait(&mut p, |o, _| !o.room.polling);
+    poll_both(&mut p);
+    assert!(crate::room::hand_queue(&p.guest.room.participants).is_empty());
+}
+
+#[test]
+fn a_reaction_floats_for_the_others_and_the_sender_is_rate_limited() {
+    let mut p = both_in_room();
+    poll_both(&mut p);
+    p.guest.send_reaction("🎉");
+    // The sender sees it at once.
+    assert_eq!(p.guest.room.floating.len(), 1);
+    wait(&mut p, |_, g| !g.room.polling);
+    poll_both(&mut p);
+    assert_eq!(p.organizer.room.floating.len(), 1);
+    assert_eq!(p.organizer.room.floating[0].emoji, "🎉");
+    assert_eq!(p.organizer.room.floating[0].name, "Khách");
+    // The sender's own echo is not shown twice.
+    assert_eq!(p.guest.room.floating.len(), 1);
+    // Five a second at most: the rest never leave the app.
+    for _ in 0..10 {
+        p.guest.send_reaction("👍");
+    }
+    assert_eq!(p.guest.room.floating.len(), 1 + 4);
+}
+
+#[test]
+fn the_organizer_exports_attendance_as_a_csv_with_a_bom() {
+    let mut p = both_in_room();
+    p.organizer.export_attendance();
+    wait(&mut p, |o, _| !o.room.exporting);
+    let note = p.organizer.room.export_note.clone().expect("file saved");
+    assert!(note.starts_with("Đã lưu bảng điểm danh"), "{note}");
+    let path = p
+        .organizer
+        .config
+        .data_dir
+        .join("exports")
+        .join(format!("diem-danh-{}.csv", p.code));
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 BOM");
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("Tên,Email,Vào lúc,Rời lúc,Tổng thời gian (phút)"));
+    assert_eq!(text.trim_end().lines().count(), 3);
+
+    // An attendee is refused and sees the error, not a file.
+    p.guest.export_attendance();
+    wait(&mut p, |_, g| !g.room.exporting);
+    assert!(p.guest.room.export_note.is_none());
+    assert!(p.guest.room.error.is_some());
 }

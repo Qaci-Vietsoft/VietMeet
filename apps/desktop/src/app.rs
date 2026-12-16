@@ -24,7 +24,8 @@ use crate::media::{
 use crate::meetings::{FakeMeetings, MeetingDetail, MeetingsApi, PocMeetings};
 use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
 use crate::room::{
-    self, FakeRoom, JoinOutcome, LobbyStatus, PocRoom, Role, RoomApi, RoomSnapshot, RoomState,
+    self, FakeRoom, Floating, JoinOutcome, LobbyStatus, PocRoom, Role, RoomApi, RoomSnapshot,
+    RoomState,
 };
 use crate::search::{self, SearchState};
 use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
@@ -82,6 +83,8 @@ pub(crate) enum Msg {
     RoomPolled(Result<RoomSnapshot, ApiError>),
     /// A room action finished: its error, then the reloaded room.
     RoomActed(Option<ApiError>, Result<RoomSnapshot, ApiError>),
+    /// The attendance CSV, as the server sent it.
+    Attendance(Result<String, ApiError>),
     Devices(Devices),
     Sources(Vec<Source>),
     SignedIn(Result<V1Session, ApiError>),
@@ -1089,6 +1092,7 @@ impl App {
                     }
                     self.apply_room_snapshot(result);
                 }
+                Msg::Attendance(result) => self.apply_attendance(result),
                 Msg::Devices(devices) => {
                     self.loading_devices = false;
                     self.devices = devices;
@@ -1242,6 +1246,21 @@ impl App {
         self.room.supported = true;
         self.room.cursor = self.room.cursor.max(snapshot.cursor);
         self.room.participants = snapshot.participants;
+        let own = self.participant_id.clone();
+        let now = Instant::now();
+        for r in snapshot
+            .reactions
+            .into_iter()
+            .filter(|r| r.participant_id != own)
+        {
+            let lane = (r.seq % 7) as f32 / 7.0;
+            self.room.floating.push(Floating {
+                emoji: r.emoji,
+                name: r.name,
+                at: now,
+                lane,
+            });
+        }
         let Some(role) = self.my_role() else { return };
         let removed = self.auth.as_ref().is_some_and(|a| {
             self.room
@@ -1288,7 +1307,12 @@ impl App {
                 }
             }
             Screen::Meeting if self.auth.is_some() && self.room.supported => {
-                ctx.request_repaint_after(room::POLL_EVERY);
+                self.room.expire(Instant::now());
+                ctx.request_repaint_after(if self.room.floating.is_empty() {
+                    room::POLL_EVERY
+                } else {
+                    Duration::from_millis(50)
+                });
                 if due && !self.room.polling {
                     self.room.polling = true;
                     self.room.last_poll = Some(Instant::now());
@@ -1344,6 +1368,64 @@ impl App {
 
     pub fn remove_participant(&mut self, participant_id: String) {
         self.room_act(move |api, t, c| async move { api.remove(&t, &c, &participant_id).await });
+    }
+
+    pub fn set_hand(&mut self, raised: bool) {
+        self.room_act(move |api, t, c| async move { api.set_hand(&t, &c, raised).await });
+    }
+
+    pub fn lower_hand(&mut self, participant_id: String) {
+        self.room_act(
+            move |api, t, c| async move { api.lower_hand(&t, &c, &participant_id).await },
+        );
+    }
+
+    /// Show my reaction at once and tell the server (5 a second at most).
+    pub fn send_reaction(&mut self, emoji: &str) {
+        if !room::may_send_reaction(&mut self.room.recent_sends, Instant::now()) {
+            return;
+        }
+        let name = self.settings.name.trim().to_owned();
+        self.room.floating.push(Floating {
+            emoji: emoji.to_owned(),
+            name,
+            at: Instant::now(),
+            lane: (self.room.floating.len() % 7) as f32 / 7.0,
+        });
+        let emoji = emoji.to_owned();
+        self.room_act(move |api, t, c| async move { api.react(&t, &c, &emoji).await });
+    }
+
+    pub fn export_attendance(&mut self) {
+        if self.room.exporting {
+            return;
+        }
+        self.room.exporting = true;
+        self.room.export_note = None;
+        let (api, token, code) = (self.room_api.clone(), self.token(), self.code.clone());
+        self.spawn(async move { Msg::Attendance(api.attendance_csv(&token, &code).await) });
+    }
+
+    fn apply_attendance(&mut self, result: Result<String, ApiError>) {
+        self.room.exporting = false;
+        let csv = match result {
+            Ok(csv) => csv,
+            Err(e) => {
+                self.room.error = Some(room::error_text(&e));
+                return;
+            }
+        };
+        let dir = self.config.data_dir.join("exports");
+        let path = dir.join(format!("diem-danh-{}.csv", self.code));
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, csv)) {
+            Ok(()) => {
+                self.room.export_note = Some(format!("Đã lưu bảng điểm danh: {}", path.display()));
+            }
+            Err(e) => {
+                log::warn!("could not save the attendance file: {e}");
+                self.room.error = Some("Không lưu được tệp điểm danh.");
+            }
+        }
     }
 
     /// Move between pre-join and meeting as the media connection changes.
