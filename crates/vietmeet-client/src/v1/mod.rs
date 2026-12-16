@@ -53,6 +53,25 @@ pub trait V1Client: Send + Sync {
     ) -> Result<Vec<Message>>;
     async fn send_message(&self, token: &str, id: &str, request: SendMessage) -> Result<Message>;
     async fn read(&self, token: &str, id: &str, request: ReadCursor) -> Result<()>;
+    /// `PUT /messages/{id}/reactions/{emoji}`: idempotent; `emoji` is one of [`REACTION_EMOJI`].
+    async fn react(&self, token: &str, message_id: &str, emoji: &str) -> Result<()>;
+    /// `DELETE /messages/{id}/reactions/{emoji}`: idempotent.
+    async fn unreact(&self, token: &str, message_id: &str, emoji: &str) -> Result<()>;
+    /// `PUT /messages/{id}/pin`: idempotent; `limit_reached` at [`MAX_PINS`].
+    async fn pin(&self, token: &str, message_id: &str) -> Result<()>;
+    /// `DELETE /messages/{id}/pin`: idempotent.
+    async fn unpin(&self, token: &str, message_id: &str) -> Result<()>;
+    /// `GET /conversations/{id}/pins`, most recently pinned first.
+    async fn pins(&self, token: &str, id: &str) -> Result<Vec<Message>>;
+    /// `PATCH /messages/{id}`: author only (`forbidden`), a deleted message is `version_conflict`.
+    async fn edit_message(
+        &self,
+        token: &str,
+        message_id: &str,
+        request: EditMessage,
+    ) -> Result<Message>;
+    /// `DELETE /messages/{id}`: author only, idempotent.
+    async fn delete_message(&self, token: &str, message_id: &str) -> Result<()>;
     async fn socket(&self, token: &str) -> Result<V1Socket>;
 }
 

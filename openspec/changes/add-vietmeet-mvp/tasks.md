@@ -20,14 +20,14 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 2. M2 — Rich chat (9.3)
 
 - [ ] 2.1 T: scenario tests for Markdown formatting, @mentions, Reactions, Quote reply, Pin messages
-- [ ] 2.2 B: mentions, reactions, pins, replies; events; integration tests
+- [x] 2.2 B: mentions, reactions, pins, replies; events; integration tests
 - [ ] 2.3 F: Markdown renderer, mention picker, reactions, quote reply, pinned list; unit tests
 
 ## 3. M3 — Edit, delete, offline (9.3)
 
 - [ ] 3.1 T: scenario tests for Edit, Delete, Local version history, Drafts, Read chats offline, Send while offline
-- [ ] 3.2 B: edit and delete endpoints and events; integration tests
-- [ ] 3.3 F: per-account SQLite store, outbox, drafts, version history, offline banner; unit tests
+- [x] 3.2 B: edit and delete endpoints and events; integration tests
+- [x] 3.3 F: per-account SQLite store, outbox, drafts, version history, offline banner; unit tests
 
 ## 4. M4 — Search (9.3)
 

@@ -6,18 +6,19 @@
 //! → gap detection on live events → FIFO outbox flush → exponential backoff with
 //! jitter) stays the same.
 use std::collections::HashMap;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::Utc;
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
+use uuid::Uuid;
 use vietmeet_client::v1::{
     CLOSE_SESSION_REVOKED, Conversation, ConversationEvent, ConversationKind, ConversationSummary,
-    Event, Message, MessagePreview, ReadCursor, SendMessage, ServerEvent, User, V1Client, codes,
+    EditMessage, Event, Message, MessagePreview, MessageQuote, ReactionCount, ReadCursor,
+    SendMessage, ServerEvent, User, V1Client, codes,
 };
 
+use crate::local_store::LocalStore;
 use crate::media::session::Repaint;
 
 /// Page size used for `GET /conversations/{id}/events?after=<cursor>`.
@@ -35,7 +36,18 @@ pub enum PendingState {
 pub struct PendingMessage {
     pub client_id: String,
     pub body: String,
+    pub reply_to_id: Option<String>,
+    pub mentions: Vec<String>,
     pub state: PendingState,
+}
+
+impl PendingMessage {
+    pub fn to_request(&self) -> SendMessage {
+        let mut req = SendMessage::new(&self.client_id, &self.body);
+        req.reply_to_id = self.reply_to_id.clone();
+        req.mentions = self.mentions.clone();
+        req
+    }
 }
 
 /// Connection state of the `/api/v1/ws` sync session.
@@ -86,6 +98,13 @@ impl ConversationState {
         self.summary.last_seq.saturating_sub(self.summary.read_seq)
     }
 
+    pub fn pinned_messages(&self) -> Vec<&Message> {
+        self.messages
+            .iter()
+            .filter(|m| m.pinned && !m.deleted)
+            .collect()
+    }
+
     pub fn display_title(&self, me_id: &str) -> String {
         if let Some(title) = self.summary.title.as_deref()
             && !title.trim().is_empty()
@@ -123,7 +142,7 @@ impl ConversationState {
     }
 }
 
-/// Snapshot of all M1 chat state read by the UI thread.
+/// Snapshot of all chat state read by the UI thread.
 #[derive(Debug, Clone)]
 pub struct ChatStore {
     pub me: User,
@@ -131,6 +150,8 @@ pub struct ChatStore {
     /// Conversation IDs ordered by most recent activity first.
     pub order: Vec<String>,
     pub status: SyncStatus,
+    /// Transient notice (e.g. 20-pin limit reached) shown in the conversation pane.
+    pub notice: Option<String>,
 }
 
 impl ChatStore {
@@ -140,6 +161,7 @@ impl ChatStore {
             conversations: HashMap::new(),
             order: Vec::new(),
             status: SyncStatus::Connecting,
+            notice: None,
         }
     }
 
@@ -243,6 +265,16 @@ impl ChatStore {
         seq: u64,
         event: ConversationEvent,
     ) -> ApplyOutcome {
+        self.apply_live_event_with_store(conversation_id, seq, event, None)
+    }
+
+    pub fn apply_live_event_with_store(
+        &mut self,
+        conversation_id: &str,
+        seq: u64,
+        event: ConversationEvent,
+        local_store: Option<&LocalStore>,
+    ) -> ApplyOutcome {
         let Some(conv) = self.conversations.get_mut(conversation_id) else {
             return ApplyOutcome::Gap { after: 0 };
         };
@@ -252,7 +284,10 @@ impl ChatStore {
         if seq > conv.cursor + 1 {
             return ApplyOutcome::Gap { after: conv.cursor };
         }
-        apply_event_unchecked(conv, &self.me.id, seq, event);
+        apply_event_unchecked(conv, &self.me.id, seq, event, local_store);
+        if let Some(ls) = local_store {
+            ls.upsert_conversation(conv);
+        }
         self.rebuild_order();
         ApplyOutcome::Applied
     }
@@ -260,6 +295,15 @@ impl ChatStore {
     /// Apply a page of catch-up events from `GET /conversations/{id}/events`,
     /// ignoring any event with `seq <= cursor`.
     pub fn apply_catchup_events(&mut self, conversation_id: &str, events: Vec<Event>) -> u64 {
+        self.apply_catchup_events_with_store(conversation_id, events, None)
+    }
+
+    pub fn apply_catchup_events_with_store(
+        &mut self,
+        conversation_id: &str,
+        events: Vec<Event>,
+        local_store: Option<&LocalStore>,
+    ) -> u64 {
         let Some(conv) = self.conversations.get_mut(conversation_id) else {
             return 0;
         };
@@ -267,7 +311,10 @@ impl ChatStore {
             if item.seq <= conv.cursor {
                 continue;
             }
-            apply_event_unchecked(conv, &self.me.id, item.seq, item.event);
+            apply_event_unchecked(conv, &self.me.id, item.seq, item.event, local_store);
+        }
+        if let Some(ls) = local_store {
+            ls.upsert_conversation(conv);
         }
         let cursor = conv.cursor;
         self.rebuild_order();
@@ -275,17 +322,67 @@ impl ChatStore {
     }
 
     pub fn enqueue_pending(&mut self, conversation_id: &str, client_id: String, body: String) {
+        self.enqueue_pending_rich(conversation_id, client_id, body, None, Vec::new());
+    }
+
+    pub fn enqueue_pending_rich(
+        &mut self,
+        conversation_id: &str,
+        client_id: String,
+        body: String,
+        reply_to_id: Option<String>,
+        mentions: Vec<String>,
+    ) {
         if let Some(conv) = self.conversations.get_mut(conversation_id) {
             conv.pending.push(PendingMessage {
                 client_id,
                 body,
+                reply_to_id,
+                mentions,
                 state: PendingState::Pending,
             });
         }
     }
 
-    pub fn mark_send_succeeded(&mut self, conversation_id: &str, message: Message) {
+    pub fn mark_send_succeeded(&mut self, conversation_id: &str, mut message: Message) {
         if let Some(conv) = self.conversations.get_mut(conversation_id) {
+            let pending_item = conv
+                .pending
+                .iter()
+                .find(|p| p.client_id == message.client_id)
+                .cloned();
+            if let Some(pending) = pending_item {
+                // Hydrate quote/mentions locally when running against the M1 FakeV1Client
+                // before backend M2 populates them on the server response.
+                if message.reply_to.is_none()
+                    && let Some(reply_id) = &pending.reply_to_id
+                    && let Some(orig) = conv.messages.iter().find(|m| &m.id == reply_id)
+                {
+                    message.reply_to = Some(MessageQuote {
+                        message_id: orig.id.clone(),
+                        author: orig.author.clone(),
+                        excerpt: if orig.deleted {
+                            String::new()
+                        } else {
+                            orig.body.chars().take(120).collect()
+                        },
+                        deleted: orig.deleted,
+                    });
+                }
+                if message.mentions.is_empty() && !pending.mentions.is_empty() {
+                    let member_ids: Vec<&str> =
+                        conv.members.iter().map(|u| u.id.as_str()).collect();
+                    if member_ids.is_empty() {
+                        message.mentions = pending.mentions;
+                    } else {
+                        message.mentions = pending
+                            .mentions
+                            .into_iter()
+                            .filter(|id| member_ids.iter().any(|m| m == id))
+                            .collect();
+                    }
+                }
+            }
             conv.pending.retain(|p| p.client_id != message.client_id);
             if message.seq == conv.cursor + 1 {
                 let seq = message.seq;
@@ -296,12 +393,20 @@ impl ChatStore {
                     ConversationEvent::MessageCreated {
                         message: Box::new(message),
                     },
+                    None,
                 );
             } else if !conv.messages.iter().any(|m| m.id == message.id) {
                 insert_message_sorted(&mut conv.messages, message.clone());
                 conv.summary.last_seq = conv.summary.last_seq.max(message.seq);
                 conv.summary.read_seq = conv.summary.read_seq.max(message.seq);
                 update_preview(conv);
+            } else if let Some(existing) = conv.messages.iter_mut().find(|m| m.id == message.id) {
+                if existing.reply_to.is_none() {
+                    existing.reply_to = message.reply_to;
+                }
+                if existing.mentions.is_empty() {
+                    existing.mentions = message.mentions;
+                }
             }
         }
         self.rebuild_order();
@@ -316,11 +421,11 @@ impl ChatStore {
         }
     }
 
-    pub fn retry_failed(&mut self, conversation_id: &str, client_id: &str) -> Option<String> {
+    pub fn retry_failed(&mut self, conversation_id: &str, client_id: &str) -> Option<SendMessage> {
         let conv = self.conversations.get_mut(conversation_id)?;
         let item = conv.pending.iter_mut().find(|p| p.client_id == client_id)?;
         item.state = PendingState::Pending;
-        Some(item.body.clone())
+        Some(item.to_request())
     }
 
     pub fn remove_pending(&mut self, conversation_id: &str, client_id: &str) {
@@ -329,14 +434,144 @@ impl ChatStore {
         }
     }
 
+    /// Apply a reaction change locally (optimistic UI or server event).
+    pub fn apply_reaction(
+        &mut self,
+        conversation_id: &str,
+        message_id: &str,
+        emoji: &str,
+        added: bool,
+        is_me: bool,
+    ) {
+        let Some(conv) = self.conversations.get_mut(conversation_id) else {
+            return;
+        };
+        let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) else {
+            return;
+        };
+        if msg.deleted {
+            return;
+        }
+        if let Some(existing) = msg.reactions.iter_mut().find(|r| r.emoji == emoji) {
+            if added {
+                if !is_me || !existing.mine {
+                    existing.count = existing.count.saturating_add(1);
+                }
+                if is_me {
+                    existing.mine = true;
+                }
+            } else {
+                if !is_me || existing.mine {
+                    existing.count = existing.count.saturating_sub(1);
+                }
+                if is_me {
+                    existing.mine = false;
+                }
+            }
+            msg.reactions.retain(|r| r.count > 0);
+        } else if added {
+            msg.reactions.push(ReactionCount {
+                emoji: emoji.to_owned(),
+                count: 1,
+                mine: is_me,
+            });
+        }
+    }
+
+    /// Apply a pin/unpin change locally.
+    pub fn apply_pin(&mut self, conversation_id: &str, message_id: &str, pinned: bool) {
+        let Some(conv) = self.conversations.get_mut(conversation_id) else {
+            return;
+        };
+        if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id)
+            && !msg.deleted
+        {
+            msg.pinned = pinned;
+        }
+    }
+
+    /// Apply a local message edit (recording the old version in `local_store` if provided).
+    pub fn apply_edit_local(
+        &mut self,
+        conversation_id: &str,
+        message_id: &str,
+        new_body: String,
+        edited_at: String,
+        local_store: Option<&LocalStore>,
+    ) {
+        let Some(conv) = self.conversations.get_mut(conversation_id) else {
+            return;
+        };
+        if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id)
+            && !msg.deleted
+        {
+            if msg.body != new_body {
+                if let Some(ls) = local_store {
+                    let old_ts = msg.edited_at.as_deref().unwrap_or(msg.created_at.as_str());
+                    ls.record_message_version(&msg.id, &msg.body, old_ts);
+                }
+                msg.body = new_body;
+                msg.edited_at = Some(edited_at);
+                if let Some(ls) = local_store {
+                    ls.upsert_message(msg);
+                }
+            }
+            update_preview(conv);
+            if let Some(ls) = local_store {
+                ls.upsert_conversation(conv);
+            }
+        }
+    }
+
+    /// Apply a local message deletion (removing local version history if provided).
+    pub fn apply_delete_local(
+        &mut self,
+        conversation_id: &str,
+        message_id: &str,
+        local_store: Option<&LocalStore>,
+    ) {
+        let Some(conv) = self.conversations.get_mut(conversation_id) else {
+            return;
+        };
+        if let Some(ls) = local_store {
+            ls.delete_message_versions(message_id);
+        }
+        if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+            msg.body.clear();
+            msg.deleted = true;
+            msg.pinned = false;
+            msg.reactions.clear();
+            msg.attachments.clear();
+            msg.mentions.clear();
+            if let Some(ls) = local_store {
+                ls.upsert_message(msg);
+            }
+        }
+        for msg in &mut conv.messages {
+            if let Some(quote) = &mut msg.reply_to
+                && quote.message_id == message_id
+            {
+                quote.deleted = true;
+                quote.excerpt.clear();
+                if let Some(ls) = local_store {
+                    ls.upsert_message(msg);
+                }
+            }
+        }
+        update_preview(conv);
+        if let Some(ls) = local_store {
+            ls.upsert_conversation(conv);
+        }
+    }
+
     /// Collect all `Pending` items across conversations in FIFO order for outbox flush.
-    pub fn pending_outbox(&self) -> Vec<(String, String, String)> {
+    pub fn pending_outbox(&self) -> Vec<(String, SendMessage)> {
         let mut out = Vec::new();
         for id in &self.order {
             if let Some(conv) = self.conversations.get(id) {
                 for p in &conv.pending {
                     if p.state == PendingState::Pending {
-                        out.push((id.clone(), p.client_id.clone(), p.body.clone()));
+                        out.push((id.clone(), p.to_request()));
                     }
                 }
             }
@@ -344,7 +579,7 @@ impl ChatStore {
         out
     }
 
-    fn rebuild_order(&mut self) {
+    pub(crate) fn rebuild_order(&mut self) {
         let mut ids: Vec<String> = self.conversations.keys().cloned().collect();
         ids.sort_by(|a, b| {
             let ca = &self.conversations[a];
@@ -397,6 +632,7 @@ fn apply_event_unchecked(
     me_id: &str,
     seq: u64,
     event: ConversationEvent,
+    local_store: Option<&LocalStore>,
 ) {
     conv.cursor = conv.cursor.max(seq);
     conv.summary.last_seq = conv.summary.last_seq.max(seq);
@@ -406,6 +642,12 @@ fn apply_event_unchecked(
             if msg.author.id == me_id {
                 conv.pending.retain(|p| p.client_id != msg.client_id);
                 conv.summary.read_seq = conv.summary.read_seq.max(seq);
+                if let Some(ls) = local_store {
+                    ls.delete_outbox(&msg.client_id);
+                }
+            }
+            if let Some(ls) = local_store {
+                ls.upsert_message(&msg);
             }
             insert_message_sorted(&mut conv.messages, msg);
             update_preview(conv);
@@ -416,18 +658,45 @@ fn apply_event_unchecked(
             edited_at,
         } => {
             if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
-                msg.body = body;
+                if msg.body != body {
+                    if let Some(ls) = local_store {
+                        let old_ts = msg.edited_at.as_deref().unwrap_or(msg.created_at.as_str());
+                        ls.record_message_version(&msg.id, &msg.body, old_ts);
+                    }
+                    msg.body = body;
+                }
                 msg.edited_at = Some(edited_at);
+                if let Some(ls) = local_store {
+                    ls.upsert_message(msg);
+                }
             }
             update_preview(conv);
         }
         ConversationEvent::MessageDeleted { message_id } => {
+            if let Some(ls) = local_store {
+                ls.delete_message_versions(&message_id);
+            }
             if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
                 msg.body.clear();
                 msg.deleted = true;
+                msg.pinned = false;
                 msg.reactions.clear();
                 msg.attachments.clear();
                 msg.mentions.clear();
+                if let Some(ls) = local_store {
+                    ls.upsert_message(msg);
+                }
+            }
+            for msg in &mut conv.messages {
+                if let Some(quote) = &mut msg.reply_to
+                    && quote.message_id == message_id
+                {
+                    quote.deleted = true;
+                    quote.excerpt.clear();
+                    if let Some(ls) = local_store {
+                        ls.upsert_message(msg);
+                    }
+                }
             }
             update_preview(conv);
         }
@@ -443,6 +712,49 @@ fn apply_event_unchecked(
         }
         ConversationEvent::TitleUpdated { title } => {
             conv.summary.title = Some(title);
+        }
+        // Keep cached messages current; the M2 interface (reaction bar, pin list) is Frontend's task 2.3.
+        ConversationEvent::ReactionChanged {
+            message_id,
+            emoji,
+            user_id,
+            added,
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                let mine = user_id == me_id;
+                match msg.reactions.iter().position(|r| r.emoji == emoji) {
+                    // My own change is applied optimistically; the echo must not count twice.
+                    Some(at) if added => {
+                        if !(mine && msg.reactions[at].mine) {
+                            msg.reactions[at].count += 1;
+                        }
+                        msg.reactions[at].mine |= mine;
+                    }
+                    Some(at) if mine && !msg.reactions[at].mine => {}
+                    Some(at) => {
+                        msg.reactions[at].count = msg.reactions[at].count.saturating_sub(1);
+                        if mine {
+                            msg.reactions[at].mine = false;
+                        }
+                        if msg.reactions[at].count == 0 {
+                            msg.reactions.remove(at);
+                        }
+                    }
+                    None if added => msg.reactions.push(ReactionCount {
+                        emoji,
+                        count: 1,
+                        mine,
+                    }),
+                    None => {}
+                }
+            }
+        }
+        ConversationEvent::PinChanged {
+            message_id, pinned, ..
+        } => {
+            if let Some(msg) = conv.messages.iter_mut().find(|m| m.id == message_id) {
+                msg.pinned = pinned;
+            }
         }
     }
 }
@@ -462,12 +774,31 @@ pub fn send_error_text(code: &str) -> &'static str {
 enum SyncCommand {
     Send {
         conversation_id: String,
-        client_id: String,
-        body: String,
+        request: SendMessage,
     },
     MarkRead {
         conversation_id: String,
         seq: u64,
+    },
+    ToggleReaction {
+        conversation_id: String,
+        message_id: String,
+        emoji: String,
+        add: bool,
+    },
+    SetPin {
+        conversation_id: String,
+        message_id: String,
+        pin: bool,
+    },
+    EditMessage {
+        conversation_id: String,
+        message_id: String,
+        body: String,
+    },
+    DeleteMessage {
+        conversation_id: String,
+        message_id: String,
     },
     ConversationCreated,
 }
@@ -475,9 +806,9 @@ enum SyncCommand {
 /// Live background sync session for a signed-in user.
 pub struct SyncSession {
     store: Arc<Mutex<ChatStore>>,
+    local_store: Option<LocalStore>,
     cmd_tx: mpsc::UnboundedSender<SyncCommand>,
     task: JoinHandle<()>,
-    next_id: AtomicU64,
 }
 
 impl Drop for SyncSession {
@@ -494,13 +825,14 @@ impl SyncSession {
         me: User,
         repaint: Repaint,
     ) -> Self {
-        Self::start_with_backoff(
+        Self::start_full(
             runtime,
             client,
             token,
             me,
             repaint,
             BackoffConfig::default(),
+            None,
         )
     }
 
@@ -512,62 +844,104 @@ impl SyncSession {
         repaint: Repaint,
         backoff: BackoffConfig,
     ) -> Self {
-        let store = Arc::new(Mutex::new(ChatStore::new(me)));
+        Self::start_full(runtime, client, token, me, repaint, backoff, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_full(
+        runtime: &Handle,
+        client: Arc<dyn V1Client>,
+        token: String,
+        me: User,
+        repaint: Repaint,
+        backoff: BackoffConfig,
+        local_store: Option<LocalStore>,
+    ) -> Self {
+        let mut initial = ChatStore::new(me);
+        if let Some(ls) = &local_store {
+            ls.load_into_chat_store(&mut initial);
+        }
+        let store = Arc::new(Mutex::new(initial));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let task = runtime.spawn(run_sync_loop(
             client,
             token,
             store.clone(),
+            local_store.clone(),
             cmd_rx,
             repaint,
             backoff,
         ));
         Self {
             store,
+            local_store,
             cmd_tx,
             task,
-            next_id: AtomicU64::new(1),
         }
+    }
+
+    pub fn local_store(&self) -> Option<&LocalStore> {
+        self.local_store.as_ref()
     }
 
     pub fn snapshot(&self) -> ChatStore {
         self.store.lock().unwrap().clone()
     }
 
+    pub fn clear_notice(&self) {
+        self.store.lock().unwrap().notice = None;
+    }
+
     pub fn send(&self, conversation_id: &str, body: &str) -> Option<String> {
+        self.send_rich(conversation_id, body, None, Vec::new())
+    }
+
+    pub fn send_rich(
+        &self,
+        conversation_id: &str,
+        body: &str,
+        reply_to_id: Option<String>,
+        mentions: Vec<String>,
+    ) -> Option<String> {
         let body = body.trim();
         if body.is_empty() {
             return None;
         }
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let client_id = format!("c-{nanos}-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.store.lock().unwrap().enqueue_pending(
+        let client_id = Uuid::new_v4().to_string();
+        let mut request = SendMessage::new(&client_id, body);
+        request.reply_to_id = reply_to_id.clone();
+        request.mentions = mentions.clone();
+        self.store.lock().unwrap().enqueue_pending_rich(
             conversation_id,
             client_id.clone(),
             body.to_owned(),
+            reply_to_id,
+            mentions,
         );
+        if let Some(ls) = &self.local_store {
+            let _ = ls.enqueue_outbox(conversation_id, &request);
+            ls.save_draft(conversation_id, "");
+        }
         let _ = self.cmd_tx.send(SyncCommand::Send {
             conversation_id: conversation_id.to_owned(),
-            client_id: client_id.clone(),
-            body: body.to_owned(),
+            request,
         });
         Some(client_id)
     }
 
     pub fn retry(&self, conversation_id: &str, client_id: &str) {
-        let body = self
+        let request = self
             .store
             .lock()
             .unwrap()
             .retry_failed(conversation_id, client_id);
-        if let Some(body) = body {
+        if let Some(request) = request {
+            if let Some(ls) = &self.local_store {
+                ls.mark_outbox_pending(client_id);
+            }
             let _ = self.cmd_tx.send(SyncCommand::Send {
                 conversation_id: conversation_id.to_owned(),
-                client_id: client_id.to_owned(),
-                body,
+                request,
             });
         }
     }
@@ -577,6 +951,28 @@ impl SyncSession {
             .lock()
             .unwrap()
             .remove_pending(conversation_id, client_id);
+        if let Some(ls) = &self.local_store {
+            ls.delete_outbox(client_id);
+        }
+    }
+
+    pub fn edit_message(&self, conversation_id: &str, message_id: &str, body: &str) {
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = self.cmd_tx.send(SyncCommand::EditMessage {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+            body: trimmed.to_owned(),
+        });
+    }
+
+    pub fn delete_message(&self, conversation_id: &str, message_id: &str) {
+        let _ = self.cmd_tx.send(SyncCommand::DeleteMessage {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+        });
     }
 
     pub fn mark_read(&self, conversation_id: &str, seq: u64) {
@@ -590,8 +986,48 @@ impl SyncSession {
         });
     }
 
+    pub fn toggle_reaction(&self, conversation_id: &str, message_id: &str, emoji: &str) {
+        let add = {
+            let mut st = self.store.lock().unwrap();
+            let currently_mine = st
+                .conversations
+                .get(conversation_id)
+                .and_then(|c| c.messages.iter().find(|m| m.id == message_id))
+                .is_some_and(|m| m.reactions.iter().any(|r| r.emoji == emoji && r.mine));
+            let add = !currently_mine;
+            st.apply_reaction(conversation_id, message_id, emoji, add, true);
+            add
+        };
+        let _ = self.cmd_tx.send(SyncCommand::ToggleReaction {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+            emoji: emoji.to_owned(),
+            add,
+        });
+    }
+
+    pub fn set_pin(&self, conversation_id: &str, message_id: &str, pin: bool) {
+        {
+            let mut st = self.store.lock().unwrap();
+            st.notice = None;
+            st.apply_pin(conversation_id, message_id, pin);
+        }
+        let _ = self.cmd_tx.send(SyncCommand::SetPin {
+            conversation_id: conversation_id.to_owned(),
+            message_id: message_id.to_owned(),
+            pin,
+        });
+    }
+
     pub fn register_conversation(&self, conv: Conversation) {
-        self.store.lock().unwrap().apply_conversation_detail(conv);
+        let mut st = self.store.lock().unwrap();
+        let id = conv.summary.id.clone();
+        st.apply_conversation_detail(conv);
+        if let Some(ls) = &self.local_store
+            && let Some(c) = st.conversations.get(&id)
+        {
+            ls.persist_conversation_state(c);
+        }
         let _ = self.cmd_tx.send(SyncCommand::ConversationCreated);
     }
 }
@@ -631,6 +1067,7 @@ async fn catch_up_conversation(
     client: &Arc<dyn V1Client>,
     token: &str,
     store: &Arc<Mutex<ChatStore>>,
+    local_store: Option<&LocalStore>,
     conversation_id: &str,
     mut after: u64,
     repaint: &Repaint,
@@ -643,10 +1080,11 @@ async fn catch_up_conversation(
             Ok(page) if page.is_empty() => break,
             Ok(page) => {
                 let last_seq = page.last().map(|e| e.seq).unwrap_or(after);
-                let new_cursor = store
-                    .lock()
-                    .unwrap()
-                    .apply_catchup_events(conversation_id, page);
+                let new_cursor = store.lock().unwrap().apply_catchup_events_with_store(
+                    conversation_id,
+                    page,
+                    local_store,
+                );
                 repaint();
                 if last_seq <= after {
                     break;
@@ -661,30 +1099,51 @@ async fn catch_up_conversation(
     }
 }
 
+/// Send one queued message. Returns `false` if a transport/network error occurred
+/// (item stays `Pending` for replay on reconnect), or `true` if the server either
+/// accepted it or permanently rejected it (e.g. 403/404 marks failed and continues).
 async fn send_one(
     client: &Arc<dyn V1Client>,
     token: &str,
     store: &Arc<Mutex<ChatStore>>,
+    local_store: Option<&LocalStore>,
     conversation_id: &str,
-    client_id: &str,
-    body: &str,
+    req: SendMessage,
     repaint: &Repaint,
-) {
-    let req = SendMessage::new(client_id, body);
+) -> bool {
+    let client_id = req.client_id.clone();
     match client.send_message(token, conversation_id, req).await {
         Ok(msg) => {
-            store
-                .lock()
-                .unwrap()
-                .mark_send_succeeded(conversation_id, msg);
+            if let Some(ls) = local_store {
+                ls.delete_outbox(&client_id);
+            }
+            let mut st = store.lock().unwrap();
+            st.mark_send_succeeded(conversation_id, msg);
+            if let Some(ls) = local_store
+                && let Some(conv) = st.conversations.get(conversation_id)
+            {
+                ls.persist_conversation_state(conv);
+            }
+            drop(st);
             repaint();
+            true
+        }
+        Err(e) if e.code == "transport_error" => {
+            // Keep item Pending in both memory and SQLite outbox so it replays on reconnect.
+            log::warn!("send_message transport error for {client_id}; keeping in outbox");
+            repaint();
+            false
         }
         Err(e) => {
+            if let Some(ls) = local_store {
+                ls.mark_outbox_failed(&client_id, &e.code);
+            }
             store
                 .lock()
                 .unwrap()
-                .mark_send_failed(conversation_id, client_id, e.code);
+                .mark_send_failed(conversation_id, &client_id, e.code);
             repaint();
+            true
         }
     }
 }
@@ -693,6 +1152,7 @@ async fn handle_server_event(
     client: &Arc<dyn V1Client>,
     token: &str,
     store: &Arc<Mutex<ChatStore>>,
+    local_store: Option<&LocalStore>,
     event: ServerEvent,
     repaint: &Repaint,
 ) {
@@ -705,11 +1165,12 @@ async fn handle_server_event(
             seq,
             event,
         } => {
-            let outcome =
-                store
-                    .lock()
-                    .unwrap()
-                    .apply_live_event(&conversation_id, seq, event.clone());
+            let outcome = store.lock().unwrap().apply_live_event_with_store(
+                &conversation_id,
+                seq,
+                event.clone(),
+                local_store,
+            );
             match outcome {
                 ApplyOutcome::Applied => repaint(),
                 ApplyOutcome::Duplicate => {}
@@ -722,16 +1183,31 @@ async fn handle_server_event(
                         .contains_key(&conversation_id)
                         && let Ok(conv) = client.conversation(token, &conversation_id).await
                     {
-                        store.lock().unwrap().apply_conversation_detail(conv);
+                        let mut st = store.lock().unwrap();
+                        st.apply_conversation_detail(conv);
+                        if let Some(ls) = local_store
+                            && let Some(c) = st.conversations.get(&conversation_id)
+                        {
+                            ls.upsert_conversation(c);
+                        }
                     }
-                    catch_up_conversation(client, token, store, &conversation_id, after, repaint)
-                        .await;
+                    catch_up_conversation(
+                        client,
+                        token,
+                        store,
+                        local_store,
+                        &conversation_id,
+                        after,
+                        repaint,
+                    )
+                    .await;
                     // Re-apply in case the live event was newer than the last catch-up page.
-                    if store
-                        .lock()
-                        .unwrap()
-                        .apply_live_event(&conversation_id, seq, event)
-                        == ApplyOutcome::Applied
+                    if store.lock().unwrap().apply_live_event_with_store(
+                        &conversation_id,
+                        seq,
+                        event,
+                        local_store,
+                    ) == ApplyOutcome::Applied
                     {
                         repaint();
                     }
@@ -740,10 +1216,26 @@ async fn handle_server_event(
         }
         ServerEvent::ConversationUpserted { conversation } => {
             let id = conversation.id.clone();
-            let (need_catchup, need_detail) = store.lock().unwrap().upsert_summary(conversation);
+            let (need_catchup, need_detail) = {
+                let mut st = store.lock().unwrap();
+                let res = st.upsert_summary(conversation);
+                if let Some(ls) = local_store
+                    && let Some(c) = st.conversations.get(&id)
+                {
+                    ls.upsert_conversation(c);
+                }
+                res
+            };
             repaint();
             if need_detail && let Ok(conv) = client.conversation(token, &id).await {
-                store.lock().unwrap().apply_conversation_detail(conv);
+                let mut st = store.lock().unwrap();
+                st.apply_conversation_detail(conv);
+                if let Some(ls) = local_store
+                    && let Some(c) = st.conversations.get(&id)
+                {
+                    ls.upsert_conversation(c);
+                }
+                drop(st);
                 repaint();
             }
             if need_catchup {
@@ -753,21 +1245,28 @@ async fn handle_server_event(
                     .conversations
                     .get(&id)
                     .map_or(0, |c| c.cursor);
-                catch_up_conversation(client, token, store, &id, after, repaint).await;
+                catch_up_conversation(client, token, store, local_store, &id, after, repaint).await;
             }
         }
         ServerEvent::ConversationRemoved { conversation_id } => {
             store.lock().unwrap().remove_conversation(&conversation_id);
+            if let Some(ls) = local_store {
+                ls.delete_conversation(&conversation_id);
+            }
             repaint();
         }
         ServerEvent::ReadUpdated {
             conversation_id,
             read_seq,
         } => {
-            store
-                .lock()
-                .unwrap()
-                .update_read_seq(&conversation_id, read_seq);
+            let mut st = store.lock().unwrap();
+            st.update_read_seq(&conversation_id, read_seq);
+            if let Some(ls) = local_store
+                && let Some(c) = st.conversations.get(&conversation_id)
+            {
+                ls.upsert_conversation(c);
+            }
+            drop(st);
             repaint();
         }
         ServerEvent::Error { code } => {
@@ -776,10 +1275,12 @@ async fn handle_server_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_sync_loop(
     client: Arc<dyn V1Client>,
     token: String,
     store: Arc<Mutex<ChatStore>>,
+    local_store: Option<LocalStore>,
     mut cmd_rx: mpsc::UnboundedReceiver<SyncCommand>,
     repaint: Repaint,
     backoff_cfg: BackoffConfig,
@@ -788,6 +1289,7 @@ async fn run_sync_loop(
     let mut attempt: u64 = 0;
 
     loop {
+        let ls = local_store.as_ref();
         match client.socket(&token).await {
             Ok(mut socket) => {
                 // Step 1: Wait for `hello`.
@@ -870,8 +1372,16 @@ async fn run_sync_loop(
                     continue;
                 };
 
-                let (catchup_list, need_detail) =
-                    store.lock().unwrap().apply_conversation_list(summaries);
+                let (catchup_list, need_detail) = {
+                    let mut st = store.lock().unwrap();
+                    let res = st.apply_conversation_list(summaries);
+                    if let Some(ls) = ls {
+                        for conv in st.conversations.values() {
+                            ls.upsert_conversation(conv);
+                        }
+                    }
+                    res
+                };
                 repaint();
 
                 // Step 3: Fetch member details and paginate `/events?after=<cursor>`,
@@ -900,13 +1410,21 @@ async fn run_sync_loop(
                         return;
                     }
                     if let Ok(conv) = detail_res {
-                        store.lock().unwrap().apply_conversation_detail(conv);
+                        let cid = conv.summary.id.clone();
+                        let mut st = store.lock().unwrap();
+                        st.apply_conversation_detail(conv);
+                        if let Some(ls) = ls
+                            && let Some(c) = st.conversations.get(&cid)
+                        {
+                            ls.upsert_conversation(c);
+                        }
+                        drop(st);
                         repaint();
                     }
                 }
                 for (id, after) in catchup_list {
                     let catchup_fut =
-                        catch_up_conversation(&client, &token, &store, &id, after, &repaint);
+                        catch_up_conversation(&client, &token, &store, ls, &id, after, &repaint);
                     tokio::pin!(catchup_fut);
                     loop {
                         tokio::select! {
@@ -932,7 +1450,7 @@ async fn run_sync_loop(
 
                 // Step 4: Apply buffered events, dropping `seq <= cursor`.
                 for ev in buffer {
-                    handle_server_event(&client, &token, &store, ev, &repaint).await;
+                    handle_server_event(&client, &token, &store, ls, ev, &repaint).await;
                 }
 
                 // Mark online and reset backoff.
@@ -941,13 +1459,19 @@ async fn run_sync_loop(
                 store.lock().unwrap().status = SyncStatus::Online;
                 repaint();
 
-                // Step 5: Flush pending outbox in FIFO order.
-                let outbox = store.lock().unwrap().pending_outbox();
-                for (conv_id, client_id, body) in outbox {
-                    send_one(
-                        &client, &token, &store, &conv_id, &client_id, &body, &repaint,
-                    )
-                    .await;
+                // Step 5: Flush pending outbox in strict FIFO order.
+                let outbox: Vec<(String, SendMessage)> = if let Some(ls) = ls {
+                    ls.list_pending_outbox()
+                        .into_iter()
+                        .map(|row| (row.conversation_id, row.request))
+                        .collect()
+                } else {
+                    store.lock().unwrap().pending_outbox()
+                };
+                for (conv_id, req) in outbox {
+                    if !send_one(&client, &token, &store, ls, &conv_id, req, &repaint).await {
+                        break;
+                    }
                 }
 
                 if ws_closed {
@@ -965,7 +1489,7 @@ async fn run_sync_loop(
                         frame = socket.recv() => {
                             match frame {
                                 Ok(Some(ev)) => {
-                                    handle_server_event(&client, &token, &store, ev, &repaint).await;
+                                    handle_server_event(&client, &token, &store, ls, ev, &repaint).await;
                                 }
                                 Ok(None) => {
                                     if socket.close_code() == Some(CLOSE_SESSION_REVOKED) {
@@ -983,20 +1507,124 @@ async fn run_sync_loop(
                         }
                         cmd = cmd_rx.recv() => {
                             match cmd {
-                                Some(SyncCommand::Send { conversation_id, client_id, body }) => {
-                                    send_one(
-                                        &client,
-                                        &token,
-                                        &store,
-                                        &conversation_id,
-                                        &client_id,
-                                        &body,
-                                        &repaint,
-                                    ).await;
+                                Some(SyncCommand::Send { conversation_id, request }) => {
+                                    // Avoid re-sending if already flushed by Step 5.
+                                    let still_pending = store
+                                        .lock()
+                                        .unwrap()
+                                        .conversations
+                                        .get(&conversation_id)
+                                        .is_some_and(|c| {
+                                            c.pending
+                                                .iter()
+                                                .any(|p| p.client_id == request.client_id && p.state == PendingState::Pending)
+                                        });
+                                    if still_pending {
+                                        let _ = send_one(
+                                            &client,
+                                            &token,
+                                            &store,
+                                            ls,
+                                            &conversation_id,
+                                            request,
+                                            &repaint,
+                                        ).await;
+                                    }
                                 }
                                 Some(SyncCommand::MarkRead { conversation_id, seq }) => {
                                     if let Err(e) = client.read(&token, &conversation_id, ReadCursor { seq }).await {
                                         log::warn!("mark_read failed: {}", e.code);
+                                    }
+                                }
+                                Some(SyncCommand::ToggleReaction {
+                                    conversation_id,
+                                    message_id,
+                                    emoji,
+                                    add,
+                                }) => {
+                                    let res = if add {
+                                        client.react(&token, &message_id, &emoji).await
+                                    } else {
+                                        client.unreact(&token, &message_id, &emoji).await
+                                    };
+                                    if let Err(e) = res {
+                                        log::warn!("reaction toggle failed: {}", e.code);
+                                        let mut st = store.lock().unwrap();
+                                        st.apply_reaction(&conversation_id, &message_id, &emoji, !add, true);
+                                        repaint();
+                                    }
+                                }
+                                Some(SyncCommand::SetPin {
+                                    conversation_id,
+                                    message_id,
+                                    pin,
+                                }) => {
+                                    let res = if pin {
+                                        client.pin(&token, &message_id).await
+                                    } else {
+                                        client.unpin(&token, &message_id).await
+                                    };
+                                    if let Err(e) = res {
+                                        log::warn!("pin update failed: {}", e.code);
+                                        let mut st = store.lock().unwrap();
+                                        st.apply_pin(&conversation_id, &message_id, !pin);
+                                        if e.code == codes::LIMIT_REACHED {
+                                            st.notice = Some(
+                                                "Đã đạt giới hạn 20 tin nhắn ghim. Hãy bỏ ghim một tin nhắn trước.".into(),
+                                            );
+                                        } else {
+                                            st.notice = Some("Không thể cập nhật ghim tin nhắn.".into());
+                                        }
+                                        repaint();
+                                    }
+                                }
+                                Some(SyncCommand::EditMessage {
+                                    conversation_id,
+                                    message_id,
+                                    body,
+                                }) => {
+                                    match client.edit_message(&token, &message_id, EditMessage { body: body.clone() }).await {
+                                        Ok(updated) => {
+                                            let edited_at = updated.edited_at.unwrap_or_else(|| Utc::now().to_rfc3339());
+                                            let mut st = store.lock().unwrap();
+                                            st.apply_edit_local(&conversation_id, &message_id, body, edited_at, ls);
+                                            drop(st);
+                                            repaint();
+                                        }
+                                        Err(e) => {
+                                            log::warn!("edit_message failed: {}", e.code);
+                                            let mut st = store.lock().unwrap();
+                                            st.notice = Some(match e.code.as_str() {
+                                                codes::FORBIDDEN => "Bạn chỉ có thể chỉnh sửa tin nhắn của mình.".into(),
+                                                codes::VERSION_CONFLICT => "Không thể chỉnh sửa tin nhắn đã bị xóa.".into(),
+                                                _ => "Không thể chỉnh sửa tin nhắn. Hãy thử lại.".into(),
+                                            });
+                                            drop(st);
+                                            repaint();
+                                        }
+                                    }
+                                }
+                                Some(SyncCommand::DeleteMessage {
+                                    conversation_id,
+                                    message_id,
+                                }) => {
+                                    match client.delete_message(&token, &message_id).await {
+                                        Ok(()) => {
+                                            let mut st = store.lock().unwrap();
+                                            st.apply_delete_local(&conversation_id, &message_id, ls);
+                                            drop(st);
+                                            repaint();
+                                        }
+                                        Err(e) => {
+                                            log::warn!("delete_message failed: {}", e.code);
+                                            let mut st = store.lock().unwrap();
+                                            st.notice = Some(match e.code.as_str() {
+                                                codes::FORBIDDEN => "Bạn chỉ có thể xóa tin nhắn của mình.".into(),
+                                                _ => "Không thể xóa tin nhắn. Hãy thử lại.".into(),
+                                            });
+                                            drop(st);
+                                            repaint();
+                                        }
                                     }
                                 }
                                 Some(SyncCommand::ConversationCreated) => {
@@ -1209,6 +1837,7 @@ mod tests {
             &fake,
             &an.token,
             &store,
+            None,
             ServerEvent::ConversationEvent {
                 conversation_id: conv_id.clone(),
                 seq: last_seq,
@@ -1362,25 +1991,497 @@ mod tests {
             PendingState::Failed { .. }
         ));
 
-        let body = store.retry_failed(&conv_id, "retry-1").unwrap();
+        let req = store.retry_failed(&conv_id, "retry-1").unwrap();
         assert_eq!(
             store.conversations[&conv_id].pending[0].state,
             PendingState::Pending
         );
 
         let sent = fake
-            .send_message(&an.token, &conv_id, SendMessage::new("retry-1", &body))
+            .send_message(&an.token, &conv_id, req.clone())
             .await
             .unwrap();
         // Sending again with the same client_id is idempotent.
-        let sent_again = fake
-            .send_message(&an.token, &conv_id, SendMessage::new("retry-1", &body))
-            .await
-            .unwrap();
+        let sent_again = fake.send_message(&an.token, &conv_id, req).await.unwrap();
         assert_eq!(sent.id, sent_again.id);
 
         store.mark_send_succeeded(&conv_id, sent);
         assert!(store.conversations[&conv_id].pending.is_empty());
         assert_eq!(store.conversations[&conv_id].messages.len(), 1);
+    }
+
+    #[test]
+    fn reactions_toggle_and_quote_deletion_updates_replies() {
+        let me = User {
+            id: "u1".into(),
+            display_name: "An".into(),
+            email: "an@example.test".into(),
+            is_admin: false,
+        };
+        let mut store = ChatStore::new(me.clone());
+        let summary = ConversationSummary {
+            id: "c1".into(),
+            kind: ConversationKind::Direct,
+            title: None,
+            member_count: 2,
+            last_seq: 0,
+            read_seq: 0,
+            last_message: None,
+            muted: false,
+        };
+        store.apply_conversation_list(vec![summary]);
+        let msg1 = Message {
+            id: "m1".into(),
+            conversation_id: "c1".into(),
+            seq: 1,
+            client_id: "cid-1".into(),
+            author: vietmeet_client::v1::UserRef {
+                id: "u1".into(),
+                display_name: "An".into(),
+            },
+            body: "Họp lúc 9 giờ?".into(),
+            reply_to: None,
+            thread_root_id: None,
+            mentions: vec![],
+            reactions: vec![],
+            pinned: false,
+            attachments: vec![],
+            announcement_headline: None,
+            replies_locked: false,
+            edited_at: None,
+            deleted: false,
+            created_at: "2026-12-16T09:00:00Z".into(),
+        };
+        let msg2 = Message {
+            id: "m2".into(),
+            conversation_id: "c1".into(),
+            seq: 2,
+            client_id: "cid-2".into(),
+            author: vietmeet_client::v1::UserRef {
+                id: "u2".into(),
+                display_name: "Linh".into(),
+            },
+            body: "Đồng ý".into(),
+            reply_to: Some(MessageQuote {
+                message_id: "m1".into(),
+                author: msg1.author.clone(),
+                excerpt: "Họp lúc 9 giờ?".into(),
+                deleted: false,
+            }),
+            thread_root_id: None,
+            mentions: vec![],
+            reactions: vec![],
+            pinned: false,
+            attachments: vec![],
+            announcement_headline: None,
+            replies_locked: false,
+            edited_at: None,
+            deleted: false,
+            created_at: "2026-12-16T09:01:00Z".into(),
+        };
+        store.apply_live_event(
+            "c1",
+            1,
+            ConversationEvent::MessageCreated {
+                message: Box::new(msg1),
+            },
+        );
+        store.apply_live_event(
+            "c1",
+            2,
+            ConversationEvent::MessageCreated {
+                message: Box::new(msg2),
+            },
+        );
+
+        // Two members react 👍 then current user removes it.
+        store.apply_reaction("c1", "m1", "👍", true, true);
+        store.apply_reaction("c1", "m1", "👍", true, false);
+        assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 2);
+        assert!(store.conversations["c1"].messages[0].reactions[0].mine);
+        store.apply_reaction("c1", "m1", "👍", false, true);
+        assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 1);
+        assert!(!store.conversations["c1"].messages[0].reactions[0].mine);
+
+        // The server echo of my own optimistic reaction must not count twice.
+        store.apply_reaction("c1", "m1", "👍", true, true);
+        let me_id = store.me.id.clone();
+        apply_event_unchecked(
+            store.conversations.get_mut("c1").unwrap(),
+            &me_id,
+            2,
+            ConversationEvent::ReactionChanged {
+                message_id: "m1".into(),
+                emoji: "👍".into(),
+                user_id: me_id.clone(),
+                added: true,
+            },
+            None,
+        );
+        assert_eq!(store.conversations["c1"].messages[0].reactions[0].count, 2);
+        store.apply_reaction("c1", "m1", "👍", false, true);
+
+        // Pin then delete original message clears pin, reactions, and marks quote deleted.
+        store.apply_pin("c1", "m1", true);
+        assert_eq!(store.conversations["c1"].pinned_messages().len(), 1);
+        store.apply_live_event(
+            "c1",
+            3,
+            ConversationEvent::MessageDeleted {
+                message_id: "m1".into(),
+            },
+        );
+        assert!(store.conversations["c1"].messages[0].deleted);
+        assert!(!store.conversations["c1"].messages[0].pinned);
+        assert!(store.conversations["c1"].messages[0].reactions.is_empty());
+        assert!(
+            store.conversations["c1"].messages[1]
+                .reply_to
+                .as_ref()
+                .unwrap()
+                .deleted
+        );
+    }
+
+    /// Wrapper around `FakeV1Client` that can simulate offline mode and 403 rejection.
+    struct ToggleableClient {
+        inner: Arc<FakeV1Client>,
+        offline: std::sync::atomic::AtomicBool,
+        forbid_conversation: Mutex<Option<String>>,
+    }
+
+    impl ToggleableClient {
+        fn new(inner: Arc<FakeV1Client>) -> Self {
+            Self {
+                inner,
+                offline: std::sync::atomic::AtomicBool::new(false),
+                forbid_conversation: Mutex::new(None),
+            }
+        }
+
+        fn set_offline(&self, offline: bool) {
+            self.offline
+                .store(offline, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn is_offline(&self) -> bool {
+            self.offline.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl V1Client for ToggleableClient {
+        async fn dev_sign_in(
+            &self,
+            req: DevSignIn,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Session> {
+            self.inner.dev_sign_in(req).await
+        }
+        async fn logout(&self, token: &str) -> vietmeet_client::Result<()> {
+            self.inner.logout(token).await
+        }
+        async fn me(&self, token: &str) -> vietmeet_client::Result<User> {
+            self.inner.me(token).await
+        }
+        async fn users(
+            &self,
+            token: &str,
+            q: &str,
+            limit: Option<u32>,
+        ) -> vietmeet_client::Result<Vec<User>> {
+            self.inner.users(token, q, limit).await
+        }
+        async fn user(&self, token: &str, id: &str) -> vietmeet_client::Result<User> {
+            self.inner.user(token, id).await
+        }
+        async fn conversations(
+            &self,
+            token: &str,
+            limit: Option<u32>,
+        ) -> vietmeet_client::Result<Vec<ConversationSummary>> {
+            if self.is_offline() {
+                return Err(vietmeet_client::ApiError {
+                    code: "transport_error".into(),
+                });
+            }
+            self.inner.conversations(token, limit).await
+        }
+        async fn create_conversation(
+            &self,
+            token: &str,
+            req: CreateConversation,
+        ) -> vietmeet_client::Result<Conversation> {
+            self.inner.create_conversation(token, req).await
+        }
+        async fn conversation(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<Conversation> {
+            if self.is_offline() {
+                return Err(vietmeet_client::ApiError {
+                    code: "transport_error".into(),
+                });
+            }
+            self.inner.conversation(token, id).await
+        }
+        async fn update_conversation(
+            &self,
+            token: &str,
+            id: &str,
+            req: UpdateConversation,
+        ) -> vietmeet_client::Result<Conversation> {
+            self.inner.update_conversation(token, id, req).await
+        }
+        async fn add_members(
+            &self,
+            token: &str,
+            id: &str,
+            req: vietmeet_client::v1::AddMembers,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.add_members(token, id, req).await
+        }
+        async fn remove_member(
+            &self,
+            token: &str,
+            id: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_member(token, id, user_id).await
+        }
+        async fn events(
+            &self,
+            token: &str,
+            id: &str,
+            after: u64,
+            limit: Option<u32>,
+        ) -> vietmeet_client::Result<Vec<Event>> {
+            if self.is_offline() {
+                return Err(vietmeet_client::ApiError {
+                    code: "transport_error".into(),
+                });
+            }
+            self.inner.events(token, id, after, limit).await
+        }
+        async fn messages(
+            &self,
+            token: &str,
+            id: &str,
+            before: Option<u64>,
+            limit: Option<u32>,
+        ) -> vietmeet_client::Result<Vec<Message>> {
+            self.inner.messages(token, id, before, limit).await
+        }
+        async fn send_message(
+            &self,
+            token: &str,
+            id: &str,
+            req: SendMessage,
+        ) -> vietmeet_client::Result<Message> {
+            if self.is_offline() {
+                return Err(vietmeet_client::ApiError {
+                    code: "transport_error".into(),
+                });
+            }
+            if self.forbid_conversation.lock().unwrap().as_deref() == Some(id) {
+                return Err(vietmeet_client::ApiError {
+                    code: codes::FORBIDDEN.into(),
+                });
+            }
+            self.inner.send_message(token, id, req).await
+        }
+        async fn read(
+            &self,
+            token: &str,
+            id: &str,
+            req: ReadCursor,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.read(token, id, req).await
+        }
+        async fn socket(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::V1Socket> {
+            if self.is_offline() {
+                return Err(vietmeet_client::ApiError {
+                    code: "transport_error".into(),
+                });
+            }
+            self.inner.socket(token).await
+        }
+        async fn react(&self, token: &str, mid: &str, emoji: &str) -> vietmeet_client::Result<()> {
+            self.inner.react(token, mid, emoji).await
+        }
+        async fn unreact(
+            &self,
+            token: &str,
+            mid: &str,
+            emoji: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.unreact(token, mid, emoji).await
+        }
+        async fn pin(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
+            self.inner.pin(token, mid).await
+        }
+        async fn unpin(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
+            self.inner.unpin(token, mid).await
+        }
+        async fn pins(&self, token: &str, id: &str) -> vietmeet_client::Result<Vec<Message>> {
+            self.inner.pins(token, id).await
+        }
+        async fn edit_message(
+            &self,
+            token: &str,
+            mid: &str,
+            req: EditMessage,
+        ) -> vietmeet_client::Result<Message> {
+            self.inner.edit_message(token, mid, req).await
+        }
+        async fn delete_message(&self, token: &str, mid: &str) -> vietmeet_client::Result<()> {
+            self.inner.delete_message(token, mid).await
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_outbox_replays_in_order_and_continues_after_403() {
+        let dir = std::env::temp_dir().join(format!(
+            "vietmeet-sync-offline-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        let fake = Arc::new(FakeV1Client::default());
+        let an = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "An".into(),
+                email: "an@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let linh = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Linh".into(),
+                email: "linh@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let duc = fake
+            .dev_sign_in(DevSignIn {
+                display_name: "Đức".into(),
+                email: "duc@example.test".into(),
+            })
+            .await
+            .unwrap();
+        let c1 = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Direct,
+                    member_ids: vec![linh.user.id.clone()],
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        let c2 = fake
+            .create_conversation(
+                &an.token,
+                CreateConversation {
+                    kind: ConversationKind::Group,
+                    member_ids: vec![linh.user.id.clone(), duc.user.id.clone()],
+                    title: Some("Nhóm kiểm thử".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        let toggle = Arc::new(ToggleableClient::new(fake.clone()));
+        let ls = LocalStore::open(&dir, &an.user.id).unwrap();
+        let session = SyncSession::start_full(
+            &Handle::current(),
+            toggle.clone(),
+            an.token.clone(),
+            an.user.clone(),
+            Arc::new(|| {}),
+            fast_backoff(),
+            Some(ls.clone()),
+        );
+        wait_until(|| {
+            let s = session.snapshot();
+            s.status == SyncStatus::Online && s.conversations.len() == 2
+        })
+        .await;
+
+        // Go offline and recreate session (simulating app restart without network).
+        drop(session);
+        toggle.set_offline(true);
+        let offline_session = SyncSession::start_full(
+            &Handle::current(),
+            toggle.clone(),
+            an.token.clone(),
+            an.user.clone(),
+            Arc::new(|| {}),
+            fast_backoff(),
+            Some(ls.clone()),
+        );
+        // Cached conversations are immediately available offline!
+        assert_eq!(offline_session.snapshot().conversations.len(), 2);
+
+        // Queue two messages in c1 while offline.
+        offline_session.send(&c1.summary.id, "Một");
+        offline_session.send(&c1.summary.id, "Hai");
+        assert_eq!(
+            offline_session.snapshot().conversations[&c1.summary.id]
+                .pending
+                .len(),
+            2
+        );
+
+        // Reconnect: both messages must arrive once each in exact FIFO order.
+        toggle.set_offline(false);
+        wait_until(|| {
+            let snap = offline_session.snapshot();
+            let conv = &snap.conversations[&c1.summary.id];
+            conv.pending.is_empty() && conv.messages.len() == 2
+        })
+        .await;
+        let bodies: Vec<String> = offline_session.snapshot().conversations[&c1.summary.id]
+            .messages
+            .iter()
+            .map(|m| m.body.clone())
+            .collect();
+        assert_eq!(bodies, vec!["Một", "Hai"]);
+
+        // Now test 403 on first queued item in c2 while second item in c1 still succeeds.
+        drop(offline_session);
+        toggle.set_offline(true);
+        *toggle.forbid_conversation.lock().unwrap() = Some(c2.summary.id.clone());
+        let session2 = SyncSession::start_full(
+            &Handle::current(),
+            toggle.clone(),
+            an.token.clone(),
+            an.user.clone(),
+            Arc::new(|| {}),
+            fast_backoff(),
+            Some(ls.clone()),
+        );
+        session2.send(&c2.summary.id, "Sẽ bị 403");
+        session2.send(&c1.summary.id, "Ba");
+        toggle.set_offline(false);
+        wait_until(|| {
+            let snap = session2.snapshot();
+            let c2_failed = snap.conversations[&c2.summary.id]
+                .pending
+                .iter()
+                .any(|p| matches!(p.state, PendingState::Failed { .. }));
+            let c1_delivered = snap.conversations[&c1.summary.id]
+                .messages
+                .iter()
+                .any(|m| m.body == "Ba");
+            c2_failed && c1_delivered
+        })
+        .await;
+
+        drop(session2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

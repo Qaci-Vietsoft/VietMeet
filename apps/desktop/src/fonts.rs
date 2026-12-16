@@ -1,6 +1,7 @@
 //! Be Vietnam Pro (SIL OFL 1.1, see assets/fonts) with egui's fonts as fallback.
 use std::sync::Arc;
 
+use eframe::egui::epaint::text::MissingGlyphPolicy;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
 pub fn font_regular(size: f32) -> FontId {
@@ -16,6 +17,9 @@ pub fn font_bold(size: f32) -> FontId {
 }
 
 pub fn install(ctx: &egui::Context) {
+    // User messages and emoji reactions may contain glyphs outside Be Vietnam Pro;
+    // render tofu instead of panicking in debug builds.
+    ctx.set_missing_glyph_policy(MissingGlyphPolicy::Tofu);
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let faces: [(&str, FontFamily, &'static [u8]); 3] = [

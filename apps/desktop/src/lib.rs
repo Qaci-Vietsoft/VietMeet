@@ -4,6 +4,8 @@ pub mod chat;
 pub mod config;
 pub mod fonts;
 pub mod icons;
+pub mod local_store;
+pub mod markdown;
 pub mod media;
 pub mod sync;
 pub mod theme;

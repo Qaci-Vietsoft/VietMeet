@@ -219,11 +219,11 @@ impl App {
         ui.separator();
         ui.add_space(4.0);
 
-        // Auto-select the first conversation if none is selected yet.
+        // Auto-select the first conversation if none is selected yet (restoring any saved draft).
         if self.selected_conversation.is_none()
-            && let Some(first) = store.order.first()
+            && let Some(first) = store.order.first().cloned()
         {
-            self.selected_conversation = Some(first.clone());
+            self.select_conversation(first);
         }
 
         egui::ScrollArea::vertical()
@@ -255,7 +255,7 @@ impl App {
                 }
 
                 if let Some((id, last_seq)) = picked {
-                    self.selected_conversation = Some(id.clone());
+                    self.select_conversation(id.clone());
                     if last_seq > 0
                         && let Some(sync) = &self.sync
                     {
