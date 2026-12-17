@@ -1,6 +1,7 @@
 mod activity;
 mod chat;
 mod edit;
+mod feco;
 mod files;
 mod gate;
 mod identity;
@@ -39,6 +40,7 @@ const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFL
 const RATE_LIMITED: Error = Error(StatusCode::TOO_MANY_REQUESTS, codes::RATE_LIMITED);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
+pub(super) use feco::Issuer;
 pub(super) use files::{Storage, sweep as sweep_files};
 pub(super) use gate::SignInGate;
 pub(super) use meetings::attendance::webhook as livekit_webhook;
@@ -51,6 +53,8 @@ pub(super) use socket::LocalHub;
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/auth/dev", post(identity::dev_sign_in))
+        .route("/auth/config", get(feco::config))
+        .route("/auth/feco/exchange", post(feco::exchange))
         .route("/auth/logout", post(identity::logout))
         .route("/me", get(identity::me))
         .route("/me/presence", put(presence::put))

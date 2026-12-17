@@ -3057,6 +3057,12 @@ mod tests {
         ) -> vietmeet_client::Result<ConversationSummary> {
             self.inner.set_muted(token, conversation, muted).await
         }
+        async fn feco_exchange(&self, request: FecoExchange) -> vietmeet_client::Result<Session> {
+            self.inner.feco_exchange(request).await
+        }
+        async fn auth_config(&self) -> vietmeet_client::Result<AuthConfig> {
+            self.inner.auth_config().await
+        }
     }
 
     #[tokio::test]

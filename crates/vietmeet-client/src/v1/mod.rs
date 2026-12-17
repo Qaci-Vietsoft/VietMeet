@@ -14,6 +14,10 @@ pub use http::HttpV1Client;
 #[async_trait]
 pub trait V1Client: Send + Sync {
     async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session>;
+    /// `POST /auth/feco/exchange` (M16): sign in with a launch code or an authorization code.
+    async fn feco_exchange(&self, request: FecoExchange) -> Result<Session>;
+    /// `GET /auth/config` (M16): the sign-in methods of this server.
+    async fn auth_config(&self) -> Result<AuthConfig>;
     async fn logout(&self, token: &str) -> Result<()>;
     async fn me(&self, token: &str) -> Result<User>;
     async fn users(&self, token: &str, q: &str, limit: Option<u32>) -> Result<Vec<User>>;

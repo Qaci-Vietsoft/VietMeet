@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use vietmeet_core::v1::*;
 
+mod auth;
 mod calls;
 mod files;
 mod meetings;
@@ -39,6 +40,8 @@ struct Fixture {
     /// Files that were ever attached to a message (they answer `410` once nothing is left).
     shared_once: std::collections::HashSet<String>,
     presence: HashMap<String, presence::Manual>,
+    /// `(F-Eco organisation id, sub)` to user id (M16).
+    feco_users: HashMap<(String, String), String>,
     next_id: u64,
 }
 
@@ -79,6 +82,7 @@ impl Default for FakeV1Client {
             file_comments: Vec::new(),
             shared_once: Default::default(),
             presence: HashMap::new(),
+            feco_users: HashMap::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -465,6 +469,17 @@ impl V1Client for FakeV1Client {
             .normalized()
             .ok_or_else(|| error(codes::INVALID_REQUEST))?;
         Ok(self.0.lock().unwrap().sign_in(name, &email))
+    }
+
+    async fn feco_exchange(&self, request: FecoExchange) -> Result<Session> {
+        self.feco_sign_in(request)
+    }
+
+    async fn auth_config(&self) -> Result<AuthConfig> {
+        Ok(AuthConfig {
+            dev_sign_in: true,
+            feco: Some(FecoConfig::default()),
+        })
     }
 
     async fn logout(&self, token: &str) -> Result<()> {

@@ -66,6 +66,7 @@ pub mod codes {
     pub const VERSION_CONFLICT: &str = "version_conflict";
     pub const FILE_NOT_FOUND: &str = "file_not_found";
     pub const FILE_DELETED: &str = "file_deleted";
+    pub const INVALID_GRANT: &str = "invalid_grant";
     pub const UPLOAD_INCOMPLETE: &str = "upload_incomplete";
     pub const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
     pub const LIMIT_REACHED: &str = "limit_reached";
@@ -127,6 +128,126 @@ impl DevSignIn {
             && !email.chars().any(|c| c.is_whitespace() || c.is_control()))
         .then_some((name, email))
     }
+}
+
+/// Body of `POST /auth/feco/exchange` (M16): either the launch code F-Launcher passes to the app
+/// or the authorization code of the browser PKCE flow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FecoExchange {
+    LaunchCode {
+        launch_code: String,
+    },
+    AuthorizationCode {
+        code: String,
+        code_verifier: String,
+        redirect_uri: String,
+    },
+}
+
+impl FecoExchange {
+    /// Whether every field is present and of sane size (`400 invalid_request` otherwise).
+    pub fn is_valid(&self) -> bool {
+        let ok = |text: &str| !text.trim().is_empty() && text.len() <= 4096 && !text.contains('\0');
+        match self {
+            Self::LaunchCode { launch_code } => ok(launch_code),
+            Self::AuthorizationCode {
+                code,
+                code_verifier,
+                redirect_uri,
+            } => ok(code) && ok(code_verifier) && ok(redirect_uri),
+        }
+    }
+
+    /// The code the issuer validates.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::LaunchCode { launch_code } => launch_code,
+            Self::AuthorizationCode { code, .. } => code,
+        }
+    }
+}
+
+/// Who F-Eco says the user is. `sub` is pairwise: stable per user and per VietMeet, unrelated to
+/// the user's id in other apps. Development servers also accept it inside a stub code
+/// ([`FecoIdentity::stub_code`]), which is how the tests sign in without F-Eco.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FecoIdentity {
+    pub org_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_name: Option<String>,
+    pub sub: String,
+    pub name: String,
+    pub email: String,
+    #[serde(default)]
+    pub admin: bool,
+}
+
+/// Prefix of launch and authorization codes the stub issuer accepts.
+pub const FECO_STUB_PREFIX: &str = "stub:";
+
+impl FecoIdentity {
+    pub fn stub_code(&self) -> String {
+        format!(
+            "{FECO_STUB_PREFIX}{}",
+            serde_json::to_string(self).expect("plain data")
+        )
+    }
+
+    pub fn from_stub_code(code: &str) -> Option<Self> {
+        serde_json::from_str(code.strip_prefix(FECO_STUB_PREFIX)?).ok()
+    }
+
+    /// The fields the API stores, when they are acceptable (`invalid_grant` otherwise).
+    pub fn checked(&self) -> Option<CheckedIdentity<'_>> {
+        let short =
+            |text: &str| !text.trim().is_empty() && text.len() <= 200 && !text.contains('\0');
+        let org_name = self
+            .org_name
+            .as_deref()
+            .map_or(self.org_id.as_str(), str::trim);
+        let sign_in = DevSignIn {
+            display_name: self.name.clone(),
+            email: self.email.clone(),
+        };
+        let (_, email) = sign_in.normalized()?;
+        let name = self.name.trim();
+        (short(&self.org_id) && short(org_name) && short(&self.sub)).then_some(CheckedIdentity {
+            org_id: &self.org_id,
+            org_name,
+            sub: &self.sub,
+            name,
+            email,
+        })
+    }
+}
+
+/// The validated parts of a [`FecoIdentity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedIdentity<'a> {
+    pub org_id: &'a str,
+    pub org_name: &'a str,
+    pub sub: &'a str,
+    pub name: &'a str,
+    pub email: String,
+}
+
+/// `GET /auth/config` (M16, no token): which sign-in methods this server offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthConfig {
+    pub dev_sign_in: bool,
+    /// Present when `POST /auth/feco/exchange` works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feco: Option<FecoConfig>,
+}
+
+/// What a client needs for the browser flow. The launch-code flow needs nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FecoConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorize_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 /// A signed-in session. `token` is sent as `Authorization: Bearer <token>`.

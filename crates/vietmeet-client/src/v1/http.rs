@@ -155,6 +155,19 @@ impl V1Client for HttpV1Client {
         json(post).await
     }
 
+    async fn feco_exchange(&self, request: FecoExchange) -> Result<Session> {
+        json(
+            self.client
+                .post(self.url(&["auth", "feco", "exchange"]))
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn auth_config(&self) -> Result<AuthConfig> {
+        json(self.client.get(self.url(&["auth", "config"]))).await
+    }
+
     async fn logout(&self, token: &str) -> Result<()> {
         empty(self.request(Method::POST, &["auth", "logout"], token)?).await
     }
