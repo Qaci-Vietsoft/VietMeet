@@ -2909,6 +2909,42 @@ mod tests {
         ) -> vietmeet_client::Result<()> {
             self.inner.set_recording(token, code, active).await
         }
+        async fn place_call(
+            &self,
+            token: &str,
+            request: PlaceCall,
+        ) -> vietmeet_client::Result<Call> {
+            self.inner.place_call(token, request).await
+        }
+        async fn accept_call(&self, token: &str, id: &str) -> vietmeet_client::Result<Joined> {
+            self.inner.accept_call(token, id).await
+        }
+        async fn decline_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.decline_call(token, id).await
+        }
+        async fn end_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.end_call(token, id).await
+        }
+        async fn calls(
+            &self,
+            token: &str,
+            query: CallHistoryQuery,
+        ) -> vietmeet_client::Result<Vec<Call>> {
+            self.inner.calls(token, query).await
+        }
+        async fn speed_dial(&self, token: &str) -> vietmeet_client::Result<Vec<UserRef>> {
+            self.inner.speed_dial(token).await
+        }
+        async fn add_speed_dial(&self, token: &str, user_id: &str) -> vietmeet_client::Result<()> {
+            self.inner.add_speed_dial(token, user_id).await
+        }
+        async fn remove_speed_dial(
+            &self,
+            token: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_speed_dial(token, user_id).await
+        }
     }
 
     #[tokio::test]
