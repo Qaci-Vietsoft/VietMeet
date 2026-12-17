@@ -42,6 +42,15 @@ pub enum Status {
     Closed,
 }
 
+/// How my own connection is doing (LiveKit connection quality).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
+    #[default]
+    Good,
+    /// Video may pause to keep audio.
+    Poor,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Peer {
     pub id: String,
@@ -71,6 +80,9 @@ pub struct View {
     pub local_video: Option<FrameSlot>,
     pub share: Option<Share>,
     pub sharing: bool,
+    /// The server took away the right to share the screen (role changed).
+    pub share_denied: bool,
+    pub quality: Quality,
     pub notice: Option<String>,
 }
 
@@ -170,8 +182,20 @@ struct Local {
 fn options(source: TrackSource) -> TrackPublishOptions {
     TrackPublishOptions {
         source,
+        // The camera goes out in three layers so each receiver (and a weak link) gets one that
+        // fits; the screen has a single layer (see `start_share`).
+        simulcast: true,
         ..Default::default()
     }
+}
+
+/// `TrackSource::SCREEN_SHARE` of the LiveKit protocol (the enum is not re-exported).
+const SCREEN_SHARE_SOURCE: i32 = 3;
+
+/// Whether a LiveKit permission update still lets me publish the screen: an empty source list
+/// means every source, otherwise `screen_share` must be in it.
+fn screen_allowed(can_publish: bool, sources: &[i32]) -> bool {
+    can_publish && (sources.is_empty() || sources.contains(&SCREEN_SHARE_SOURCE))
 }
 
 async fn publish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
@@ -442,6 +466,10 @@ async fn run(
     repaint: Repaint,
 ) {
     let mut options = RoomOptions::default();
+    // Weak networks: receive only the layers that are shown, and stop sending layers nobody
+    // watches (design.md §3.8, M10).
+    options.adaptive_stream = true;
+    options.dynacast = true;
     options.join_retries = 1;
     options.connect_timeout = Duration::from_secs(10);
     let cancelled = AtomicBool::new(false);
@@ -539,6 +567,29 @@ async fn run(
                     log::info!("released a track of {}", participant.name());
                     slots.remove(sid.as_str());
                     meters.remove(sid.as_str());
+                }
+                Some(RoomEvent::ConnectionQualityChanged { quality, participant }) => {
+                    if matches!(participant, Participant::Local(_)) {
+                        use livekit::prelude::ConnectionQuality;
+                        view.lock().unwrap().quality = match quality {
+                            ConnectionQuality::Poor | ConnectionQuality::Lost => Quality::Poor,
+                            _ => Quality::Good,
+                        };
+                    }
+                }
+                Some(RoomEvent::ParticipantPermissionChanged { participant, permission }) => {
+                    if matches!(participant, Participant::Local(_))
+                        && let Some(permission) = permission
+                    {
+                        let allowed =
+                            screen_allowed(permission.can_publish, &permission.can_publish_sources);
+                        view.lock().unwrap().share_denied = !allowed;
+                        if !allowed && local.screen.is_some() {
+                            // A demoted presenter stops sharing at once.
+                            stop_share(&room, &mut local).await;
+                            notice(&view, "Bạn không còn quyền chia sẻ màn hình.");
+                        }
+                    }
                 }
                 Some(RoomEvent::ParticipantConnected(p)) => log::info!("{} joined", p.name()),
                 Some(RoomEvent::ParticipantDisconnected(p)) => log::info!("{} left", p.name()),

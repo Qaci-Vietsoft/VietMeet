@@ -1,0 +1,13 @@
+name: Ping cloud test API
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+permissions: {}
+jobs:
+  ping:
+    if: vars.VIETMEET_TEST_KEEP_ALIVE == '1' && vars.VIETMEET_TEST_API_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          API_URL: ${{ vars.VIETMEET_TEST_API_URL }}
+        run: curl --fail --silent --show-error --max-time 90 "${API_URL%/}/healthz"

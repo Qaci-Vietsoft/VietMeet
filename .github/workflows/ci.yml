@@ -53,7 +53,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.base_ref == 'main' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
+        include: ${{ (github.event_name == 'push' || github.event.pull_request.base.ref == 'main') && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -108,8 +109,10 @@ jobs:
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
           SPEC_NEEDED: ${{ needs.changes.outputs.spec }}
           STACK_NEEDED: ${{ needs.changes.outputs.stack }}
+          MACOS_REQUIRED: ${{ github.event_name == 'push' || github.event.pull_request.base.ref == 'main' }}
         run: |
           test "$CHANGES_RESULT" = "success" &&
           { test "$OPENSPEC_RESULT" = "success" || { test "$OPENSPEC_RESULT" = "skipped" && test "$SPEC_NEEDED" != "true"; }; } &&
           { test "$DESKTOP_RESULT" = "success" || { test "$DESKTOP_RESULT" = "skipped" && test "$RUST_NEEDED" != "true"; }; } &&
+          { test "$MACOS_REQUIRED" = "true" || test "$DESKTOP_RESULT" = "success"; } &&
           { test "$STACK_RESULT" = "success" || { test "$STACK_RESULT" = "skipped" && test "$STACK_NEEDED" != "true"; }; }
