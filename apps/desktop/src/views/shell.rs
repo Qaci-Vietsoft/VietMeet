@@ -8,6 +8,7 @@ use eframe::egui::{
 use crate::app::{App, AppTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::{self, Icon};
+use crate::markdown::plain_text;
 use crate::sync::{ChatStore, ConversationState};
 use crate::theme::{Tokens, ds};
 use crate::widgets::{elided, icon_button, initials, primary_button, secondary_button};
@@ -472,7 +473,7 @@ fn chat_list_row(
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let title = conv.display_title(me_id);
-    let unread = conv.unread_count();
+    let unread = conv.unread_count(me_id);
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &title));
 
     let fill = if selected {
@@ -524,9 +525,9 @@ fn chat_list_row(
         Some(m) if m.deleted => "Tin nhắn đã bị xóa".to_owned(),
         Some(m) => {
             if conv.summary.kind == vietmeet_client::v1::ConversationKind::Group {
-                format!("{}: {}", m.author.display_name, m.excerpt)
+                format!("{}: {}", m.author.display_name, plain_text(&m.excerpt))
             } else {
-                m.excerpt.clone()
+                plain_text(&m.excerpt)
             }
         }
         None => "Chưa có tin nhắn".to_owned(),

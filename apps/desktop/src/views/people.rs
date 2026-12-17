@@ -1,6 +1,6 @@
 //! M9/M10 room surfaces: the guest's waiting screen, the organizer's lobby requests, the
 //! participant panel (roles, raised hands, attendance) and the floating reactions.
-use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
 use crate::app::App;
 use crate::fonts::{font_bold, font_medium};
@@ -282,22 +282,52 @@ impl App {
             let x = area.left() + 40.0 + f.lane * (area.width() - 120.0).max(0.0);
             let y = area.bottom() - 40.0 - age * (area.height() * 0.7);
             let alpha = if age > 0.7 { (1.0 - age) / 0.3 } else { 1.0 };
-            painter.text(
+            paint_reaction(
+                &painter,
+                Tokens::of(ui),
                 pos2(x, y),
-                Align2::CENTER_CENTER,
                 &f.emoji,
-                font_medium(34.0),
-                Color32::WHITE.gamma_multiply(alpha),
-            );
-            painter.text(
-                pos2(x, y + 26.0),
-                Align2::CENTER_CENTER,
                 &f.name,
-                font_medium(ds::TEXT_BADGE),
-                Color32::WHITE.gamma_multiply(alpha),
+                alpha,
             );
         }
     }
+}
+
+/// One floating reaction: emoji and name on a card, so it reads over video and over the
+/// plain tile of someone whose camera is off.
+fn paint_reaction(
+    painter: &egui::Painter,
+    t: Tokens,
+    center: egui::Pos2,
+    emoji: &str,
+    name: &str,
+    alpha: f32,
+) {
+    let layout = |text: &str, size: f32| {
+        painter.layout_no_wrap(text.to_owned(), font_medium(size), Color32::PLACEHOLDER)
+    };
+    let emoji = layout(emoji, 34.0);
+    let name = layout(name, ds::TEXT_BADGE);
+    let width = emoji.size().x.max(name.size().x);
+    let height = emoji.size().y + name.size().y;
+    let card = Rect::from_center_size(center, vec2(width + 20.0, height + 10.0));
+    painter.rect(
+        card,
+        ds::RADIUS,
+        t.card.gamma_multiply(alpha),
+        egui::Stroke::new(1.0, t.border.gamma_multiply(alpha)),
+        egui::StrokeKind::Outside,
+    );
+    let color = t.heading.gamma_multiply(alpha);
+    let top = card.top() + 5.0;
+    let emoji_height = emoji.size().y;
+    painter.galley(pos2(center.x - emoji.size().x / 2.0, top), emoji, color);
+    painter.galley(
+        pos2(center.x - name.size().x / 2.0, top + emoji_height),
+        name,
+        color,
+    );
 }
 
 enum PeopleAction {
@@ -372,4 +402,69 @@ fn row(
         ui.add_space(44.0);
         actions(ui);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Shape, epaint::ClippedShape};
+
+    use super::*;
+
+    fn luminance(c: Color32) -> f32 {
+        let channel = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    fn painted(dark: bool) -> Vec<ClippedShape> {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let t = Tokens::new(dark);
+            paint_reaction(ui.painter(), t, pos2(100.0, 100.0), "👍", "Dung", 1.0);
+        });
+        output.textures_delta.clear();
+        output.shapes
+    }
+
+    #[test]
+    fn floating_reaction_reads_on_an_opaque_card_in_both_themes() {
+        for dark in [false, true] {
+            let shapes = painted(dark);
+            let card = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Rect(r) if r.fill == Tokens::new(dark).card => Some(r),
+                    _ => None,
+                })
+                .expect("a card behind the reaction");
+            let texts: Vec<_> = shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), 2, "emoji and name");
+            for text in texts {
+                assert!(card.fill.is_opaque());
+                assert!(
+                    contrast(text.fallback_color, card.fill) >= 4.5,
+                    "dark: {dark}"
+                );
+                assert!(card.rect.contains_rect(text.visual_bounding_rect()));
+            }
+        }
+    }
 }

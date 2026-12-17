@@ -321,6 +321,58 @@ async fn attendance_merges_rejoins_and_overlapping_devices_api() {
     );
 }
 
+/// An app that is closed or loses its network never calls `leave`: LiveKit's webhooks do.
+#[tokio::test]
+#[ignore = "requires the VietMeet Compose stack"]
+async fn participant_list_follows_livekit_connections_api() {
+    let client = HttpV1Client::new(&api_url()).unwrap();
+    let ha = sign_in(&client, "Hà", "ha").await;
+    let linh = sign_in(&client, "Linh", "linh").await;
+    let code = meeting(&client, &ha, LobbyMode::OrgBypass).await;
+    join(&client, &ha, &code).await;
+    let first = join(&client, &linh, &code).await;
+    let second = join(&client, &linh, &code).await;
+    let (first_device, second_device) = (identity(&first), identity(&second));
+    let start = 1_767_258_000;
+    let send = async |device: &str, sid: &str, event: &str, offset: u64| {
+        let status = webhook(&code, device, sid, event, start + offset, false).await;
+        assert_eq!(status, 204);
+    };
+    let listed = async || {
+        client
+            .meeting_participants(&ha.token, &code)
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.id == first.participant_id)
+    };
+
+    send(&first_device, "a", "participant_joined", 0).await;
+    send(&second_device, "b", "participant_joined", 1).await;
+    send(&first_device, "a", "participant_left", 10).await;
+    assert!(listed().await, "the other device is still connected");
+    send(&second_device, "b", "participant_left", 11).await;
+    assert!(!listed().await, "no connection left");
+
+    // A reconnect may report the old connection's end before the new one's start.
+    send(&second_device, "c", "participant_joined", 12).await;
+    assert!(listed().await, "connected again");
+    send(&second_device, "c", "participant_left", 20).await;
+    assert!(!listed().await);
+    // A repeated, late "joined" of an ended connection changes nothing.
+    send(&second_device, "c", "participant_joined", 12).await;
+    assert!(!listed().await);
+
+    send(&second_device, "d", "participant_joined", 21).await;
+    client
+        .remove_participant(&ha.token, &code, &first.participant_id)
+        .await
+        .unwrap();
+    send(&second_device, "d", "participant_left", 22).await;
+    send(&second_device, "e", "participant_joined", 30).await;
+    assert!(!listed().await, "a removed participant stays removed");
+}
+
 async fn recording(client: &dyn V1Client) -> (String, Session, Joined) {
     let ha = sign_in(client, "Hà", "ha-record").await;
     let linh = sign_in(client, "Linh", "linh-record").await;
@@ -444,6 +496,22 @@ async fn recording_notice_clears_on_disconnect_api() {
             .recording_by
             .is_none()
     );
+    // The LiveKit disconnect also took Linh out of the participant list: she joins again.
+    let again = join(&client, &linh, &code).await;
+    assert_eq!(
+        webhook(
+            &code,
+            &identity(&again),
+            "again",
+            "participant_joined",
+            seconds + 1,
+            false
+        )
+        .await,
+        204
+    );
+    // A repeated disconnect of the old connection must not end a recording that started later.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     client
         .set_recording(&linh.token, &code, true)
         .await
