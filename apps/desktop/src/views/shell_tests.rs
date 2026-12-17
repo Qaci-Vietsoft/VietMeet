@@ -1255,6 +1255,12 @@ fn schedule_dialog_checks_times_then_saves_and_the_organizer_can_cancel() {
 #[test]
 fn join_button_shows_only_inside_the_ten_minute_window() {
     use crate::meetings::{DEFAULT_ZONE, MeetingKind, NewMeeting};
+    // A fixed clock at noon on a Wednesday (Vietnam time): the meetings an hour apart never
+    // cross midnight or the week edge, whatever time the test runs.
+    let noon = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00+07:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    crate::views::calendar::set_test_now(Some(noon));
     let mut harness = open_calendar();
     let (token, api) = {
         let a = app_mut(&mut harness);
@@ -1283,10 +1289,7 @@ fn join_button_shows_only_inside_the_ten_minute_window() {
     let joins = harness
         .query_all_by_role_and_label(Role::Button, "Tham gia")
         .count();
-    let crossing_midnight = now.date_naive() != (now + chrono::Duration::minutes(90)).date_naive();
-    if !crossing_midnight {
-        assert_eq!(joins, 1);
-    }
+    assert_eq!(joins, 1);
     harness
         .get_by_role_and_label(Role::Button, "Tham gia")
         .click();
