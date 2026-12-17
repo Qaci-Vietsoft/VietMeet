@@ -17,7 +17,7 @@ use crate::markdown::{
 use crate::sync::{ChatStore, ConversationState, PendingMessage, PendingState, SyncStatus};
 use crate::theme::{Tokens, ds};
 use crate::views::chat_panel::ime_composer;
-use crate::views::files::attachment_rows;
+use crate::views::files::{AttachAction, attachment_rows};
 use crate::views::shell::empty_state;
 use crate::widgets::{Tone, banner, initials, primary_button, secondary_button};
 use vietmeet_client::v1::REACTION_EMOJI;
@@ -30,6 +30,7 @@ enum MessageAction {
     JumpTo { message_id: String },
     StartEdit { message_id: String, body: String },
     Download(Attachment),
+    OpenFile(Attachment),
     SaveEdit { message_id: String, body: String },
     CancelEdit,
     Delete { message_id: String },
@@ -722,6 +723,17 @@ impl App {
                     self.scroll_to_message = Some(message_id.clone());
                     self.highlighted_message = Some((message_id, Instant::now()));
                 }
+                MessageAction::OpenFile(a) => {
+                    self.conv_tab = ConversationTab::Files;
+                    self.open_file_detail(
+                        &conv.summary.id,
+                        &a.file_id,
+                        &a.name,
+                        &a.mime,
+                        a.size,
+                        a.version,
+                    );
+                }
                 MessageAction::Download(a) => {
                     self.download_file(&a.file_id, a.version, &a.name, a.size);
                 }
@@ -962,8 +974,14 @@ fn message_bubble(
                             if !msg.body.is_empty() {
                                 render_markdown(ui, &msg.body, &msg.mentions, color);
                             }
-                            if let Some(a) = attachment_rows(ui, &msg.attachments, color) {
-                                actions.push(MessageAction::Download(a));
+                            match attachment_rows(ui, &msg.attachments, color) {
+                                Some(AttachAction::Download(a)) => {
+                                    actions.push(MessageAction::Download(a));
+                                }
+                                Some(AttachAction::Open(a)) => {
+                                    actions.push(MessageAction::OpenFile(a));
+                                }
+                                None => {}
                             }
                         }
 

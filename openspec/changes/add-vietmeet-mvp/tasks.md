@@ -96,7 +96,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 14.1 T: scenario tests for Comments on a file, File preview, Channel file versions
 - [x] 14.2 B: versions, comments, activity; integration tests
-- [ ] 14.3 F: preview pane, comments thread, versions list; unit tests
+- [x] 14.3 F: preview pane, comments thread, versions list; unit tests
 
 ## 15. M15 — Presence and notifications (9.10)
 

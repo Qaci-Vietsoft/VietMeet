@@ -73,6 +73,22 @@ pub enum FilesMsg {
     Saved(String, Result<PathBuf, String>),
     /// Files chosen in the system dialog (none when it was cancelled).
     Picked(String, Vec<PathBuf>, bool, bool),
+    /// Versions and comments of a file (M14).
+    Detail(
+        String,
+        Result<Vec<vietmeet_client::v1::FileVersionInfo>, ApiError>,
+        Result<Vec<vietmeet_client::v1::FileComment>, ApiError>,
+    ),
+    /// Preview of a file version, or why there is none.
+    Preview(
+        String,
+        u32,
+        Box<Result<crate::views::file_detail::Preview, String>>,
+    ),
+    CommentAdded(
+        String,
+        Box<Result<vietmeet_client::v1::FileComment, ApiError>>,
+    ),
 }
 
 #[derive(Default)]
@@ -91,6 +107,9 @@ pub struct FilesState {
     pub picking: bool,
     /// The path dialog has had its first frame (the field takes focus on it).
     pub dialog_seen: bool,
+    /// The file whose details are open (M14).
+    pub detail: Option<crate::views::file_detail::Detail>,
+    pub comment_ime: crate::chat::ImeGuard,
     /// Dialogs asked for in test runs.
     pub picks_asked: u32,
 }
@@ -520,6 +539,9 @@ impl App {
                     self.files.staged.entry(conv).or_default().extend(ready);
                 }
             },
+            msg @ (FilesMsg::Detail(..) | FilesMsg::Preview(..) | FilesMsg::CommentAdded(..)) => {
+                self.apply_detail_msg(msg);
+            }
             FilesMsg::Picked(conv, paths, auto, unavailable) => {
                 self.files.picking = false;
                 if unavailable {
@@ -704,6 +726,9 @@ impl App {
     /// The "Tệp" tab of a chat or channel.
     pub(crate) fn files_tab(&mut self, ui: &mut Ui, conversation: &str, last_seq: Option<u64>) {
         let t = Tokens::of(ui);
+        if self.file_detail_page(ui, conversation) {
+            return;
+        }
         self.refresh_files(ui, conversation, last_seq);
         self.take_dropped_files(ui, conversation, true);
         self.file_notice_bar(ui);
@@ -742,13 +767,13 @@ impl App {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for file in &files {
-                self.file_row(ui, file);
+                self.file_row(ui, conversation, file);
                 ui.add_space(4.0);
             }
         });
     }
 
-    fn file_row(&mut self, ui: &mut Ui, file: &FileSummary) {
+    fn file_row(&mut self, ui: &mut Ui, conversation: &str, file: &FileSummary) {
         let t = Tokens::of(ui);
         let saving = self
             .files
@@ -800,18 +825,35 @@ impl App {
                                 );
                             }
                         });
+                        if secondary_button(ui, "Chi tiết", 90.0).clicked() {
+                            self.open_file_detail(
+                                conversation,
+                                &file.id,
+                                &file.name,
+                                &file.mime,
+                                file.size,
+                                file.current_version,
+                            );
+                        }
                     });
                 });
             });
     }
 }
 
-/// The attachments of a message, one row each; returns the one to save.
+/// What was asked on an attachment row.
+pub enum AttachAction {
+    Download(Attachment),
+    /// Show preview, versions and comments.
+    Open(Attachment),
+}
+
+/// The attachments of a message, one row each; returns what was clicked.
 pub fn attachment_rows(
     ui: &mut Ui,
     attachments: &[Attachment],
     color: egui::Color32,
-) -> Option<Attachment> {
+) -> Option<AttachAction> {
     let mut save = None;
     for a in attachments {
         ui.horizontal(|ui| {
@@ -820,8 +862,11 @@ pub fn attachment_rows(
                     .font(font_medium(ds::TEXT_SMALL))
                     .color(color),
             );
+            if ui.small_button("Xem").clicked() {
+                save = Some(AttachAction::Open(a.clone()));
+            }
             if ui.small_button("Tải xuống").clicked() {
-                save = Some(a.clone());
+                save = Some(AttachAction::Download(a.clone()));
             }
         });
     }

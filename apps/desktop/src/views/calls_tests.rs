@@ -561,11 +561,111 @@ fn files_against_a_real_server() {
         std::fs::read(dir.join("saved/bao-cao.txt")).unwrap(),
         content
     );
+    // Details: the file's comments and versions through the app, as the detail page does.
+    binh.open_file_detail(&chat, &a.file_id, &a.name, &a.mime, a.size, a.version);
+    binh.files.detail.as_mut().unwrap().draft = "Đã nhận, cảm ơn".into();
+    binh.send_comment_for_test();
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1]
+            .files
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.comments.len() == 1)
+    });
+    ha.open_file_detail(&chat, &a.file_id, &a.name, &a.mime, a.size, a.version);
+    ha.refresh_detail_now_for_test();
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[0].files.detail.as_ref().is_some_and(|d| {
+            d.comments.first().map(|c| c.body.as_str()) == Some("Đã nhận, cảm ơn")
+                && d.versions.len() == 1
+        })
+    });
     // The Files tab list.
     let list = binh
         .runtime()
         .block_on(v1.files(&binh.token(), &chat))
         .unwrap();
     assert_eq!(list.len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M14: open a file, see its versions, comment on it and see the other person's comment.
+#[test]
+fn a_file_detail_shows_versions_and_comments_of_both_people() {
+    use crate::views::files::StagedState;
+    use vietmeet_client::v1::{ConversationKind, CreateConversation};
+    let world = World::new();
+    let mut ha = world.app("Hà", "ha@example.test");
+    let mut binh = world.app("Bình", "binh@example.test");
+    let token = ha.token();
+    let binh_id = id(&binh);
+    let chat = ha
+        .runtime()
+        .block_on(world.v1.create_conversation(
+            &token,
+            CreateConversation {
+                kind: ConversationKind::Direct,
+                member_ids: vec![binh_id],
+                title: None,
+            },
+        ))
+        .unwrap()
+        .summary
+        .id;
+    let dir = std::env::temp_dir().join(format!("vm-detail-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("ghi-chu.md");
+    std::fs::write(&source, "# Tiêu đề\n\nNội dung").unwrap();
+    ha.stage_file(&chat, &source, true);
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1]
+            .sync
+            .as_ref()
+            .and_then(|s| s.snapshot().conversations.get(&chat).cloned())
+            .is_some_and(|c| c.messages.iter().any(|m| !m.attachments.is_empty()))
+    });
+    let attachment = binh.sync.as_ref().unwrap().snapshot().conversations[&chat]
+        .messages
+        .iter()
+        .find_map(|m| m.attachments.first().cloned())
+        .unwrap();
+    for app in [&mut ha, &mut binh] {
+        app.open_file_detail(
+            &chat,
+            &attachment.file_id,
+            &attachment.name,
+            &attachment.mime,
+            attachment.size,
+            attachment.version,
+        );
+    }
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1]
+            .files
+            .detail
+            .as_ref()
+            .is_some_and(|d| matches!(d.preview, crate::views::file_detail::Preview::Markdown(_)))
+    });
+    // Comments through the real code path: the draft is sent as the composer would.
+    ha.files.detail.as_mut().unwrap().draft = "Đã xem, ổn".into();
+    ha.send_comment_for_test();
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[0]
+            .files
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.comments.len() == 1)
+    });
+    // The other person reads it on the next reload.
+    binh.refresh_detail_now_for_test();
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1].files.detail.as_ref().is_some_and(|d| {
+            d.comments.len() == 1
+                && d.comments[0].body == "Đã xem, ổn"
+                && d.versions.len() == 1
+                && d.versions[0].version == 1
+        })
+    });
+    let _ = StagedState::Uploading;
     std::fs::remove_dir_all(&dir).unwrap();
 }
