@@ -101,8 +101,6 @@ fn find<'a>(list: &'a [Participant], user: &Session) -> &'a Participant {
         .unwrap_or_else(|| panic!("{} is not listed", user.user.display_name))
 }
 
-/// Requirement: Lobby
-/// Scenario: Admit from the lobby
 async fn lobby_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let code = meeting(client, &c, LobbyMode::Everyone).await;
@@ -302,8 +300,6 @@ async fn cancel_lobby_flow(client: &dyn V1Client) {
     );
 }
 
-/// Requirement: Meeting roles
-/// Scenario: Promote to presenter
 async fn roles_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let code = meeting(client, &c, LobbyMode::OrgBypass).await;
@@ -522,8 +518,6 @@ fn sources(token: &str) -> Vec<String> {
 
 #[tokio::test]
 #[ignore = "requires the VietMeet Compose stack"]
-/// Requirement: Presenter-only sharing
-/// Scenario: Demoted while sharing
 async fn grants_follow_the_role_api() {
     let client = http();
     let c = crew(&client).await;
@@ -666,8 +660,6 @@ mod livekit {
 
     #[tokio::test]
     #[ignore = "requires the VietMeet Compose stack"]
-    /// Requirement: Meeting roles
-    /// Scenario: Remove a participant
     async fn roles_reach_livekit_api() {
         let client = http();
         let c = crew(&client).await;

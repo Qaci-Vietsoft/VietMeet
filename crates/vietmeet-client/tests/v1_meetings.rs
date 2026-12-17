@@ -92,8 +92,6 @@ async fn chat_ids(client: &dyn V1Client, user: &Session) -> HashSet<String> {
         .collect()
 }
 
-/// Requirement: Meet now
-/// Scenario: Start Meet now
 async fn instant_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let meeting = client.create_meeting(&c.ha.token, instant()).await.unwrap();
@@ -151,8 +149,6 @@ async fn instant_flow(client: &dyn V1Client) {
     assert!(theirs.iter().all(|m| m.code != meeting.code));
 }
 
-/// Requirement: Schedule a meeting
-/// Scenario: End before start
 async fn validation_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let ha = &c.ha.token;
@@ -211,8 +207,6 @@ async fn validation_flow(client: &dyn V1Client) {
     assert_eq!(second(&made.starts_at), "2030-01-02T02:00:00");
 }
 
-/// Requirement: Schedule a meeting
-/// Scenario: Schedule a meeting
 async fn schedule_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let mut linh_socket = client.socket(&c.linh.token).await.unwrap();
@@ -325,8 +319,6 @@ async fn schedule_flow(client: &dyn V1Client) {
     );
 }
 
-/// Requirement: Meetings calendar tab
-/// Scenario: Meeting across midnight
 async fn midnight_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     // 23:30-00:30 Hanoi time: 16:30-17:30 UTC; a UTC+7 day boundary is at 17:00 UTC.
@@ -360,8 +352,6 @@ async fn midnight_flow(client: &dyn V1Client) {
     }
 }
 
-/// Requirement: Schedule a meeting
-/// Scenario: Organizer edits or cancels
 async fn update_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let meeting = client
@@ -597,8 +587,6 @@ async fn cancel_flow(client: &dyn V1Client) {
         .unwrap();
 }
 
-/// Requirement: Join by link or code
-/// Scenario: Unknown or cancelled meeting
 async fn join_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let mut request = scheduled(
@@ -691,8 +679,6 @@ async fn join_flow(client: &dyn V1Client) {
     }
 }
 
-/// Requirement: Meeting chat history
-/// Scenario: Read after the meeting
 async fn chat_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let meeting = client

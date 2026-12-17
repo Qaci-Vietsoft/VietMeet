@@ -8,3 +8,5 @@ mod chat_m2_m4;
 mod chat_m5_m7;
 #[path = "scenario/helpers.rs"]
 mod helpers;
+#[path = "scenario/meetings_m8_m10.rs"]
+mod meetings_m8_m10;

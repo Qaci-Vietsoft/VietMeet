@@ -53,10 +53,6 @@ async fn join(client: &dyn V1Client, session: &Session, code: &str) -> Joined {
     join
 }
 
-/// Requirement: Raise hand
-/// Scenario: Organizer lowers a hand
-/// Requirement: Live reactions
-/// Scenario: Reaction flood
 async fn engagement(client: &dyn V1Client) {
     let ha = sign_in(client, "Hà", "ha").await;
     let linh = sign_in(client, "Linh", "linh").await;
@@ -254,8 +250,6 @@ async fn webhook(
         .status()
 }
 
-/// Requirement: Attendance report
-/// Scenario: Rejoin counted once
 #[tokio::test]
 #[ignore = "requires the VietMeet Compose stack"]
 async fn attendance_merges_rejoins_and_overlapping_devices_api() {
