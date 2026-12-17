@@ -101,6 +101,8 @@ fn find<'a>(list: &'a [Participant], user: &Session) -> &'a Participant {
         .unwrap_or_else(|| panic!("{} is not listed", user.user.display_name))
 }
 
+/// Requirement: Lobby
+/// Scenario: Admit from the lobby
 async fn lobby_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let code = meeting(client, &c, LobbyMode::Everyone).await;
@@ -300,6 +302,8 @@ async fn cancel_lobby_flow(client: &dyn V1Client) {
     );
 }
 
+/// Requirement: Meeting roles
+/// Scenario: Promote to presenter
 async fn roles_flow(client: &dyn V1Client) {
     let c = crew(client).await;
     let code = meeting(client, &c, LobbyMode::OrgBypass).await;
@@ -518,6 +522,8 @@ fn sources(token: &str) -> Vec<String> {
 
 #[tokio::test]
 #[ignore = "requires the VietMeet Compose stack"]
+/// Requirement: Presenter-only sharing
+/// Scenario: Demoted while sharing
 async fn grants_follow_the_role_api() {
     let client = http();
     let c = crew(&client).await;
@@ -561,7 +567,12 @@ mod livekit {
     use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
 
     fn base() -> String {
-        std::env::var("VIETMEET_LIVEKIT_URL").unwrap_or_else(|_| "http://127.0.0.1:17880".into())
+        std::env::var("VIETMEET_LIVEKIT_URL").unwrap_or_else(|_| {
+            format!(
+                "http://127.0.0.1:{}",
+                std::env::var("LIVEKIT_PORT").unwrap_or_else(|_| "17880".into())
+            )
+        })
     }
 
     fn admin(room: &str) -> String {
@@ -614,7 +625,14 @@ mod livekit {
             "{}/rtc?access_token={}&protocol=16&sdk=rust&version=1.0.0&auto_subscribe=1",
             joined.livekit_url, joined.livekit_token
         )
-        .replacen("ws://127.0.0.1:17880", &base().replacen("http", "ws", 1), 1);
+        .replacen(
+            &format!(
+                "ws://127.0.0.1:{}",
+                std::env::var("LIVEKIT_PORT").unwrap_or_else(|_| "17880".into())
+            ),
+            &base().replacen("http", "ws", 1),
+            1,
+        );
         let (mut socket, _) = connect_async(url).await.expect("LiveKit signalling");
         // The first frame is the join response.
         let first = timeout(Duration::from_secs(5), socket.next())
@@ -648,6 +666,8 @@ mod livekit {
 
     #[tokio::test]
     #[ignore = "requires the VietMeet Compose stack"]
+    /// Requirement: Meeting roles
+    /// Scenario: Remove a participant
     async fn roles_reach_livekit_api() {
         let client = http();
         let c = crew(&client).await;
