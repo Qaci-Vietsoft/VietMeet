@@ -21,6 +21,10 @@ pub trait V1Client: Send + Sync {
     async fn feco_exchange(&self, request: FecoExchange) -> Result<Session>;
     /// `GET /auth/config` (M16): the sign-in methods of this server.
     async fn auth_config(&self) -> Result<AuthConfig>;
+    /// `GET /admin/policies` (M17): organisation administrators only.
+    async fn policies(&self, token: &str) -> Result<Policies>;
+    /// `PUT /admin/policies` (M17): replaces all four policies.
+    async fn set_policies(&self, token: &str, request: Policies) -> Result<Policies>;
     async fn logout(&self, token: &str) -> Result<()>;
     async fn me(&self, token: &str) -> Result<User>;
     async fn users(&self, token: &str, q: &str, limit: Option<u32>) -> Result<Vec<User>>;

@@ -43,6 +43,8 @@ struct Fixture {
     /// `(F-Eco organisation id, sub)` to user id (M16).
     feco_users: HashMap<(String, String), String>,
     used_codes: std::collections::HashSet<String>,
+    /// The single organisation's policies (M17).
+    policies: Policies,
     next_id: u64,
 }
 
@@ -106,6 +108,7 @@ impl Default for FakeV1Client {
             presence: HashMap::new(),
             feco_users: HashMap::new(),
             used_codes: Default::default(),
+            policies: Policies::default(),
             next_id: 0,
         };
         for (name, email) in [
@@ -503,6 +506,28 @@ impl V1Client for FakeV1Client {
             dev_sign_in: true,
             feco: Some(FecoConfig::default()),
         })
+    }
+
+    async fn policies(&self, token: &str) -> Result<Policies> {
+        let state = self.0.lock().unwrap();
+        let user = state.user(state.signed_in(token)?)?;
+        if !user.is_admin {
+            return Err(error(codes::FORBIDDEN));
+        }
+        Ok(state.policies)
+    }
+
+    async fn set_policies(&self, token: &str, request: Policies) -> Result<Policies> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.user(state.signed_in(token)?)?;
+        if !user.is_admin {
+            return Err(error(codes::FORBIDDEN));
+        }
+        if !request.is_valid() {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        state.policies = request;
+        Ok(request)
     }
 
     async fn logout(&self, token: &str) -> Result<()> {
@@ -1132,7 +1157,9 @@ impl V1Client for FakeV1Client {
         let mut state = self.0.lock().unwrap();
         let user = state.user(state.signed_in(token)?)?.clone();
         let room = state.room(&user.id, &request.conversation_id)?;
-        if request.size > 25_000_000 {
+        if i64::try_from(request.size).map_or(true, |size| {
+            size > 25_000_000.min(state.policies.max_file_bytes())
+        }) {
             return Err(error(codes::PAYLOAD_TOO_LARGE));
         }
         let name = request.name.trim();

@@ -1,4 +1,5 @@
 mod activity;
+mod admin;
 mod chat;
 mod edit;
 mod feco;
@@ -60,6 +61,8 @@ pub(super) fn routes() -> Router<App> {
         .route("/me/presence", put(presence::put))
         .route("/me/idle", put(presence::idle))
         .route("/presence", get(presence::get))
+        .route("/admin/policies", get(admin::get).put(admin::put))
+        .route("/webhooks/feco", post(admin::webhook))
         .route("/dev/notifications", get(notifications::dev_list))
         .route("/conversations/{id}/mute", put(chat::mute))
         .route("/users", get(identity::users))

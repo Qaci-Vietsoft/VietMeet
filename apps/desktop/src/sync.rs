@@ -3147,6 +3147,19 @@ mod tests {
         async fn auth_config(&self) -> vietmeet_client::Result<vietmeet_client::v1::AuthConfig> {
             self.inner.auth_config().await
         }
+        async fn policies(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Policies> {
+            self.inner.policies(token).await
+        }
+        async fn set_policies(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::Policies,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Policies> {
+            self.inner.set_policies(token, request).await
+        }
         async fn presence_socket(
             &self,
             token: &str,

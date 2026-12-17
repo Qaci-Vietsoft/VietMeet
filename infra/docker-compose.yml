@@ -66,6 +66,8 @@ services:
       # first attempt on purpose to show the retry.
       # F-Eco sign-in through the stub issuer (needs VIETMEET_DEV_AUTH=1; the other instances have none).
       VIETMEET_FECO_STUB: "1"
+      # Shared secret of the F-Eco lifecycle webhooks (a public test value, not a credential).
+      VIETMEET_FECO_WEBHOOK_SECRET: compose-test-feco-webhook
       VIETMEET_PRESENCE_OFFLINE_SECONDS: "2"
       VIETMEET_FORWARD_NOTIFICATIONS: "1"
       VIETMEET_FECO_NOTIFY_FAIL_FIRST: "1"
