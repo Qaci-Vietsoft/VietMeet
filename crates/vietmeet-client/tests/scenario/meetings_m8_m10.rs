@@ -3,7 +3,6 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::StreamExt;
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -788,9 +787,12 @@ async fn send_a_reaction() {
     }
     let mut reconnect = connect_ws(&c.ha.token).await;
     assert!(
-        timeout(Duration::from_millis(250), reconnect.next())
-            .await
-            .is_err(),
+        timeout(
+            Duration::from_millis(250),
+            next_server_event(&mut reconnect)
+        )
+        .await
+        .is_err(),
         "the live reaction was replayed"
     );
 }
@@ -827,7 +829,7 @@ async fn reaction_flood() {
         event(&mut socket, |e| e == &expected).await;
     }
     assert!(
-        timeout(Duration::from_millis(250), socket.next())
+        timeout(Duration::from_millis(250), next_server_event(&mut socket))
             .await
             .is_err(),
         "extra reaction was broadcast"
