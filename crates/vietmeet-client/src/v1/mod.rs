@@ -10,6 +10,9 @@ use crate::{Result, http::error};
 pub use fake::FakeV1Client;
 pub use http::HttpV1Client;
 
+/// Called with the byte count so far during a transfer.
+pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
+
 /// Signed-in chat API shared by the HTTP client and the desktop fixture.
 #[async_trait]
 pub trait V1Client: Send + Sync {
@@ -91,6 +94,31 @@ pub trait V1Client: Send + Sync {
     ) -> Result<FileDownload>;
     async fn get_file(&self, token: &str, download: &FileDownload) -> Result<Vec<u8>>;
     async fn files(&self, token: &str, conversation: &str) -> Result<Vec<FileSummary>>;
+    /// [`V1Client::put_file`] that reports the bytes sent so far. The default reports once at the
+    /// end; the HTTP client reports as the body goes out.
+    async fn put_file_progress(
+        &self,
+        token: &str,
+        upload: &FileUpload,
+        bytes: Vec<u8>,
+        progress: Progress,
+    ) -> Result<()> {
+        let total = bytes.len() as u64;
+        self.put_file(token, upload, bytes).await?;
+        progress(total);
+        Ok(())
+    }
+    /// [`V1Client::get_file`] that reports the bytes received so far.
+    async fn get_file_progress(
+        &self,
+        token: &str,
+        download: &FileDownload,
+        progress: Progress,
+    ) -> Result<Vec<u8>> {
+        let bytes = self.get_file(token, download).await?;
+        progress(bytes.len() as u64);
+        Ok(bytes)
+    }
 
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.

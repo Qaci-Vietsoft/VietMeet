@@ -15,7 +15,7 @@ use tokio_tungstenite::{
 };
 use vietmeet_core::v1::*;
 
-use super::{Connection, V1Client, V1Socket};
+use super::{Connection, Progress, V1Client, V1Socket};
 use crate::{Result, http::error};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -348,6 +348,54 @@ impl V1Client for HttpV1Client {
                 .body(bytes),
         )
         .await
+    }
+
+    async fn put_file_progress(
+        &self,
+        token: &str,
+        upload: &FileUpload,
+        bytes: Vec<u8>,
+        progress: Progress,
+    ) -> Result<()> {
+        const CHUNK: usize = 64 * 1024;
+        let total = bytes.len();
+        let mut sent = 0usize;
+        let chunks = bytes
+            .chunks(CHUNK)
+            .map(<[u8]>::to_vec)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let body =
+            reqwest::Body::wrap_stream(futures_util::stream::iter(chunks.map(move |chunk| {
+                sent += chunk.len();
+                progress(sent as u64);
+                Ok::<_, std::io::Error>(chunk)
+            })));
+        empty(
+            self.transfer(Method::PUT, &upload.upload_url, token)?
+                .header(reqwest::header::CONTENT_LENGTH, total)
+                .body(body),
+        )
+        .await
+    }
+
+    async fn get_file_progress(
+        &self,
+        token: &str,
+        download: &FileDownload,
+        progress: Progress,
+    ) -> Result<Vec<u8>> {
+        let mut response = success(self.transfer(Method::GET, &download.url, token)?).await?;
+        let mut all = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| error("transport_error"))?
+        {
+            all.extend_from_slice(&chunk);
+            progress(all.len() as u64);
+        }
+        Ok(all)
     }
 
     async fn complete_file_upload(

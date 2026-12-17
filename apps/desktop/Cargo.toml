@@ -21,6 +21,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = { version = "0.32", features = ["bundled"] }
 unicode-normalization = "0.1"
 sha2 = "0.10"
+# Native file picker (xdg-desktop-portal on Linux, the system dialogs elsewhere).
+rfd = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
 # Local recording (design.md §3.9): VP8 and Opus in WebM, all pure Rust (MIT, Apache-2.0, BSD-3).

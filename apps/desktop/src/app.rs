@@ -153,7 +153,7 @@ pub struct App {
     pub config: Config,
     pub settings: Settings,
     saved: Settings,
-    repaint: Repaint,
+    pub(crate) repaint: Repaint,
     inbox: mpsc::Receiver<(u64, Msg)>,
     outbox: mpsc::Sender<(u64, Msg)>,
     /// Bumped on navigation so late results from an abandoned screen are ignored.

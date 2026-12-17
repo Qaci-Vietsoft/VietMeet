@@ -523,10 +523,16 @@ fn chat_list_row(
     let preview = match &conv.summary.last_message {
         Some(m) if m.deleted => "Tin nhắn đã bị xóa".to_owned(),
         Some(m) => {
-            if conv.summary.kind == vietmeet_client::v1::ConversationKind::Group {
-                format!("{}: {}", m.author.display_name, m.excerpt)
+            // A message with only attachments has no text excerpt.
+            let excerpt = if m.excerpt.trim().is_empty() {
+                "Đã gửi một tệp"
             } else {
-                m.excerpt.clone()
+                m.excerpt.as_str()
+            };
+            if conv.summary.kind == vietmeet_client::v1::ConversationKind::Group {
+                format!("{}: {excerpt}", m.author.display_name)
+            } else {
+                excerpt.to_owned()
             }
         }
         None => "Chưa có tin nhắn".to_owned(),

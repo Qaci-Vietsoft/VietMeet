@@ -45,6 +45,8 @@ pub struct DeviceCheck {
     pub mic_card_level: Option<Level>,
     /// The device names the levels were read for.
     levels_for: Option<(Option<String>, Option<String>)>,
+    /// The sound-card devices the levels belong to.
+    card: (Option<String>, Option<String>),
     pub mic_test: MicTest,
 }
 
@@ -78,6 +80,7 @@ impl DeviceCheck {
         self.open = false;
         self.mic_test = MicTest::Idle;
         self.levels_for = None;
+        self.card = Default::default();
         self.listed_at = None;
         // A listing still under way belongs to the screen being left and is dropped.
         self.listing = false;
@@ -293,30 +296,41 @@ impl App {
         if self.device_check.levels_for.as_ref() == Some(&key) {
             return;
         }
-        self.device_check.speaker_level = volume::read(Kind::Speaker, key.0.as_deref());
-        self.device_check.mic_card_level = volume::read(Kind::Microphone, key.1.as_deref());
+        let speaker = volume::resolve(Kind::Speaker, key.0.as_deref());
+        let mic = volume::resolve(Kind::Microphone, key.1.as_deref());
+        self.device_check.speaker_level = speaker
+            .as_deref()
+            .and_then(|d| volume::read(Kind::Speaker, Some(d)));
+        self.device_check.mic_card_level = mic
+            .as_deref()
+            .and_then(|d| volume::read(Kind::Microphone, Some(d)));
+        self.device_check.card = (speaker, mic);
         self.device_check.levels_for = Some(key);
     }
 
     pub fn set_speaker_volume(&mut self, volume: f32) {
         if let Some(level) = &mut self.device_check.speaker_level {
             level.volume = volume;
-            level.muted = level.muted && volume > 0.0;
-            volume::set_volume(Kind::Speaker, self.speaker_name(), volume);
+            if level.muted && volume > 0.0 {
+                // Dragging the slider of a muted speaker unmutes it.
+                level.muted = false;
+                volume::set_muted(Kind::Speaker, self.device_check.card.0.clone(), false);
+            }
+            volume::set_volume(Kind::Speaker, self.device_check.card.0.clone(), volume);
         }
     }
 
     pub fn set_speaker_muted(&mut self, muted: bool) {
         if let Some(level) = &mut self.device_check.speaker_level {
             level.muted = muted;
-            volume::set_muted(Kind::Speaker, self.speaker_name(), muted);
+            volume::set_muted(Kind::Speaker, self.device_check.card.0.clone(), muted);
         }
     }
 
     pub fn set_mic_volume(&mut self, volume: f32) {
         if let Some(level) = &mut self.device_check.mic_card_level {
             level.volume = volume;
-            volume::set_volume(Kind::Microphone, self.microphone_name(), volume);
+            volume::set_volume(Kind::Microphone, self.device_check.card.1.clone(), volume);
         }
     }
 
@@ -494,6 +508,7 @@ impl App {
         let synthetic = self.test_media();
         let t = Tokens::of(ui);
         let mut close = false;
+        let max_height = (ui.ctx().content_rect().height() - 240.0).clamp(300.0, 600.0);
         egui::Window::new("Thiết bị")
             .collapsible(false)
             .resizable(false)
@@ -501,7 +516,7 @@ impl App {
             .show(ui.ctx(), |ui| {
                 ui.set_width(320.0);
                 egui::ScrollArea::vertical()
-                    .max_height(480.0)
+                    .max_height(max_height)
                     .show(ui, |ui| {
                         ui.set_width(300.0);
                         let speakers: Vec<String> =

@@ -431,7 +431,12 @@ fn a_file_is_sent_in_a_chat_listed_and_saved_by_the_other_person() {
         ("bao-cao.txt", 9)
     );
 
-    binh.download_file(&attachment.file_id, attachment.version, &attachment.name);
+    binh.download_file(
+        &attachment.file_id,
+        attachment.version,
+        &attachment.name,
+        attachment.size,
+    );
     wait(&mut [&mut ha, &mut binh], |apps| {
         matches!(&apps[1].files.notice, Some((false, _, Some(_))))
     });
@@ -440,7 +445,12 @@ fn a_file_is_sent_in_a_chat_listed_and_saved_by_the_other_person() {
         "xin chào"
     );
     // A second save does not overwrite the first.
-    binh.download_file(&attachment.file_id, attachment.version, &attachment.name);
+    binh.download_file(
+        &attachment.file_id,
+        attachment.version,
+        &attachment.name,
+        attachment.size,
+    );
     wait(&mut [&mut ha, &mut binh], |apps| {
         dir.join("saved/bao-cao (2).txt").exists() && apps[1].files.notice.is_some()
     });
@@ -519,6 +529,13 @@ fn files_against_a_real_server() {
         "{:?}",
         ha.files.staged[&chat]
     );
+    // The upload reported every byte as it went out.
+    assert_eq!(
+        ha.files.staged[&chat][0]
+            .sent
+            .load(std::sync::atomic::Ordering::Relaxed),
+        300_000
+    );
     assert!(ha.send_staged(&chat, ""));
     wait(&mut [&mut ha, &mut binh], |apps| {
         apps[1]
@@ -535,7 +552,7 @@ fn files_against_a_real_server() {
         .unwrap();
     let a = &message.attachments[0];
     assert_eq!((a.name.as_str(), a.size), ("bao-cao.txt", 300_000));
-    binh.download_file(&a.file_id, a.version, &a.name);
+    binh.download_file(&a.file_id, a.version, &a.name, a.size);
     wait(&mut [&mut ha, &mut binh], |apps| {
         apps[1].files.notice.is_some()
     });

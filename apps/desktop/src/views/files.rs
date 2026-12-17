@@ -1,14 +1,18 @@
 //! Files (M13): attach files to a message, receive and save them, and the "Tệp" tab of chats
 //! and channels. Upload goes begin → PUT → complete (design.md §3.11), then a message with the
 //! attachments is sent; the message reaches everybody, including this window, through the socket.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use chrono::DateTime;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use sha2::{Digest, Sha256};
+use vietmeet_client::v1::Progress;
 use vietmeet_client::v1::{
     Attachment, AttachmentRef, BeginFileUpload, FileSummary, MAX_FILE_ATTACHMENTS, Message,
     SendMessage, codes,
@@ -47,6 +51,8 @@ pub struct Staged {
     pub auto_send: bool,
     /// Where it came from, for "Thử lại".
     pub path: PathBuf,
+    /// Bytes sent so far.
+    pub sent: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -65,6 +71,8 @@ pub enum FilesMsg {
     Posted(String, Vec<Staged>, Box<Result<Message, ApiError>>),
     /// `file_id:version` and where it was saved, or the error text.
     Saved(String, Result<PathBuf, String>),
+    /// Files chosen in the system dialog (none when it was cancelled).
+    Picked(String, Vec<PathBuf>, bool, bool),
 }
 
 #[derive(Default)]
@@ -74,11 +82,17 @@ pub struct FilesState {
     next_id: u64,
     /// `(is_error, text, saved file)`.
     pub notice: Option<(bool, String, Option<PathBuf>)>,
-    saving: HashSet<String>,
+    pub(crate) saving: HashMap<String, (Arc<AtomicU64>, u64)>,
     /// The "Đính kèm tệp" dialog: the conversation and the typed path.
     pub path_dialog: Option<(String, String)>,
     /// Where downloads go; the system downloads folder when unset (tests set it).
     pub download_dir: Option<PathBuf>,
+    /// The system dialog is open.
+    pub picking: bool,
+    /// The path dialog has had its first frame (the field takes focus on it).
+    pub dialog_seen: bool,
+    /// Dialogs asked for in test runs.
+    pub picks_asked: u32,
 }
 
 /// Media type for the extension; the server stores what is declared.
@@ -106,6 +120,14 @@ pub fn mime_for(name: &str) -> &'static str {
         "mp3" => "audio/mpeg",
         _ => "application/octet-stream",
     }
+}
+
+/// Whole percent of `total` done, at most 100.
+pub fn percent(done: u64, total: u64) -> u64 {
+    done.saturating_mul(100)
+        .checked_div(total)
+        .unwrap_or(0)
+        .min(100)
 }
 
 /// "1,2 MB" style size.
@@ -189,6 +211,7 @@ async fn upload(
     conversation: String,
     path: PathBuf,
     name: String,
+    progress: Progress,
 ) -> Result<(String, u32), String> {
     let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
         .await
@@ -211,7 +234,9 @@ async fn upload(
     };
     let fail = |e: ApiError| error_text(&e.code);
     let upload = v1.begin_file_upload(&token, request).await.map_err(fail)?;
-    v1.put_file(&token, &upload, bytes).await.map_err(fail)?;
+    v1.put_file_progress(&token, &upload, bytes, progress)
+        .await
+        .map_err(fail)?;
     v1.complete_file_upload(&token, &upload.file_id, upload.version)
         .await
         .map_err(fail)?;
@@ -219,6 +244,45 @@ async fn upload(
 }
 
 impl App {
+    /// A transfer callback that stores the byte count and asks for a repaint.
+    fn progress_to(&self, bytes: Arc<AtomicU64>) -> Progress {
+        let repaint = self.repaint.clone();
+        Arc::new(move |n| {
+            bytes.store(n, Ordering::Relaxed);
+            repaint();
+        })
+    }
+
+    /// Open the system file dialog; the chosen files come back as `FilesMsg::Picked`.
+    pub fn pick_files(&mut self, conversation: &str, auto_send: bool) {
+        if self.files.picking {
+            return;
+        }
+        if self.config.fake || self.config.synthetic {
+            // Test runs open no dialog.
+            self.files.picks_asked += 1;
+            return;
+        }
+        self.files.picking = true;
+        let conv = conversation.to_owned();
+        self.spawn(async move {
+            let started = Instant::now();
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Chọn tệp để gửi")
+                .pick_files()
+                .await;
+            // A dialog that "closes" at once never opened (no portal, no zenity): offer the
+            // typed path instead. A real cancel takes the user longer than this.
+            let unavailable = picked.is_none() && started.elapsed() < Duration::from_millis(400);
+            let paths = picked
+                .unwrap_or_default()
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect();
+            Msg::Files(FilesMsg::Picked(conv, paths, auto_send, unavailable))
+        });
+    }
+
     fn file_notice(&mut self, error: bool, text: impl Into<String>, saved: Option<PathBuf>) {
         self.files.notice = Some((error, text.into(), saved));
     }
@@ -265,8 +329,10 @@ impl App {
             );
             return;
         }
+        self.files.notice = None;
         self.files.next_id += 1;
         let id = self.files.next_id;
+        let sent = Arc::new(AtomicU64::new(0));
         self.files
             .staged
             .entry(conversation.to_owned())
@@ -278,11 +344,13 @@ impl App {
                 state: StagedState::Uploading,
                 auto_send,
                 path: path.to_owned(),
+                sent: sent.clone(),
             });
         let (v1, token, conv) = (self.v1_client(), self.token(), conversation.to_owned());
         let path = path.to_owned();
+        let progress = self.progress_to(sent);
         self.spawn(async move {
-            let result = upload(v1, token, conv.clone(), path, name).await;
+            let result = upload(v1, token, conv.clone(), path, name, progress).await;
             Msg::Files(FilesMsg::Uploaded(conv, id, result))
         });
     }
@@ -356,11 +424,14 @@ impl App {
     }
 
     /// Save an attachment or a listed file in the downloads folder.
-    pub fn download_file(&mut self, file_id: &str, version: u32, name: &str) {
+    pub fn download_file(&mut self, file_id: &str, version: u32, name: &str, size: u64) {
         let key = format!("{file_id}:{version}");
-        if !self.files.saving.insert(key.clone()) {
+        if self.files.saving.contains_key(&key) {
             return;
         }
+        let got = Arc::new(AtomicU64::new(0));
+        self.files.saving.insert(key.clone(), (got.clone(), size));
+        let progress = self.progress_to(got);
         let (v1, token) = (self.v1_client(), self.token());
         let (file_id, name) = (file_id.to_owned(), name.to_owned());
         let dir = self
@@ -375,7 +446,7 @@ impl App {
                     .await
                     .map_err(|e| error_text(&e.code))?;
                 let bytes = v1
-                    .get_file(&token, &grant)
+                    .get_file_progress(&token, &grant, progress)
                     .await
                     .map_err(|e| error_text(&e.code))?;
                 tokio::task::spawn_blocking(move || {
@@ -449,6 +520,21 @@ impl App {
                     self.files.staged.entry(conv).or_default().extend(ready);
                 }
             },
+            FilesMsg::Picked(conv, paths, auto, unavailable) => {
+                self.files.picking = false;
+                if unavailable {
+                    self.file_notice(
+                        false,
+                        "Không mở được hộp thoại chọn tệp. Hãy nhập đường dẫn.",
+                        None,
+                    );
+                    self.files.dialog_seen = false;
+                    self.files.path_dialog = Some((conv.clone(), String::new()));
+                }
+                for path in paths {
+                    self.stage_file(&conv, &path, auto);
+                }
+            }
             FilesMsg::Saved(key, result) => {
                 self.files.saving.remove(&key);
                 match result {
@@ -533,7 +619,13 @@ impl App {
         for s in &staged {
             ui.horizontal(|ui| {
                 let (state, color) = match &s.state {
-                    StagedState::Uploading => ("đang tải lên…".to_owned(), t.muted_fg),
+                    StagedState::Uploading => (
+                        format!(
+                            "đang tải lên {}%",
+                            percent(s.sent.load(Ordering::Relaxed), s.size)
+                        ),
+                        t.muted_fg,
+                    ),
                     StagedState::Ready { .. } => ("sẵn sàng".to_owned(), t.ok_fg),
                     StagedState::Failed(e) => (e.clone(), t.bad_fg),
                 };
@@ -543,6 +635,14 @@ impl App {
                         .color(t.heading),
                 );
                 ui.label(RichText::new(state).color(color).small());
+                if s.state == StagedState::Uploading {
+                    ui.add(
+                        egui::ProgressBar::new(
+                            percent(s.sent.load(Ordering::Relaxed), s.size) as f32 / 100.0,
+                        )
+                        .desired_width(90.0),
+                    );
+                }
                 if matches!(s.state, StagedState::Failed(_)) && ui.small_button("Thử lại").clicked()
                 {
                     retry = Some(s.id);
@@ -578,6 +678,10 @@ impl App {
                         .hint_text("Đường dẫn tệp")
                         .desired_width(f32::INFINITY),
                 );
+                if !self.files.dialog_seen {
+                    response.request_focus();
+                    self.files.dialog_seen = true;
+                }
                 attach = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
                     attach |= primary_button(ui, "Đính kèm", 120.0).clicked();
@@ -605,6 +709,10 @@ impl App {
         self.file_notice_bar(ui);
         ui.horizontal(|ui| {
             if primary_button(ui, "Tải tệp lên", 140.0).clicked() {
+                self.pick_files(conversation, true);
+            }
+            if ui.small_button("Gõ đường dẫn").clicked() {
+                self.files.dialog_seen = false;
                 self.files.path_dialog = Some((conversation.to_owned(), String::new()));
             }
             ui.label(
@@ -645,7 +753,8 @@ impl App {
         let saving = self
             .files
             .saving
-            .contains(&format!("{}:{}", file.id, file.current_version));
+            .get(&format!("{}:{}", file.id, file.current_version))
+            .map(|(got, total)| percent(got.load(Ordering::Relaxed), *total));
         egui::Frame::new()
             .fill(t.card)
             .stroke(egui::Stroke::new(1.0, t.border))
@@ -677,14 +786,18 @@ impl App {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if saving {
-                            "Đang tải…"
-                        } else {
-                            "Tải xuống"
+                        let label = match saving {
+                            Some(p) => format!("Đang tải {p}%"),
+                            None => "Tải xuống".to_owned(),
                         };
-                        ui.add_enabled_ui(!saving, |ui| {
-                            if secondary_button(ui, label, 110.0).clicked() {
-                                self.download_file(&file.id, file.current_version, &file.name);
+                        ui.add_enabled_ui(saving.is_none(), |ui| {
+                            if secondary_button(ui, &label, 130.0).clicked() {
+                                self.download_file(
+                                    &file.id,
+                                    file.current_version,
+                                    &file.name,
+                                    file.size,
+                                );
                             }
                         });
                     });
@@ -725,6 +838,9 @@ mod tests {
         assert_eq!(size_text(12_000), "12 KB");
         assert_eq!(size_text(1_260_000), "1,3 MB");
         assert_eq!(mime_for("Báo cáo.PDF"), "application/pdf");
+        assert_eq!(percent(50, 200), 25);
+        assert_eq!(percent(5, 0), 0);
+        assert_eq!(percent(300, 200), 100);
         assert_eq!(mime_for("noext"), "application/octet-stream");
     }
 

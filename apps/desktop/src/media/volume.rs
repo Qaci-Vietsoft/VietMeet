@@ -68,6 +68,20 @@ fn pactl(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The PulseAudio device to control: `name` when the sound server knows it, else the default one
+/// (WebRTC's device ids are not always PulseAudio names).
+pub fn resolve(kind: Kind, name: Option<&str>) -> Option<String> {
+    if !supported() {
+        return None;
+    }
+    let (get, _, device) = target(kind, name);
+    if pactl(&[get, &device]).is_some() {
+        return Some(device);
+    }
+    let (_, _, default) = target(kind, None);
+    pactl(&[get, &default]).map(|_| default)
+}
+
 /// Current level of the device (the default one when `name` is `None`).
 pub fn read(kind: Kind, name: Option<&str>) -> Option<Level> {
     if !supported() {

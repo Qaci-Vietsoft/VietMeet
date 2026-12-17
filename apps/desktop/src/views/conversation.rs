@@ -483,11 +483,12 @@ impl App {
         self.attachment_chips(ui, conv_id);
         let before_draft = self.chat_draft.clone();
         let mut attach_clicked = false;
+        let mut type_path_clicked = false;
         let mut send_files_clicked = false;
         let has_files = self.has_staged(conv_id);
         let submitted_text = ui
             .horizontal_top(|ui| {
-                let width = (ui.available_width() - 120.0).max(120.0);
+                let width = (ui.available_width() - 160.0).max(120.0);
                 let submitted = ui
                     .allocate_ui(egui::vec2(width, 0.0), |ui| {
                         ime_composer(
@@ -499,15 +500,25 @@ impl App {
                     })
                     .inner;
                 ui.vertical(|ui| {
-                    attach_clicked = secondary_button(ui, "Đính kèm", 100.0).clicked();
+                    attach_clicked = secondary_button(ui, "Đính kèm", 140.0).clicked();
+                    if ui
+                        .add_sized(vec2(140.0, 24.0), egui::Button::new("Gõ đường dẫn").small())
+                        .clicked()
+                    {
+                        type_path_clicked = true;
+                    }
                     if has_files {
-                        send_files_clicked = primary_button(ui, "Gửi tệp", 100.0).clicked();
+                        send_files_clicked = primary_button(ui, "Gửi tệp", 140.0).clicked();
                     }
                 });
                 submitted
             })
             .inner;
         if attach_clicked {
+            self.pick_files(conv_id, false);
+        }
+        if type_path_clicked {
+            self.files.dialog_seen = false;
             self.files.path_dialog = Some((conv_id.to_owned(), String::new()));
         }
         let submitted = submitted_text || send_files_clicked;
@@ -712,7 +723,7 @@ impl App {
                     self.highlighted_message = Some((message_id, Instant::now()));
                 }
                 MessageAction::Download(a) => {
-                    self.download_file(&a.file_id, a.version, &a.name);
+                    self.download_file(&a.file_id, a.version, &a.name, a.size);
                 }
                 MessageAction::StartEdit { message_id, body } => {
                     self.editing_message = Some((message_id, body));
