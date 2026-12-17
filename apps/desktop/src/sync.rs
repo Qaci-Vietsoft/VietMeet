@@ -3066,6 +3066,12 @@ mod tests {
         async fn auth_config(&self) -> vietmeet_client::Result<vietmeet_client::v1::AuthConfig> {
             self.inner.auth_config().await
         }
+        async fn presence_socket(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::V1Socket> {
+            self.inner.presence_socket(token).await
+        }
     }
 
     #[tokio::test]

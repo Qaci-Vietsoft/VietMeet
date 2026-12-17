@@ -66,6 +66,27 @@ struct Room {
     activity: u64,
 }
 
+impl FakeV1Client {
+    fn open_socket(&self, token: &str, presence: bool) -> Result<V1Socket> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.user(state.signed_in(token)?)?.clone();
+        let events = state
+            .channels
+            .entry(user.id.clone())
+            .or_insert_with(|| broadcast::channel(512).0)
+            .subscribe();
+        Ok(V1Socket {
+            connection: Some(Connection::Fake {
+                events,
+                hello: Some(user),
+                token: token.into(),
+                presence,
+            }),
+            close_code: None,
+        })
+    }
+}
+
 impl Default for FakeV1Client {
     fn default() -> Self {
         let mut fixture = Fixture {
@@ -1671,20 +1692,10 @@ impl V1Client for FakeV1Client {
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {
-        let mut state = self.0.lock().unwrap();
-        let user = state.user(state.signed_in(token)?)?.clone();
-        let events = state
-            .channels
-            .entry(user.id.clone())
-            .or_insert_with(|| broadcast::channel(512).0)
-            .subscribe();
-        Ok(V1Socket {
-            connection: Some(Connection::Fake {
-                events,
-                hello: Some(user),
-                token: token.into(),
-            }),
-            close_code: None,
-        })
+        self.open_socket(token, false)
+    }
+
+    async fn presence_socket(&self, token: &str) -> Result<V1Socket> {
+        self.open_socket(token, true)
     }
 }
