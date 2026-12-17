@@ -97,7 +97,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 | `presence_changed` | `{ "user_id", "presence": Presence }` | M15 |
 | `error` | `{ "code" }` | M1 |
 
-`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }`, `title_updated { title }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment }` (M14). The socket only carries events for conversations where the user is a current member.
+`ConversationEvent` is tagged by `kind`: `message_created { message }`, `message_edited { message_id, body, edited_at }`, `message_deleted { message_id }` (M1); `reaction_changed { message_id, emoji, user_id, added }`, `pin_changed { message_id, pinned, by }` (M2); `member_added { user }`, `member_removed { user_id }`, `title_updated { title }` (M1); `post_updated { message_id, replies_locked }` (M7); `note_updated { version, updated_by }`, `links_changed` (M7); `file_comment { file_id, comment: FileComment }` (M14). The socket only carries events for conversations where the user is a current member.
 
 **Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
 
@@ -215,7 +215,15 @@ Per UTC calendar month, the API charges an atomic DB counter before each object 
 
 In a channel, names matched case-insensitively use the same file ID and monotonically increasing versions. Earlier ready versions can still be downloaded by version number. Chats create a new file ID on each upload.
 
-M14: `GET /files/{id}/versions`; `GET/POST /files/{id}/comments { body }` (`410 file_deleted`), each comment emits `file_comment` on the parent conversation and an Activity item for the file's uploader. Preview is client-side: PNG/JPEG with `image`, Markdown with the M2 renderer, PDF with `pdfium-render` and a bundled PDFium binary per platform (licence BSD-3; binary size noted in 9.14). Unsupported or failed preview falls back to download.
+M14 endpoints (relative to `/api/v1`, bearer token, caller must be a current member of the file's conversation):
+
+| Request | Result |
+| --- | --- |
+| `GET /files/{id}/versions` | `[FileVersionInfo { version, size, mime, uploaded_by: UserRef, created_at }]`, newest first. Only ready versions still attached to an undeleted message are listed; each one downloads with `GET /files/{id}/download?version=`. |
+| `GET /files/{id}/comments` | `[FileComment { id, file_id, author: UserRef, body, created_at }]`, oldest first. |
+| `POST /files/{id}/comments { body }` | `201 FileComment`. The body is trimmed; empty, containing NUL or over 16 KiB (`MAX_BODY_BYTES`) returns `400 invalid_request`. |
+
+All three return `404 file_not_found` to non-members, for unknown ids and for a file that no message ever shared. When every shared version is gone (all their messages deleted) they return `410 file_deleted`. A new comment emits `ConversationEvent::FileComment { file_id, comment }` to the conversation's members (it does not move the conversation in the chat list) and creates one `file_comment` Activity item for the uploader of the newest shared version, unless that user is the commenter or has left the conversation. The Activity item carries `file_id`, `conversation_id` and the first 160 characters of the comment as `preview`. Comments are kept when versions are added; there is no edit or delete in the MVP. Same-name channel uploads already create versions in M13. Preview is client-side: PNG/JPEG with `image`, Markdown with the M2 renderer, PDF with `pdfium-render` and a bundled PDFium binary per platform (licence BSD-3; binary size noted in 9.14). Unsupported or failed preview falls back to download.
 
 ### 3.12 M15: presence and notifications
 

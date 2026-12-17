@@ -3000,6 +3000,28 @@ mod tests {
         ) -> vietmeet_client::Result<Vec<FileSummary>> {
             self.inner.files(token, conversation).await
         }
+        async fn file_versions(
+            &self,
+            token: &str,
+            file: &str,
+        ) -> vietmeet_client::Result<Vec<FileVersionInfo>> {
+            self.inner.file_versions(token, file).await
+        }
+        async fn file_comments(
+            &self,
+            token: &str,
+            file: &str,
+        ) -> vietmeet_client::Result<Vec<FileComment>> {
+            self.inner.file_comments(token, file).await
+        }
+        async fn add_file_comment(
+            &self,
+            token: &str,
+            file: &str,
+            request: AddFileComment,
+        ) -> vietmeet_client::Result<FileComment> {
+            self.inner.add_file_comment(token, file, request).await
+        }
     }
 
     #[tokio::test]
