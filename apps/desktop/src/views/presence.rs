@@ -25,6 +25,10 @@ use crate::widgets::{Tone, banner, primary_button};
 pub const IDLE_AFTER: Duration = Duration::from_secs(600);
 /// People shown are asked for again this often, in case an event was missed.
 const POLL_EVERY: Duration = Duration::from_secs(60);
+/// The calendar is read again this often while the window runs.
+const MEETING_RELOAD: Duration = Duration::from_secs(300);
+/// A start older than this is not announced (the window was closed or just signed in).
+const MEETING_NOTICE_WINDOW_MINUTES: i64 = 5;
 
 pub enum PresenceMsg {
     Polled(Result<HashMap<String, Presence>, vietmeet_client::ApiError>),
@@ -144,6 +148,8 @@ pub struct PresenceState {
     last_input: Option<Instant>,
     /// Notices already handed to the notifier whose click should open a call.
     pub notified_calls: Vec<String>,
+    /// Meetings whose start was already announced.
+    pub notified_meetings: std::collections::HashSet<String>,
 }
 
 impl Default for PresenceState {
@@ -162,6 +168,7 @@ impl Default for PresenceState {
             focused: true,
             last_input: None,
             notified_calls: Vec::new(),
+            notified_meetings: Default::default(),
         }
     }
 }
@@ -270,6 +277,7 @@ impl App {
             })
         });
         self.presence.focused = focused;
+        self.keep_calendar_fresh();
         self.presence_step(Instant::now(), focused, active);
         ctx.request_repaint_after(POLL_EVERY / 2);
         self.take_notify_clicks(ctx);
@@ -282,6 +290,7 @@ impl App {
         }
         self.apply_presence_events();
         self.show_notices(focused);
+        self.notify_meeting_starts(focused);
         self.track_idle(now, focused || active, active);
         self.poll_presence(now);
     }
@@ -335,8 +344,62 @@ impl App {
                 }
             }
         }
+        let people = self
+            .teams
+            .teams
+            .iter()
+            .flat_map(|t| t.members.iter().map(|m| m.user.id.clone()))
+            .chain(self.room.participants.iter().map(|p| p.user.id.clone()));
+        for id in people {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         ids.truncate(MAX_PRESENCE_IDS);
         ids
+    }
+
+    /// Load the week once and again every few minutes, so a meeting start is noticed even
+    /// when Lịch is not open.
+    fn keep_calendar_fresh(&mut self) {
+        if self.auth.is_none() || self.calendar.loading || self.calendar.busy {
+            return;
+        }
+        let stale = self
+            .calendar
+            .last_load
+            .is_none_or(|at| at.elapsed() >= MEETING_RELOAD);
+        if !self.calendar.loaded || stale {
+            self.reload_calendar();
+        }
+    }
+
+    /// A meeting that started in the last few minutes is announced once.
+    pub(crate) fn notify_meeting_starts(&mut self, focused: bool) {
+        let now = crate::views::calendar::now().with_timezone(&Utc);
+        let status = self.my_status();
+        let due: Vec<(String, String)> = self
+            .calendar
+            .meetings
+            .iter()
+            .filter(|m| !m.cancelled && !self.presence.notified_meetings.contains(&m.code))
+            .filter_map(|m| {
+                let start = chrono::DateTime::parse_from_rfc3339(m.starts_at.as_deref()?).ok()?;
+                let late = now.signed_duration_since(start.with_timezone(&Utc));
+                (late >= Span::zero() && late < Span::minutes(MEETING_NOTICE_WINDOW_MINUTES))
+                    .then(|| (m.code.clone(), m.title.clone()))
+            })
+            .collect();
+        for (code, title) in due {
+            self.presence.notified_meetings.insert(code);
+            if allowed(focused, status, false, false) {
+                self.notifier.show(Notice {
+                    title: format!("Cuộc họp \"{title}\" bắt đầu"),
+                    body: "Mở Lịch để tham gia.".into(),
+                    target: Target::Calendar,
+                });
+            }
+        }
     }
 
     fn poll_presence(&mut self, now: Instant) {
@@ -508,6 +571,7 @@ impl App {
                 self.tab = crate::app::AppTab::Chat;
                 self.select_conversation(id);
             }
+            Target::Calendar => self.tab = crate::app::AppTab::Calendar,
             Target::Calls => {
                 self.tab = crate::app::AppTab::Calls;
                 self.open_calls_tab();

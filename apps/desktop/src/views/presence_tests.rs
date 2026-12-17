@@ -408,3 +408,59 @@ fn presence_against_a_real_server() {
     let shown = rec.shown.lock().unwrap().clone();
     assert!(shown[1].title.contains("nhắc đến bạn"), "{shown:?}");
 }
+
+#[test]
+fn a_meeting_that_just_started_is_announced_once_to_a_background_window() {
+    use crate::meetings::MeetingDetail;
+    use chrono::{Duration as Span, TimeZone, Utc};
+    let world = World::new();
+    let mut ha = world.app("Hà", "ha@example.test");
+    let rec = recorder(&mut ha);
+    let start = Utc.with_ymd_and_hms(2026, 12, 16, 5, 0, 0).unwrap();
+    let detail = |code: &str, at: chrono::DateTime<Utc>| MeetingDetail {
+        code: code.into(),
+        kind: crate::meetings::MeetingKind::Scheduled,
+        title: "Họp tuần".into(),
+        organizer: vietmeet_client::v1::UserRef {
+            id: "u".into(),
+            display_name: "Linh".into(),
+        },
+        starts_at: Some(at.to_rfc3339()),
+        ends_at: None,
+        time_zone: "Asia/Ho_Chi_Minh".into(),
+        conversation_id: String::new(),
+        join_url: String::new(),
+        deep_link: String::new(),
+        cancelled: false,
+        invitees: Vec::new(),
+        recording_by: None,
+    };
+    ha.calendar.meetings = vec![
+        detail("aaa", start),
+        detail("old", start - Span::minutes(30)),
+    ];
+    let clock = |t| super::calendar::set_test_now(Some(t));
+
+    // Not yet started.
+    clock(start - Span::minutes(1));
+    ha.notify_meeting_starts(false);
+    assert!(rec.shown.lock().unwrap().is_empty());
+    // Started a minute ago: announced, but only once; the old one never is.
+    clock(start + Span::minutes(1));
+    ha.notify_meeting_starts(false);
+    ha.notify_meeting_starts(false);
+    clock(start + Span::minutes(2));
+    ha.notify_meeting_starts(false);
+    let shown = rec.shown.lock().unwrap().clone();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].title.contains("Họp tuần"));
+    assert_eq!(shown[0].target, Target::Calendar);
+    super::calendar::set_test_now(None);
+
+    // A focused window is not bothered.
+    ha.presence.notified_meetings.clear();
+    clock(start + Span::minutes(1));
+    ha.notify_meeting_starts(true);
+    assert_eq!(rec.shown.lock().unwrap().len(), 1);
+    super::calendar::set_test_now(None);
+}

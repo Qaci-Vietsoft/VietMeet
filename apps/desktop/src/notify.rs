@@ -13,6 +13,8 @@ use vietmeet_client::v1::PresenceStatus;
 pub enum Target {
     Conversation(String),
     Calls,
+    /// Lịch (a meeting is starting).
+    Calendar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
