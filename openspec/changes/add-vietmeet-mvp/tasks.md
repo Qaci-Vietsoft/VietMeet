@@ -108,7 +108,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 16.1 T: scenario tests for F-Eco sign-in, Session kept in the OS credential store, Per-account local data, Updates only through F-Launcher
 - [x] 16.2 B: `/auth/feco/exchange` and user mapping; integration tests with a stub issuer
-- [ ] 16.3 F: F-SDK flows, keychain, account folders, `f-app.toml`, dev sign-in hidden in release; unit tests
+- [x] 16.3 F: F-SDK flows, keychain, account folders, `f-app.toml`, dev sign-in hidden in release; unit tests
 
 ## 17. M17 — Admin (9.12)
 

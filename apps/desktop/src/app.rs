@@ -26,7 +26,7 @@ use crate::meetings::{self, MeetingDetail, MeetingsApi, V1Meetings};
 use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
 use crate::room::{self, Floating, JoinOutcome, LobbyStatus, Role, RoomSnapshot, RoomState};
 use crate::search::{self, SearchState};
-use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
+use crate::sync::{SyncSession, SyncStatus};
 use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
 use crate::views::calendar::{CalendarOp, CalendarState};
 use crate::views::calls::{CallMsg, CallsState};
@@ -121,6 +121,8 @@ pub(crate) enum Msg {
     Files(crate::views::files::FilesMsg),
     /// Presence, status and mute results.
     Presence(crate::views::presence::PresenceMsg),
+    /// F-Eco sign-in, resuming the stored session, the sign-in methods of the server.
+    Account(crate::views::account::AccountMsg),
     /// The device lists again, while they are on screen.
     DeviceList(Devices),
 }
@@ -222,6 +224,9 @@ pub struct App {
     /// Presence, status editor and the idle report (M15).
     pub presence: crate::views::presence::PresenceState,
     pub notifier: Arc<dyn crate::notify::Notifier>,
+    /// Where the session secret is kept (the OS credential store).
+    pub session_store: Arc<dyn crate::account::SessionStore>,
+    pub account: crate::views::account::AccountState,
     pub notify_clicks: Option<std::sync::mpsc::Receiver<crate::notify::Target>>,
     /// M12: speaker choice, microphone check and the in-meeting device window.
     pub device_check: DeviceCheck,
@@ -266,6 +271,11 @@ impl App {
         let mut app = Self::with_v1_client(ctx, config, v1)?;
         // The OS starts `desktop vietmeet://join/{code}` for a deep link.
         app.pending_join = crate::meetings::deep_link_arg(std::env::args().skip(1));
+        let launch = crate::account::launch_code(
+            std::env::args().skip(1),
+            std::env::var("FECO_LAUNCH_CODE").ok(),
+        );
+        app.start_account(launch);
         Ok(app)
     }
 
@@ -274,6 +284,7 @@ impl App {
         config: Config,
         v1: Arc<dyn V1Client>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let config_fake = config.fake;
         // Tests record notices; the real window talks to the desktop's notification service.
         let notifier: (
             Arc<dyn crate::notify::Notifier>,
@@ -367,6 +378,12 @@ impl App {
             files: Default::default(),
             presence: Default::default(),
             notifier: notifier.0,
+            session_store: if cfg!(test) || config_fake {
+                Arc::new(crate::account::MemoryStore::default())
+            } else {
+                Arc::new(crate::account::KeyringStore::new())
+            },
+            account: Default::default(),
             notify_clicks: notifier.1,
             device_check: DeviceCheck::default(),
             calendar: CalendarState::default(),
@@ -422,6 +439,9 @@ impl App {
                 let _ = v1.logout(&auth.token).await;
             });
         }
+        // The next start asks for sign-in; the cached data stays on the machine.
+        self.session_store.clear();
+        self.account.notice = None;
         self.sync = None;
         self.local_store = None;
         self.selected_conversation = None;
@@ -763,6 +783,11 @@ impl App {
     }
 
     /// Run `work` on the runtime and deliver its result back to the UI.
+    /// What a worker thread needs to hand a message back to the window.
+    pub(crate) fn channel(&self) -> (mpsc::Sender<(u64, Msg)>, Repaint, u64) {
+        (self.outbox.clone(), self.repaint.clone(), self.generation)
+    }
+
     pub(crate) fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
         let (outbox, repaint, generation) =
             (self.outbox.clone(), self.repaint.clone(), self.generation);
@@ -1080,38 +1105,8 @@ impl App {
                         *picker = Some(sources);
                     }
                 }
-                Msg::SignedIn(result) => {
-                    self.signing_in = false;
-                    match result {
-                        Ok(session) => {
-                            self.settings.name = session.user.display_name.clone();
-                            self.settings.email = session.user.email.clone();
-                            let local_store =
-                                LocalStore::open(&self.config.data_dir, &session.user.id)
-                                    .map_err(|e| log::warn!("failed to open local cache.db: {e}"))
-                                    .ok();
-                            let sync = SyncSession::start_full(
-                                self.runtime.handle(),
-                                self.v1.clone(),
-                                session.token.clone(),
-                                session.user.clone(),
-                                self.repaint.clone(),
-                                BackoffConfig::default(),
-                                local_store.clone(),
-                            );
-                            self.local_store = local_store;
-                            self.auth = Some(AuthState {
-                                token: session.token,
-                                user: session.user,
-                            });
-                            self.sync = Some(sync);
-                            self.tab = AppTab::Chat;
-                        }
-                        Err(e) => {
-                            self.signin_error = Some(v1_error_text(&e));
-                        }
-                    }
-                }
+                Msg::SignedIn(result) => self.apply_signed_in(result),
+                Msg::Account(msg) => self.apply_account_msg(msg),
                 Msg::DirectoryUsers(query, result) => {
                     if self.new_chat.open && self.new_chat.query == query {
                         self.new_chat.loading = false;

@@ -43,7 +43,16 @@ notify-rust = "4"
 cpal = "0.17"
 
 # Links GLib/GIO, which libwebrtc's Linux capturer needs, and runs the Wayland portal loop.
+# The session secret lives only in the OS credential store (design.md §3.13).
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+# Secret Service over D-Bus, pure Rust (no libdbus to link).
+keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 livekit = { version = "=0.13.0", features = ["glib-main-loop"] }
 libloading = "0.8"
 

@@ -1,3 +1,6 @@
+pub(crate) mod account;
+#[cfg(test)]
+mod account_tests;
 mod activity;
 pub(crate) mod calendar;
 pub(crate) mod calls;
