@@ -166,9 +166,12 @@ fn a_message_notifies_an_unfocused_window_and_opens_that_chat() {
     let rec = recorder(&mut linh);
     linh.presence.focused = false;
     wait(&mut [&mut ha, &mut linh], |a| {
-        a[1].sync
-            .as_ref()
-            .is_some_and(|s| s.snapshot().conversations.contains_key(&chat))
+        a[1].sync.as_ref().is_some_and(|s| {
+            s.snapshot()
+                .conversations
+                .get(&chat)
+                .is_some_and(|c| !c.members.is_empty())
+        })
     });
 
     ha.sync.as_ref().unwrap().send(&chat, "Chào Linh");
@@ -195,9 +198,12 @@ fn a_focused_window_and_do_not_disturb_get_no_notice() {
     let chat = chat_between(&ha, &linh, &*world.v1);
     let rec = recorder(&mut linh);
     wait(&mut [&mut ha, &mut linh], |a| {
-        a[1].sync
-            .as_ref()
-            .is_some_and(|s| s.snapshot().conversations.contains_key(&chat))
+        a[1].sync.as_ref().is_some_and(|s| {
+            s.snapshot()
+                .conversations
+                .get(&chat)
+                .is_some_and(|c| !c.members.is_empty())
+        })
     });
 
     // Focused: nothing, but the message still arrives.
@@ -240,9 +246,12 @@ fn a_muted_chat_is_silent_except_for_a_mention() {
     let rec = recorder(&mut linh);
     linh.presence.focused = false;
     wait(&mut [&mut ha, &mut linh], |a| {
-        a[1].sync
-            .as_ref()
-            .is_some_and(|s| s.snapshot().conversations.contains_key(&chat))
+        a[1].sync.as_ref().is_some_and(|s| {
+            s.snapshot()
+                .conversations
+                .get(&chat)
+                .is_some_and(|c| !c.members.is_empty())
+        })
     });
 
     linh.set_conversation_muted(&chat, true);
@@ -312,10 +321,12 @@ fn the_chat_header_shows_the_other_persons_status_and_the_mute_button() {
     linh.save_status();
     wait(&mut [&mut ha, &mut linh], |a| {
         status_of(a[0], &linh_id) == Some(PresenceStatus::Busy)
-            && a[0]
-                .sync
-                .as_ref()
-                .is_some_and(|s| s.snapshot().conversations.contains_key(&chat))
+            && a[0].sync.as_ref().is_some_and(|s| {
+                s.snapshot()
+                    .conversations
+                    .get(&chat)
+                    .is_some_and(|c| !c.members.is_empty())
+            })
     });
     ha.select_conversation(chat);
     let harness = super::calls_tests::show(ha, |app, ui| {
