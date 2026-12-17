@@ -3011,22 +3011,22 @@ mod tests {
             &self,
             token: &str,
             file: &str,
-        ) -> vietmeet_client::Result<Vec<FileVersionInfo>> {
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileVersionInfo>> {
             self.inner.file_versions(token, file).await
         }
         async fn file_comments(
             &self,
             token: &str,
             file: &str,
-        ) -> vietmeet_client::Result<Vec<FileComment>> {
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileComment>> {
             self.inner.file_comments(token, file).await
         }
         async fn add_file_comment(
             &self,
             token: &str,
             file: &str,
-            request: AddFileComment,
-        ) -> vietmeet_client::Result<FileComment> {
+            request: vietmeet_client::v1::AddFileComment,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileComment> {
             self.inner.add_file_comment(token, file, request).await
         }
     }
