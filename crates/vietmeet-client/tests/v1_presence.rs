@@ -317,11 +317,17 @@ async fn mute(client: &dyn V1Client) {
             .muted
     );
     // The same user's other devices get the new summary; Hà's own flag is untouched.
-    let event = tokio::time::timeout(Duration::from_secs(3), linh_socket.recv())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let event = loop {
+        let event = tokio::time::timeout(Duration::from_secs(3), linh_socket.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        // Presence changes of other people may arrive in between.
+        if !matches!(event, ServerEvent::PresenceChanged { .. }) {
+            break event;
+        }
+    };
     assert!(
         matches!(event, ServerEvent::ConversationUpserted { conversation } if conversation.id == id && conversation.muted)
     );
