@@ -169,6 +169,14 @@ fn check_zone(zone: &str) -> Result<()> {
 }
 
 impl MeetingState {
+    /// Whether `user` is in the meeting right now (presence shows them as busy).
+    pub(super) fn is_admitted(&self, user: &str) -> bool {
+        !self.cancelled
+            && self
+                .seat(user)
+                .is_some_and(|seat| seat.state == ParticipantState::Admitted)
+    }
+
     fn seat(&self, user: &str) -> Option<&Seat> {
         self.seats.iter().find(|seat| seat.user == user)
     }
@@ -427,6 +435,7 @@ impl FakeV1Client {
                 pins: Vec::new(),
                 note: None,
                 links: Vec::new(),
+                muted: Default::default(),
                 activity,
             },
         );

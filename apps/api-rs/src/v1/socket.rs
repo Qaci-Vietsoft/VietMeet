@@ -51,6 +51,19 @@ impl LocalHub {
     }
 }
 
+impl LocalHub {
+    /// Users with at least one open socket.
+    pub(super) fn connected_users(&self) -> Vec<Uuid> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, channel)| channel.receiver_count() > 0)
+            .map(|(user, _)| *user)
+            .collect()
+    }
+}
+
 impl Hub for LocalHub {
     fn subscribe(&self, user: Uuid) -> broadcast::Receiver<Push> {
         let mut senders = self.0.lock().unwrap();

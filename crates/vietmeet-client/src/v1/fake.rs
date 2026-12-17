@@ -12,6 +12,7 @@ mod calls;
 mod files;
 mod meetings;
 mod posts;
+mod presence;
 mod teams;
 
 use super::{Connection, FixturePush, V1Client, V1Socket};
@@ -37,6 +38,7 @@ struct Fixture {
     file_comments: Vec<FileComment>,
     /// Files that were ever attached to a message (they answer `410` once nothing is left).
     shared_once: std::collections::HashSet<String>,
+    presence: HashMap<String, presence::Manual>,
     next_id: u64,
 }
 
@@ -55,6 +57,8 @@ struct Room {
     /// Channel note and pinned links (M7).
     note: Option<Note>,
     links: Vec<ChannelLink>,
+    /// Members who muted this conversation (M15).
+    muted: std::collections::HashSet<String>,
     activity: u64,
 }
 
@@ -74,6 +78,7 @@ impl Default for FakeV1Client {
             downloads: HashMap::new(),
             file_comments: Vec::new(),
             shared_once: Default::default(),
+            presence: HashMap::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -278,7 +283,7 @@ impl Room {
                 deleted: message.deleted,
                 created_at: message.created_at.clone(),
             }),
-            muted: false,
+            muted: self.muted.contains(user),
         }
     }
 
@@ -575,6 +580,7 @@ impl V1Client for FakeV1Client {
             pins: Vec::new(),
             note: None,
             links: Vec::new(),
+            muted: Default::default(),
             activity: state.next_id,
         };
         for user in users {
@@ -1293,6 +1299,31 @@ impl V1Client for FakeV1Client {
         Ok(state.shared_files(user, Some(conversation)))
     }
 
+    async fn set_presence(&self, token: &str, request: SetPresence) -> Result<Presence> {
+        self.put_presence(token, request)
+    }
+
+    async fn set_idle(&self, token: &str, idle: bool) -> Result<()> {
+        self.put_idle(token, idle)
+    }
+
+    async fn presence(
+        &self,
+        token: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, Presence>> {
+        self.presence_of(token, user_ids)
+    }
+
+    async fn set_muted(
+        &self,
+        token: &str,
+        conversation: &str,
+        muted: bool,
+    ) -> Result<ConversationSummary> {
+        self.put_muted(token, conversation, muted)
+    }
+
     async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>> {
         self.versions_of(token, file)
     }
@@ -1533,11 +1564,15 @@ impl V1Client for FakeV1Client {
     }
 
     async fn join_meeting(&self, token: &str, code: &str) -> Result<JoinResult> {
-        self.enter(token, code)
+        let joined = self.enter(token, code);
+        self.refresh_presence(token);
+        joined
     }
 
     async fn leave_meeting(&self, token: &str, code: &str) -> Result<()> {
-        self.exit(token, code)
+        let left = self.exit(token, code);
+        self.refresh_presence(token);
+        left
     }
 
     async fn meeting_participants(&self, token: &str, code: &str) -> Result<Vec<Participant>> {

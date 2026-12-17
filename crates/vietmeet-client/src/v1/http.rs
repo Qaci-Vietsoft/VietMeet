@@ -138,6 +138,13 @@ struct Page {
     after: Option<u64>,
 }
 
+impl HttpV1Client {
+    /// `GET /dev/notifications`: F-Eco forwards of the caller. Only development servers answer.
+    pub async fn dev_notifications(&self, token: &str) -> Result<Vec<ForwardedNotification>> {
+        json(self.request(Method::GET, &["dev", "notifications"], token)?).await
+    }
+}
+
 #[async_trait]
 impl V1Client for HttpV1Client {
     async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session> {
@@ -421,6 +428,47 @@ impl V1Client for HttpV1Client {
         json(
             self.request(Method::POST, &["files", file, "comments"], token)?
                 .json(&request),
+        )
+        .await
+    }
+
+    async fn set_presence(&self, token: &str, request: SetPresence) -> Result<Presence> {
+        json(
+            self.request(Method::PUT, &["me", "presence"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn set_idle(&self, token: &str, idle: bool) -> Result<()> {
+        empty(
+            self.request(Method::PUT, &["me", "idle"], token)?
+                .json(&SetIdle { idle }),
+        )
+        .await
+    }
+
+    async fn presence(
+        &self,
+        token: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Presence>> {
+        json(
+            self.request(Method::GET, &["presence"], token)?
+                .query(&[("user_ids", user_ids.join(","))]),
+        )
+        .await
+    }
+
+    async fn set_muted(
+        &self,
+        token: &str,
+        conversation: &str,
+        muted: bool,
+    ) -> Result<ConversationSummary> {
+        json(
+            self.request(Method::PUT, &["conversations", conversation, "mute"], token)?
+                .json(&SetMuted { muted }),
         )
         .await
     }

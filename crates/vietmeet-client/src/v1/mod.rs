@@ -103,6 +103,24 @@ pub trait V1Client: Send + Sync {
         request: AddFileComment,
     ) -> Result<FileComment>;
 
+    /// `PUT /me/presence` (M15): replaces the manual status and message; returns the effective presence.
+    async fn set_presence(&self, token: &str, request: SetPresence) -> Result<Presence>;
+    /// `PUT /me/idle` (M15): the desktop reports 10 minutes without input.
+    async fn set_idle(&self, token: &str, idle: bool) -> Result<()>;
+    /// `GET /presence?user_ids=` (M15): people of the caller's organisation, keyed by user id.
+    async fn presence(
+        &self,
+        token: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Presence>>;
+    /// `PUT /conversations/{id}/mute` (M15): the caller's own summary.
+    async fn set_muted(
+        &self,
+        token: &str,
+        conversation: &str,
+        muted: bool,
+    ) -> Result<ConversationSummary>;
+
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.
     async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>>;

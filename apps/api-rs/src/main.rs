@@ -24,6 +24,8 @@ struct App {
     call_ring_seconds: u64,
     meeting_reactions: Arc<std::sync::Mutex<v1::ReactionLimit>>,
     chat_writes: Arc<tokio::sync::Mutex<()>>,
+    presence: Arc<v1::PresenceState>,
+    forwarder: Arc<v1::Forwarder>,
 }
 
 struct Error(StatusCode, &'static str);
@@ -85,9 +87,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         call_ring_seconds,
         meeting_reactions: Arc::default(),
         chat_writes: Arc::default(),
+        presence: Arc::new(v1::PresenceState::from_env()),
+        forwarder: Arc::new(v1::Forwarder::from_env()),
     };
     if env::var("VIETMEET_CALL_SWEEP").as_deref() != Ok("0") {
         tokio::spawn(v1::sweep_calls(state.clone()));
+    }
+    tokio::spawn(v1::sweep_presence(state.clone()));
+    // Forwarding to F-Eco needs the instance that owns the sockets, so it is opt-in.
+    if env::var("VIETMEET_FORWARD_NOTIFICATIONS").as_deref() == Ok("1") {
+        tokio::spawn(v1::sweep_notifications(state.clone()));
     }
     if state.storage.is_some() {
         tokio::spawn(v1::sweep_files(state.clone()));

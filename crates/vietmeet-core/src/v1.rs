@@ -35,6 +35,10 @@ pub const MAX_HEADLINE_CHARS: usize = 200;
 pub const MAX_NOTE_BYTES: usize = 64 * 1024;
 /// Longest pinned link URL in bytes.
 pub const MAX_URL_BYTES: usize = 2048;
+/// Longest status message in characters (M15).
+pub const MAX_STATUS_MESSAGE_CHARS: usize = 280;
+/// Most user ids `GET /presence` answers for.
+pub const MAX_PRESENCE_IDS: usize = 200;
 /// Name of the channel every team starts with.
 pub const GENERAL_CHANNEL: &str = "Chung";
 
@@ -477,9 +481,89 @@ pub enum ServerEvent {
         participant_id: String,
         emoji: String,
     },
+    /// A user's effective presence changed (M15); sent to every signed-in user of the same organisation.
+    PresenceChanged {
+        user_id: String,
+        presence: Presence,
+    },
     Error {
         code: String,
     },
+}
+
+/// Effective status of a user as others see it (M15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceStatus {
+    Available,
+    Busy,
+    Dnd,
+    Away,
+    Offline,
+}
+
+/// Value of `GET /presence` per user and of `presence_changed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub status: PresenceStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// RFC 3339; absent when the message does not expire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_expires_at: Option<String>,
+}
+
+/// Body of `PUT /me/presence`. It replaces the whole manual setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPresence {
+    /// `null` returns to automatic status. `offline` is not a manual status.
+    pub status: Option<PresenceStatus>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub message_expires_at: Option<String>,
+}
+
+impl SetPresence {
+    /// The message after trimming (`None` when empty), if the request is valid
+    /// (`400 invalid_request` otherwise). An expiry needs a message.
+    pub fn cleaned(&self) -> Option<Option<&str>> {
+        if self.status == Some(PresenceStatus::Offline) {
+            return None;
+        }
+        let message = self
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if let Some(message) = message
+            && (message.chars().count() > MAX_STATUS_MESSAGE_CHARS || message.contains('\0'))
+        {
+            return None;
+        }
+        (message.is_some() || self.message_expires_at.is_none()).then_some(message)
+    }
+}
+
+/// Item of `GET /dev/notifications` (development servers only): one F-Eco forward.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedNotification {
+    /// `mention`, `missed_call` or `meeting_invite`.
+    pub kind: String,
+    pub attempts: u32,
+    pub sent: bool,
+}
+
+/// Body of `PUT /me/idle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetIdle {
+    pub idle: bool,
+}
+
+/// Body of `PUT /conversations/{id}/mute`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetMuted {
+    pub muted: bool,
 }
 
 /// `kind` of `GET /search`. Without it every group is searched.

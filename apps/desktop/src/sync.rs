@@ -1418,6 +1418,8 @@ async fn handle_server_event(
         }
         // The calls UI consumes these (frontend M12).
         ServerEvent::CallRinging { .. } | ServerEvent::CallUpdated { .. } => {}
+        // Presence dots arrive with task 15.3.
+        ServerEvent::PresenceChanged { .. } => {}
         ServerEvent::Error { code } => {
             log::warn!("v1 socket server error: {code}");
         }
@@ -3021,6 +3023,31 @@ mod tests {
             request: AddFileComment,
         ) -> vietmeet_client::Result<FileComment> {
             self.inner.add_file_comment(token, file, request).await
+        }
+        async fn set_presence(
+            &self,
+            token: &str,
+            request: SetPresence,
+        ) -> vietmeet_client::Result<Presence> {
+            self.inner.set_presence(token, request).await
+        }
+        async fn set_idle(&self, token: &str, idle: bool) -> vietmeet_client::Result<()> {
+            self.inner.set_idle(token, idle).await
+        }
+        async fn presence(
+            &self,
+            token: &str,
+            user_ids: &[String],
+        ) -> vietmeet_client::Result<std::collections::HashMap<String, Presence>> {
+            self.inner.presence(token, user_ids).await
+        }
+        async fn set_muted(
+            &self,
+            token: &str,
+            conversation: &str,
+            muted: bool,
+        ) -> vietmeet_client::Result<ConversationSummary> {
+            self.inner.set_muted(token, conversation, muted).await
         }
     }
 
