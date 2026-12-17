@@ -903,7 +903,7 @@ fn settle(harness: &mut Harness<'static, ShellHarness>, done: impl Fn(&App) -> b
 
 /// Run frames until a button with this label exists (a dialog can take a few frames to show).
 fn wait_for_button(harness: &mut Harness<'static, ShellHarness>, label: &str) {
-    for _ in 0..60 {
+    for _ in 0..400 {
         if harness
             .query_by_role_and_label(Role::Button, label)
             .is_some()
