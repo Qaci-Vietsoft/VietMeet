@@ -1019,6 +1019,63 @@ pub(super) async fn join(
     Ok(Json(result))
 }
 
+/// Keeps the participant list in step with LiveKit, after a webhook was recorded: an app that
+/// is closed or loses its network never calls `leave`. The recorded connections decide, not
+/// the event, so repeated and late webhooks are harmless.
+async fn follow_connections(app: &App, code: &str, participant_id: &str) -> Result<(), Error> {
+    let write = app.chat_writes.lock().await;
+    let mut tx = app.pool.begin().await?;
+    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM meetings WHERE code = $1")
+        .bind(code)
+        .fetch_one(&mut *tx)
+        .await?;
+    let meeting = lock(&mut tx, org, code).await?;
+    if meeting.cancelled {
+        return Ok(());
+    }
+    let connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM attendance WHERE meeting_id = $1 AND participant_id = $2
+                        AND joined_at IS NOT NULL AND left_at IS NULL)",
+    )
+    .bind(meeting.id)
+    .bind(participant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let (from, to) = if connected {
+        ("left", "admitted")
+    } else {
+        ("admitted", "left")
+    };
+    let changed = sqlx::query(
+        "UPDATE participants SET state = $4, hand_raised_at = NULL
+         WHERE room_code = $1 AND id = $2 AND state = $3",
+    )
+    .bind(code)
+    .bind(participant_id)
+    .bind(from)
+    .bind(to)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let mut out = Outbox::default();
+    if changed > 0 {
+        let participant = participant(&mut tx, code, participant_id).await?;
+        let audience = present(&mut tx, &meeting).await?;
+        out.to(
+            &audience,
+            &ServerEvent::ParticipantChanged {
+                code: code.to_owned(),
+                participant,
+            },
+        );
+    }
+    tx.commit().await?;
+    let ops = out.send(app);
+    drop(write);
+    run(app, ops).await;
+    Ok(())
+}
+
 /// `POST /meetings/{code}/leave`: the caller leaves or stops waiting.
 pub(super) async fn leave(
     State(app): State<App>,

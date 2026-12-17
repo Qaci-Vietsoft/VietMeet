@@ -759,6 +759,68 @@ pub fn extract_mentions(body: &str) -> Vec<String> {
     ids
 }
 
+/// `@[Tên](user_id)` as `@Tên`, for one-line previews that show text without Markdown.
+/// Excerpts are cut to a fixed length, so a token cut inside its id is shortened too.
+pub fn plain_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("@[") {
+        out.push_str(&rest[..start]);
+        let token = &rest[start + 2..];
+        let Some((name, after)) = token
+            .split_once("](")
+            .filter(|(name, _)| !name.contains(['[', '\n']))
+        else {
+            out.push_str("@[");
+            rest = token;
+            continue;
+        };
+        out.push('@');
+        out.push_str(name);
+        let id_end = after.find(|c: char| c == ')' || c.is_whitespace());
+        rest = match id_end {
+            Some(end) if after[end..].starts_with(')') => &after[end + 1..],
+            Some(end) => &after[end..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A message as one line of plain text, for previews: Markdown markers are dropped and
+/// mentions read `@Tên`.
+pub fn plain_text(source: &str) -> String {
+    let source = plain_mentions(source);
+    let mut out = String::with_capacity(source.len());
+    for event in Parser::new_ext(&source, Options::empty()) {
+        match event {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                out.push_str(&t)
+            }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Rule
+            | Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
+            )
+            | Event::Start(Tag::List(_)) => out.push(' '),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = out.split_whitespace().map(without_cut_marker).collect();
+    words.join(" ")
+}
+
+/// Excerpts are cut to a fixed length, which can leave bold or code opened and never closed.
+/// Only a marker that starts a word is dropped, so `2**10` stays.
+fn without_cut_marker(word: &str) -> &str {
+    ["**", "`"]
+        .iter()
+        .find_map(|marker| word.strip_prefix(marker).filter(|rest| !rest.is_empty()))
+        .unwrap_or(word)
+}
+
 /// Find an active `@query` at the end of `draft` for the `@` suggestion popup.
 /// Returns `(start_byte_of_at, query_without_at)`.
 pub fn active_mention_query(draft: &str) -> Option<(usize, &str)> {
@@ -972,6 +1034,32 @@ mod tests {
             })
             .collect();
         assert!(plain.contains("@Người Ngoài"), "got plain text: {plain:?}");
+    }
+
+    #[test]
+    fn previews_show_mentions_as_names() {
+        assert_eq!(
+            plain_mentions("Nhờ @[Linh Trần](u-linh) và @[Đức](u-duc) xem"),
+            "Nhờ @Linh Trần và @Đức xem"
+        );
+        assert_eq!(plain_mentions("@[Linh](00000000-00"), "@Linh");
+        assert_eq!(plain_mentions("a@[b] và [c](d)"), "a@[b] và [c](d)");
+    }
+
+    #[test]
+    fn previews_drop_markdown_markers() {
+        assert_eq!(
+            plain_text("Lịch **demo thứ Sáu** đã _chốt_, xem `v2`"),
+            "Lịch demo thứ Sáu đã chốt, xem v2"
+        );
+        assert_eq!(
+            plain_text("# Việc\n\n- một\n- [hai](https://example.test)\n> ba"),
+            "Việc một hai ba"
+        );
+        assert_eq!(plain_text("@[Linh](u1) xem **nhé**"), "@Linh xem nhé");
+        // Cut by the excerpt length.
+        assert_eq!(plain_text("Lịch **demo thứ Sá"), "Lịch demo thứ Sá");
+        assert_eq!(plain_text("2**10 và a * b"), "2**10 và a * b");
     }
 
     #[test]

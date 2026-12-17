@@ -96,8 +96,16 @@ impl ConversationState {
         }
     }
 
-    pub fn unread_count(&self) -> u64 {
-        self.summary.last_seq.saturating_sub(self.summary.read_seq)
+    /// Messages from other people newer than `read_seq`. Membership, edit, reaction and
+    /// delete events also take a `seq`, so `last_seq - read_seq` would count them too.
+    pub fn unread_count(&self, me_id: &str) -> u64 {
+        let unread = self
+            .messages
+            .iter()
+            .rev()
+            .take_while(|m| m.seq > self.summary.read_seq)
+            .filter(|m| m.author.id != me_id && !m.deleted);
+        unread.count() as u64
     }
 
     pub fn pinned_messages(&self) -> Vec<&Message> {
@@ -183,7 +191,10 @@ impl ChatStore {
     }
 
     pub fn total_unread(&self) -> u64 {
-        self.conversations.values().map(|c| c.unread_count()).sum()
+        self.conversations
+            .values()
+            .map(|c| c.unread_count(&self.me.id))
+            .sum()
     }
 
     /// Merge the list returned by `GET /conversations` and return IDs that need
@@ -1033,6 +1044,21 @@ impl SyncSession {
             conversation_id: conversation_id.to_owned(),
             seq,
         });
+    }
+
+    /// Mark a conversation that is on screen read, if it has unread messages.
+    pub fn mark_read_if_unread(&self, conversation_id: &str) {
+        let last_seq = {
+            let store = self.store.lock().unwrap();
+            store
+                .conversations
+                .get(conversation_id)
+                .filter(|c| c.unread_count(&store.me.id) > 0)
+                .map(|c| c.summary.last_seq)
+        };
+        if let Some(seq) = last_seq {
+            self.mark_read(conversation_id, seq);
+        }
     }
 
     /// Mark one Activity item read (optimistic; the server echo is idempotent).
@@ -2296,6 +2322,83 @@ mod tests {
                 .unwrap()
                 .deleted
         );
+    }
+
+    #[test]
+    fn unread_counts_only_other_peoples_messages() {
+        let user = |id: &str| User {
+            id: id.into(),
+            display_name: id.into(),
+            email: format!("{id}@example.test"),
+            is_admin: false,
+        };
+        let mut store = ChatStore::new(user("me"));
+        store.apply_conversation_list(vec![ConversationSummary {
+            id: "c1".into(),
+            kind: ConversationKind::Group,
+            title: Some("Nhóm".into()),
+            member_count: 3,
+            last_seq: 0,
+            read_seq: 0,
+            last_message: None,
+            muted: false,
+        }]);
+        let message = |seq: u64, author: &str| ConversationEvent::MessageCreated {
+            message: Box::new(Message {
+                id: format!("m{seq}"),
+                conversation_id: "c1".into(),
+                seq,
+                client_id: format!("cid-{seq}"),
+                author: vietmeet_client::v1::UserRef {
+                    id: author.into(),
+                    display_name: author.into(),
+                },
+                body: "Chào".into(),
+                reply_to: None,
+                thread_root_id: None,
+                mentions: vec![],
+                reactions: vec![],
+                pinned: false,
+                attachments: vec![],
+                announcement_headline: None,
+                replies_locked: false,
+                edited_at: None,
+                deleted: false,
+                created_at: "2026-12-16T09:00:00Z".into(),
+            }),
+        };
+        let unread = |store: &ChatStore| store.conversations["c1"].unread_count("me");
+        for (seq, id) in [(1, "me"), (2, "linh"), (3, "an")] {
+            store.apply_live_event("c1", seq, ConversationEvent::MemberAdded { user: user(id) });
+        }
+        assert_eq!(unread(&store), 0, "membership events are not messages");
+
+        store.apply_live_event("c1", 4, message(4, "linh"));
+        store.apply_live_event("c1", 5, message(5, "an"));
+        store.apply_live_event(
+            "c1",
+            6,
+            ConversationEvent::MessageEdited {
+                message_id: "m4".into(),
+                body: "Chào cả nhà".into(),
+                edited_at: "2026-12-16T09:01:00Z".into(),
+            },
+        );
+        assert_eq!(unread(&store), 2, "an edit adds nothing");
+        store.apply_live_event(
+            "c1",
+            7,
+            ConversationEvent::MessageDeleted {
+                message_id: "m5".into(),
+            },
+        );
+        assert_eq!(unread(&store), 1, "a deleted message is not unread");
+        assert_eq!(store.total_unread(), 1);
+
+        store.update_read_seq("c1", 7);
+        assert_eq!(unread(&store), 0);
+        store.apply_live_event("c1", 8, message(8, "me"));
+        assert_eq!(unread(&store), 0, "my own message is not unread");
     }
 
     /// Wrapper around `FakeV1Client` that can simulate offline mode and 403 rejection.

@@ -86,7 +86,7 @@ impl App {
                 store
                     .conversations
                     .get(&m.conversation_id)
-                    .map(|c| c.unread_count() as usize)
+                    .map(|c| c.unread_count(&store.me.id) as usize)
             })
             .unwrap_or(0);
 
@@ -490,7 +490,7 @@ impl App {
             mic_on: peer.mic_on,
             speaking: peer.speaking,
             video: peer.video.clone().filter(|_| peer.cam_on),
-            hand: hand(&peer.id),
+            hand: hand(room::participant_of(&peer.id)),
         }));
         tiles
     }

@@ -73,7 +73,7 @@ fn rig(mine: Who, people: Vec<RoomParticipant>) -> Rig {
         app: None,
         view: View {
             status: Status::Connected,
-            peers: vec![peer("p1", "Linh"), peer("p2", "Đức")],
+            peers: vec![peer("p1:0a1b2c3d", "Linh"), peer("p2:4e5f6a7b", "Đức")],
             mic_on: true,
             cam_on: true,
             mic_available: true,
@@ -260,6 +260,32 @@ fn a_raised_hand_shows_in_the_toolbar_state_and_on_the_tile() {
     );
 }
 
+#[test]
+fn another_persons_raised_hand_shows_on_their_tile() {
+    let people = vec![
+        person("p1", "Linh", Who::Attendee, Some("2026-01-01T10:00:02#2")),
+        person("p2", "Đức", Who::Attendee, Some("2026-01-01T10:00:01#1")),
+    ];
+    let harness = open(WIDE, 1.0, rig(Who::Organizer, people));
+    let rig = harness.state();
+    let hands: Vec<(String, Option<usize>)> = rig
+        .app
+        .as_ref()
+        .unwrap()
+        .tiles(&rig.view)
+        .into_iter()
+        .map(|tile| (tile.name, tile.hand))
+        .collect();
+    assert_eq!(
+        hands,
+        [
+            ("Tôi (bạn)".to_owned(), None),
+            ("Linh".to_owned(), Some(2)),
+            ("Đức".to_owned(), Some(1)),
+        ]
+    );
+}
+
 fn tile_area(harness: &Harness<'_, Rig>, label: &str) -> f32 {
     let rect = harness.get_by_role_and_label(Role::Button, label).rect();
     rect.width() * rect.height()
@@ -278,7 +304,7 @@ fn speaker_and_pin_layouts_give_one_tile_the_large_area() {
     // Pinned: Đức is large, Linh and I are small.
     let mut r = rig(Who::Organizer, vec![]);
     r.layout = Layout::Pin;
-    r.pinned = Some("p2".into());
+    r.pinned = Some("p2:4e5f6a7b".into());
     let pinned = open(WIDE, 1.0, r);
     let big = tile_area(&pinned, "Bỏ ghim: Đức");
     assert!(big > 3.0 * tile_area(&pinned, "Ghim vào khung lớn: Linh"));
@@ -303,7 +329,7 @@ fn clicking_a_tile_pins_it_and_clicking_again_goes_back() {
     {
         let app = harness.state().app.as_ref().unwrap();
         assert_eq!(app.room.layout, Layout::Pin);
-        assert_eq!(app.room.pinned.as_deref(), Some("p2"));
+        assert_eq!(app.room.pinned.as_deref(), Some("p2:4e5f6a7b"));
     }
     harness
         .get_by_role_and_label(Role::Button, "Bỏ ghim: Đức")

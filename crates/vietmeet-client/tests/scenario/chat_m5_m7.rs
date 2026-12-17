@@ -21,7 +21,7 @@ async fn team_channel(http: &Client, token: &str, name: &str) -> (String, String
         },
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::CREATED);
     let team: serde_json::Value = response.json().await.unwrap();
     let team_id = team["id"].as_str().unwrap().to_owned();
     let response = auth_post(
@@ -57,7 +57,18 @@ async fn send(
             body: body.into(),
             reply_to_id: None,
             thread_root_id,
-            mentions: vec![],
+            mentions: body
+                .split("@[")
+                .skip(1)
+                .filter_map(|mention| {
+                    mention.split_once("](").map(|(_, rest)| {
+                        rest.split_once(')')
+                            .map(|(id, _)| id.to_owned())
+                            .unwrap_or_default()
+                    })
+                })
+                .filter(|id| !id.is_empty())
+                .collect(),
             attachments: vec![],
             announcement_headline: headline,
         },
@@ -86,13 +97,14 @@ async fn mention_creates_an_item() {
     let http = Client::new();
     let ha = dev_sign_in(&http, "Hà", &unique_email("ha")).await;
     let linh = dev_sign_in(&http, "Linh", &unique_email("linh")).await;
+    let third = dev_sign_in(&http, "Third", &unique_email("third")).await;
     let conv = auth_post(
         &http,
         &ha.token,
         "/conversations",
         &CreateConversation {
             kind: ConversationKind::Group,
-            member_ids: vec![linh.user.id.clone()],
+            member_ids: vec![linh.user.id.clone(), third.user.id],
             title: Some("Nhóm QA".into()),
         },
     )
@@ -258,14 +270,15 @@ async fn no_longer_a_member() {
     let http = Client::new();
     let a = dev_sign_in(&http, "A", &unique_email("a")).await;
     let b = dev_sign_in(&http, "B", &unique_email("b")).await;
+    let c = dev_sign_in(&http, "C", &unique_email("c")).await;
     let response = auth_post(
         &http,
         &a.token,
         "/conversations",
         &CreateConversation {
-            kind: ConversationKind::Direct,
-            member_ids: vec![b.user.id.clone()],
-            title: None,
+            kind: ConversationKind::Group,
+            member_ids: vec![b.user.id.clone(), c.user.id],
+            title: Some("membership".into()),
         },
     )
     .await;

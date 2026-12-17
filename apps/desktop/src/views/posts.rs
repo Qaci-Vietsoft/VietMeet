@@ -177,6 +177,12 @@ impl App {
         }
         ui.ctx().request_repaint_after(posts::REFRESH_EVERY);
         self.channel_tabs(ui);
+        // Posts are the channel's messages: showing them reads them.
+        if self.posts.tab == ChannelTab::Posts
+            && let Some(sync) = &self.sync
+        {
+            sync.mark_read_if_unread(channel_id);
+        }
         match self.posts.tab.clone() {
             ChannelTab::Posts => self.posts_tab(ui, channel_id, role),
             ChannelTab::Notes => self.notes_tab(ui, channel_id),
