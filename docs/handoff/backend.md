@@ -1,4 +1,4 @@
-# Handoff: Backend (test wiring, M2–M16)
+# Handoff: Backend (test wiring, M2–M17)
 
 ## Done
 - Step 0 (PR #8): PR #4 scenario tests merged; compose `api-rs-prod` (dev auth off, port 18081); `scripts/dev.sh test` runs `development_mode_off` against it; `scripts/review-env.sh` + `docs/moi-truong-review.md`.
@@ -40,6 +40,8 @@
 - M15 adds migration `0016_presence.sql`, `PUT /me/presence`, `PUT /me/idle`, `GET /presence`, `PUT /conversations/{id}/mute`, `ServerEvent::PresenceChanged` and an F-Eco forwarder (stub client). Client: `V1Client::{set_presence, set_idle, presence, set_muted}` (`muted` was already in `ConversationSummary`) and `HttpV1Client::dev_notifications`. The desktop decides OS notifications locally (focus, own `dnd`, `muted`, mentions). `sync.rs` ignores `presence_changed` until task 15.3. Compose `api-rs` runs with a 2 s offline grace, forwarding on and the first forward failing, for `v1_presence.rs`. See design.md §3.12.
 
 - M16 adds migration `0017_feco_orgs.sql`, `GET /auth/config` and `POST /auth/feco/exchange` (launch code or PKCE code → `Session`; `(org, pairwise sub)` → user). Client: `V1Client::{feco_exchange, auth_config}`. Compose `api-rs` accepts stub codes (`FecoIdentity::stub_code`, single use, dev mode only), which is how the tests and the desktop fixture sign in without F-Eco; the real issuer wire format (`VIETMEET_FECO_URL`) is an assumption, see design.md §3.13 and §6. The keychain, account folders, `f-app.toml`, URL scheme and hiding dev sign-in are frontend task 16.3.
+
+- M17 adds migration `0018_webhook_events.sql`, `GET/PUT /admin/policies` (administrators only), enforcement of the four policies and `POST /webhooks/feco` (HMAC-signed, idempotent `consent.revoked` and `user.deleted`). Client: `V1Client::{policies, set_policies}`; types `Policies`, `WebhookAck`. Administrators come from F-Eco (`FecoIdentity.admin`); dev sign-in users are never administrators. Compose `api-rs` sets a test webhook secret. The signature scheme and body are an assumption (design.md §3.13, §6). The fixture enforces lobby default, recording and file size but has no quota. Frontend 17.3 builds Cài đặt > Quản trị.
 
 ## M13 verification and configuration
 - PR #36 stacks on PR #33. The fake-client, MinIO round-trip, HEAD validation, and isolated caps tests pass. Independent M13 scenario tests are pending. The full Linux workspace run encounters the 11 M2–M4 desktop scenario stubs inherited from the base branch.

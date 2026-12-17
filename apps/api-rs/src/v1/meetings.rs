@@ -402,9 +402,16 @@ pub(super) async fn create(
         MeetingKind::Instant => "instant",
         MeetingKind::Scheduled => "scheduled",
     };
-    let lobby = lobby_text(request.lobby.unwrap_or_default());
-
     let (write, mut tx) = begin_write(&app, &auth).await?;
+    // Without an explicit lobby the organisation's default applies (M17).
+    let lobby = lobby_text(match request.lobby {
+        Some(lobby) => lobby,
+        None => {
+            super::admin::load(&mut tx, auth.org_id)
+                .await?
+                .lobby_default
+        }
+    });
     check_zone(&mut tx, zone).await?;
     let invitees = check_invitees(&mut tx, &auth, &request.invitee_ids).await?;
 

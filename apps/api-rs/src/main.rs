@@ -27,6 +27,8 @@ struct App {
     presence: Arc<v1::PresenceState>,
     forwarder: Arc<v1::Forwarder>,
     issuer: Arc<v1::Issuer>,
+    /// Shared secret of the F-Eco lifecycle webhooks; without it the endpoint answers `404`.
+    webhook_secret: Option<Arc<str>>,
 }
 
 struct Error(StatusCode, &'static str);
@@ -92,6 +94,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         presence: Arc::new(v1::PresenceState::from_env()),
         forwarder: Arc::new(v1::Forwarder::from_env()),
         issuer: Arc::new(v1::Issuer::from_env(dev_auth)),
+        webhook_secret: env::var("VIETMEET_FECO_WEBHOOK_SECRET")
+            .ok()
+            .filter(|secret| !secret.is_empty())
+            .map(Into::into),
     };
     if env::var("VIETMEET_CALL_SWEEP").as_deref() != Ok("0") {
         tokio::spawn(v1::sweep_calls(state.clone()));

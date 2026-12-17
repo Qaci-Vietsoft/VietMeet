@@ -155,7 +155,9 @@ pub(super) async fn begin(
     let mut tx = app.pool.begin().await?;
     let member = chat::access(&mut tx, &auth, conversation, false).await?;
     let size = i64::try_from(input.size).map_err(|_| TOO_LARGE)?;
-    if size > store.max_file {
+    // The organisation's limit (M17) can only be stricter than the hard cap.
+    let policies = super::admin::load(&mut tx, auth.org_id).await?;
+    if size > store.max_file.min(policies.max_file_bytes()) {
         return Err(TOO_LARGE);
     }
     let name = input.name.trim();
@@ -200,7 +202,17 @@ pub(super) async fn begin(
     .bind(store.global_bytes)
     .fetch_one(&mut *tx)
     .await?;
-    if !user_fits || !global_fits {
+    let org_fits: bool = sqlx::query_scalar(
+        "SELECT coalesce(sum(v.size), 0) + $2 <= $3
+         FROM file_versions v JOIN users u ON u.id = v.uploaded_by
+         WHERE u.org_id = $1 AND v.state <> 'expired'",
+    )
+    .bind(auth.org_id)
+    .bind(size)
+    .bind(policies.quota_bytes())
+    .fetch_one(&mut *tx)
+    .await?;
+    if !user_fits || !global_fits || !org_fits {
         return Err(QUOTA);
     }
     sqlx::query("INSERT INTO file_upload_attempts (user_id) VALUES ($1)")

@@ -168,6 +168,18 @@ impl V1Client for HttpV1Client {
         json(self.client.get(self.url(&["auth", "config"]))).await
     }
 
+    async fn policies(&self, token: &str) -> Result<Policies> {
+        json(self.request(Method::GET, &["admin", "policies"], token)?).await
+    }
+
+    async fn set_policies(&self, token: &str, request: Policies) -> Result<Policies> {
+        json(
+            self.request(Method::PUT, &["admin", "policies"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
     async fn logout(&self, token: &str) -> Result<()> {
         empty(self.request(Method::POST, &["auth", "logout"], token)?).await
     }

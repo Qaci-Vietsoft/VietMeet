@@ -458,7 +458,7 @@ impl FakeV1Client {
             starts_at,
             ends_at,
             time_zone: zone,
-            lobby: request.lobby.unwrap_or_default(),
+            lobby: request.lobby.unwrap_or(state.policies.lobby_default),
             room: room.clone(),
             cancelled: false,
             recording_by: None,
@@ -1179,6 +1179,9 @@ impl FakeV1Client {
                 seat.state == ParticipantState::Admitted && seat.role.can_record()
             }) {
                 return Err(forbidden());
+            }
+            if !state.policies.recording_allowed {
+                return Err(error(codes::RECORDING_DISABLED));
             }
             match meeting.recording_by.as_deref() {
                 Some(by) if by == user => return Ok(()),

@@ -259,7 +259,17 @@ The real issuer is `POST {VIETMEET_FECO_URL}/v1/exchange` with `Authorization: B
 
 Desktop (frontend task 16.3): stores the session token with `keyring` (Windows Credential Manager, macOS Keychain, Secret Service), keeps per-account data under `FECO_APP_DATA_DIR`, ships `integrations/f-eco/f-app.toml`, registers the `vietmeet://` scheme, has no updater, and hides dev sign-in when `auth/config` says `dev_sign_in: false`.
 
-M17: `GET/PUT /admin/policies { lobby_default, recording_allowed, max_file_mb, quota_gb }` (admins only, `400` on invalid). `POST /webhooks/feco` verifies the F-Eco signature, inserts `event_id` into `webhook_events` (`ON CONFLICT DO NOTHING` → `200` without side effects), then handles `consent.revoked` (revoke sessions, close sockets) and `user.deleted` (set `deleted_at`, anonymise name to "Người dùng đã bị xóa").
+M17 endpoints (relative to `/api/v1`):
+
+| Request | Result |
+| --- | --- |
+| `GET /admin/policies` | `200 Policies { lobby_default: everyone|invitees_bypass|org_bypass, recording_allowed: bool, max_file_mb: u32, quota_gb: f64 }`. Settings never saved come back as the defaults `invitees_bypass`, `true`, 25 and 5. Users who are not administrators (`User.is_admin`) get `403 forbidden`. |
+| `PUT /admin/policies Policies` | `200 Policies`. It replaces all four values. `max_file_mb` must be 1 to 25 and `quota_gb` 0 to 5 and finite, so an organisation can only be stricter than the M13 hard caps; otherwise `400 invalid_request` and nothing is saved. Non-administrators get `403`. |
+| `POST /webhooks/feco` | `200 WebhookAck { duplicate }`. No bearer token. |
+
+Enforcement: a meeting created without a `lobby` takes `lobby_default` (M8); existing meetings and explicit choices are unchanged. `recording_allowed = false` makes `PUT /meetings/{code}/recording` return `403 recording_disabled` (M11). `max_file_mb` (1 MB = 1,000,000 bytes) is checked with the 25,000,000-byte hard cap when an upload starts and `quota_gb` (1 GB = 10^9 bytes) is the total of every unexpired file version uploaded by the organisation, including reservations; either returns `413 payload_too_large` or `422 quota_exceeded` (M13). Lowering a limit never touches files already stored.
+
+The webhook is signed with a shared secret (`VIETMEET_FECO_WEBHOOK_SECRET`; without it the endpoint answers `404`). The header `X-FEco-Signature: sha256=<hex>` carries the HMAC-SHA256 of the raw body; a missing or wrong signature returns `401 invalid_token` and nothing is read or stored. The body is `{ "event_id", "type", "org_id", "sub" }` (`org_id` and `sub` as in `FecoIdentity`); a malformed body returns `400`. The signature scheme and body are our assumption, because the F-Eco specification is not in this repo (§6 item 4); only `admin::signed` and the `Event` struct depend on it. The event id is inserted into `webhook_events` in the same transaction as the effects (`ON CONFLICT DO NOTHING`); an id seen before returns `200 { duplicate: true }` with no side effects. `consent.revoked` revokes every session of the user and closes their sockets. `user.deleted` does the same, sets `deleted_at`, renames the user to "Người dùng đã bị xóa" (`DELETED_USER_NAME`) and replaces the email, so messages keep a placeholder author, the directory no longer lists them and the same F-Eco account gets `403` at sign-in. Events for unknown users and other types are recorded and ignored.
 
 ## 4. Milestone plan (WBS order)
 

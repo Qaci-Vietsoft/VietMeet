@@ -678,6 +678,61 @@ pub struct ForwardedNotification {
     pub sent: bool,
 }
 
+/// Largest per-file limit an administrator can set, in MB (1 MB = 1,000,000 bytes). It is the M13 hard cap.
+pub const MAX_FILE_MB: u32 = 25;
+/// Largest organisation storage quota an administrator can set, in GB. It is the M13 global cap.
+pub const MAX_QUOTA_GB: f64 = 5.0;
+
+/// `GET/PUT /admin/policies` (M17): what an organisation administrator controls.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Policies {
+    /// Lobby of meetings created without an explicit one.
+    pub lobby_default: LobbyMode,
+    pub recording_allowed: bool,
+    /// Per-file limit, 1 to [`MAX_FILE_MB`].
+    pub max_file_mb: u32,
+    /// Total storage of the organisation, 0 to [`MAX_QUOTA_GB`].
+    pub quota_gb: f64,
+}
+
+impl Default for Policies {
+    fn default() -> Self {
+        Self {
+            lobby_default: LobbyMode::default(),
+            recording_allowed: true,
+            max_file_mb: MAX_FILE_MB,
+            quota_gb: MAX_QUOTA_GB,
+        }
+    }
+}
+
+impl Policies {
+    /// `400 invalid_request` otherwise.
+    pub fn is_valid(&self) -> bool {
+        (1..=MAX_FILE_MB).contains(&self.max_file_mb)
+            && self.quota_gb.is_finite()
+            && (0.0..=MAX_QUOTA_GB).contains(&self.quota_gb)
+    }
+
+    pub fn max_file_bytes(&self) -> i64 {
+        i64::from(self.max_file_mb) * 1_000_000
+    }
+
+    pub fn quota_bytes(&self) -> i64 {
+        (self.quota_gb * 1e9) as i64
+    }
+}
+
+/// Display name of a user F-Eco deleted (M17), shown wherever their messages appear.
+pub const DELETED_USER_NAME: &str = "Người dùng đã bị xóa";
+
+/// Answer of `POST /webhooks/feco` (M17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookAck {
+    /// The event id was handled before, so nothing changed.
+    pub duplicate: bool,
+}
+
 /// Body of `PUT /me/idle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetIdle {
