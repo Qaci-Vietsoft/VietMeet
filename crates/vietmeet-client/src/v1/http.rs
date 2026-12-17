@@ -139,6 +139,38 @@ struct Page {
 }
 
 impl HttpV1Client {
+    async fn connect(&self, token: &str, presence: bool) -> Result<V1Socket> {
+        let mut url = self.url(&["ws"]);
+        if presence {
+            url.set_query(Some("presence=1"));
+        }
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| error("invalid_url"))?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| error(codes::INVALID_TOKEN))?;
+        auth.set_sensitive(true);
+        request.headers_mut().insert(header::AUTHORIZATION, auth);
+        let (socket, _) = timeout(IO_TIMEOUT, connect_async(request))
+            .await
+            .map_err(|_| error("transport_error"))?
+            .map_err(|failure| match failure {
+                WsError::Http(response) => response
+                    .body()
+                    .as_deref()
+                    .and_then(|body| serde_json::from_slice(body).ok())
+                    .unwrap_or_else(|| error("server_error")),
+                _ => error("transport_error"),
+            })?;
+        Ok(V1Socket {
+            connection: Some(Connection::Http(Box::new(socket))),
+            close_code: None,
+        })
+    }
+
     /// `GET /dev/notifications`: F-Eco forwards of the caller. Only development servers answer.
     pub async fn dev_notifications(&self, token: &str) -> Result<Vec<ForwardedNotification>> {
         json(self.request(Method::GET, &["dev", "notifications"], token)?).await
@@ -893,32 +925,11 @@ impl V1Client for HttpV1Client {
     }
 
     async fn socket(&self, token: &str) -> Result<V1Socket> {
-        let mut url = self.url(&["ws"]);
-        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-        url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|_| error("invalid_url"))?;
-        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| error(codes::INVALID_TOKEN))?;
-        auth.set_sensitive(true);
-        request.headers_mut().insert(header::AUTHORIZATION, auth);
-        let (socket, _) = timeout(IO_TIMEOUT, connect_async(request))
-            .await
-            .map_err(|_| error("transport_error"))?
-            .map_err(|failure| match failure {
-                WsError::Http(response) => response
-                    .body()
-                    .as_deref()
-                    .and_then(|body| serde_json::from_slice(body).ok())
-                    .unwrap_or_else(|| error("server_error")),
-                _ => error("transport_error"),
-            })?;
-        Ok(V1Socket {
-            connection: Some(Connection::Http(Box::new(socket))),
-            close_code: None,
-        })
+        self.connect(token, false).await
+    }
+
+    async fn presence_socket(&self, token: &str) -> Result<V1Socket> {
+        self.connect(token, true).await
     }
 }
 

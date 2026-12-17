@@ -3079,6 +3079,12 @@ mod tests {
         ) -> vietmeet_client::Result<vietmeet_client::v1::Policies> {
             self.inner.set_policies(token, request).await
         }
+        async fn presence_socket(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::V1Socket> {
+            self.inner.presence_socket(token).await
+        }
     }
 
     #[tokio::test]
