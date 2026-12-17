@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align, Align2, Frame, Key, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo,
     pos2, vec2,
 };
-use vietmeet_client::v1::{ConversationKind, Message, MessageQuote, User};
+use vietmeet_client::v1::{Attachment, ConversationKind, Message, MessageQuote, User};
 
 use crate::app::{App, ConversationTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
@@ -18,8 +18,9 @@ use crate::markdown::{
 use crate::sync::{ChatStore, ConversationState, PendingMessage, PendingState, SyncStatus};
 use crate::theme::{Tokens, ds};
 use crate::views::chat_panel::ime_composer;
+use crate::views::files::{AttachAction, attachment_rows};
 use crate::views::shell::empty_state;
-use crate::widgets::{Tone, banner, initials, secondary_button};
+use crate::widgets::{Tone, banner, initials, primary_button, secondary_button};
 use vietmeet_client::v1::REACTION_EMOJI;
 
 enum MessageAction {
@@ -29,11 +30,15 @@ enum MessageAction {
     SetPin { message_id: String, pin: bool },
     JumpTo { message_id: String },
     StartEdit { message_id: String, body: String },
+    Download(Attachment),
+    OpenFile(Attachment),
     SaveEdit { message_id: String, body: String },
     CancelEdit,
     Delete { message_id: String },
     OpenVersionHistory { message_id: String },
 }
+
+use crate::views::presence::{presence_dot, presence_text};
 
 impl App {
     pub(crate) fn conversation_pane(&mut self, ui: &mut Ui, store: &ChatStore) {
@@ -81,16 +86,19 @@ impl App {
                 self.conversation_header(ui, conv, &store.me.id);
             });
 
-        // If on the placeholder "Tệp" tab, show empty state.
+        self.attach_dialog(ui);
         if self.conv_tab == ConversationTab::Files {
-            empty_state(
-                ui,
-                Icon::Folder,
-                "Tệp trong cuộc trò chuyện",
-                "Danh sách tệp chia sẻ sẽ có ở mốc tiếp theo.",
-            );
+            let last_seq = Some(conv.summary.last_seq);
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(t.bg)
+                        .inner_margin(Margin::symmetric(16, 12)),
+                )
+                .show(ui, |ui| self.files_tab(ui, &conv_id, last_seq));
             return;
         }
+        self.take_dropped_files(ui, &conv_id, false);
 
         // Composer docked at the bottom (with reply quote preview + @mention popup).
         egui::Panel::bottom("conv_composer")
@@ -184,6 +192,18 @@ impl App {
                 font_bold(13.0),
                 t.on_primary,
             );
+            let peer = (conv.summary.kind == ConversationKind::Direct)
+                .then(|| {
+                    conv.members
+                        .iter()
+                        .find(|u| u.id != me_id)
+                        .map(|u| u.id.clone())
+                })
+                .flatten();
+            let peer_presence = peer.and_then(|id| self.presence_of(&id).cloned());
+            if let Some(p) = &peer_presence {
+                presence_dot(ui, rect.right_bottom() - vec2(5.0, 5.0), p.status);
+            }
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(&title)
@@ -194,12 +214,15 @@ impl App {
                     ConversationKind::Group => {
                         format!("{} thành viên", conv.summary.member_count)
                     }
-                    ConversationKind::Direct => conv
-                        .members
-                        .iter()
-                        .find(|u| u.id != me_id)
-                        .map(|u| u.email.clone())
-                        .unwrap_or_else(|| "Trò chuyện 1:1".into()),
+                    ConversationKind::Direct => match &peer_presence {
+                        Some(p) => presence_text(p),
+                        None => conv
+                            .members
+                            .iter()
+                            .find(|u| u.id != me_id)
+                            .map(|u| u.email.clone())
+                            .unwrap_or_else(|| "Trò chuyện 1:1".into()),
+                    },
                     ConversationKind::Channel => "Kênh".into(),
                     ConversationKind::Meeting => "Cuộc họp".into(),
                 };
@@ -242,6 +265,30 @@ impl App {
                 .min_size(vec2(76.0, 34.0));
                 if ui.add(btn).clicked() {
                     self.show_pins = !self.show_pins;
+                }
+                self.chat_call_buttons(ui, &conv.summary.id, conv.summary.kind);
+                let muted = conv.summary.muted;
+                let mute_label = if muted {
+                    "Bật thông báo"
+                } else {
+                    "Tắt thông báo"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(mute_label)
+                                .font(font_medium(ds::TEXT_BADGE))
+                                .color(t.heading),
+                        )
+                        .fill(t.muted_bg)
+                        .stroke(Stroke::new(1.0, t.border))
+                        .corner_radius(ds::RADIUS_SM)
+                        .min_size(vec2(110.0, 34.0)),
+                    )
+                    .clicked()
+                {
+                    let id = conv.summary.id.clone();
+                    self.set_conversation_muted(&id, !muted);
                 }
             });
         });
@@ -472,15 +519,57 @@ impl App {
             }
         }
 
+        self.file_notice_bar(ui);
+        self.attachment_chips(ui, conv_id);
         let before_draft = self.chat_draft.clone();
-        let submitted = ime_composer(
-            ui,
-            "v1_chat_composer",
-            &mut self.chat_draft,
-            &mut self.chat_ime,
-            mention_accepted,
-        );
-        if submitted
+        let mut attach_clicked = false;
+        let mut type_path_clicked = false;
+        let mut send_files_clicked = false;
+        let has_files = self.has_staged(conv_id);
+        let submitted_text = ui
+            .horizontal_top(|ui| {
+                let width = (ui.available_width() - 160.0).max(120.0);
+                let submitted = ui
+                    .allocate_ui(egui::vec2(width, 0.0), |ui| {
+                        ime_composer(
+                            ui,
+                            "v1_chat_composer",
+                            &mut self.chat_draft,
+                            &mut self.chat_ime,
+                            mention_accepted,
+                        )
+                    })
+                    .inner;
+                ui.vertical(|ui| {
+                    attach_clicked = secondary_button(ui, "Đính kèm", 140.0).clicked();
+                    if ui
+                        .add_sized(vec2(140.0, 24.0), egui::Button::new("Gõ đường dẫn").small())
+                        .clicked()
+                    {
+                        type_path_clicked = true;
+                    }
+                    if has_files {
+                        send_files_clicked = primary_button(ui, "Gửi tệp", 140.0).clicked();
+                    }
+                });
+                submitted
+            })
+            .inner;
+        if attach_clicked {
+            self.pick_files(conv_id, false);
+        }
+        if type_path_clicked {
+            self.files.dialog_seen = false;
+            self.files.path_dialog = Some((conv_id.to_owned(), String::new()));
+        }
+        let submitted = submitted_text || send_files_clicked;
+        if submitted && has_files && !mention_accepted {
+            let body = self.chat_draft.clone();
+            if self.send_staged(conv_id, &body) {
+                self.chat_draft.clear();
+                self.draft_dirty_since = None;
+            }
+        } else if submitted
             && !mention_accepted
             && let Some(sync) = &self.sync
         {
@@ -673,6 +762,20 @@ impl App {
                 MessageAction::JumpTo { message_id } => {
                     self.scroll_to_message = Some(message_id.clone());
                     self.highlighted_message = Some((message_id, Instant::now()));
+                }
+                MessageAction::OpenFile(a) => {
+                    self.conv_tab = ConversationTab::Files;
+                    self.open_file_detail(
+                        &conv.summary.id,
+                        &a.file_id,
+                        &a.name,
+                        &a.mime,
+                        a.size,
+                        a.version,
+                    );
+                }
+                MessageAction::Download(a) => {
+                    self.download_file(&a.file_id, a.version, &a.name, a.size);
                 }
                 MessageAction::StartEdit { message_id, body } => {
                     self.editing_message = Some((message_id, body));
@@ -908,7 +1011,18 @@ fn message_bubble(
                                 }
                             });
                         } else {
-                            render_markdown(ui, &msg.body, &msg.mentions, color);
+                            if !msg.body.is_empty() {
+                                render_markdown(ui, &msg.body, &msg.mentions, color);
+                            }
+                            match attachment_rows(ui, &msg.attachments, color) {
+                                Some(AttachAction::Download(a)) => {
+                                    actions.push(MessageAction::Download(a));
+                                }
+                                Some(AttachAction::Open(a)) => {
+                                    actions.push(MessageAction::OpenFile(a));
+                                }
+                                None => {}
+                            }
                         }
 
                         // Reaction pills.

@@ -25,6 +25,7 @@ pub(super) struct MeetingState {
     lobby: LobbyMode,
     room: String,
     cancelled: bool,
+    recording_by: Option<String>,
     seats: Vec<Seat>,
 }
 
@@ -131,7 +132,7 @@ fn parse_time(text: &str) -> Result<i64> {
     Ok(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
-fn format_time(seconds: i64) -> String {
+pub(super) fn format_time(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let rest = seconds.rem_euclid(86_400);
     let z = days + 719_468;
@@ -168,6 +169,14 @@ fn check_zone(zone: &str) -> Result<()> {
 }
 
 impl MeetingState {
+    /// Whether `user` is in the meeting right now (presence shows them as busy).
+    pub(super) fn is_admitted(&self, user: &str) -> bool {
+        !self.cancelled
+            && self
+                .seat(user)
+                .is_some_and(|seat| seat.state == ParticipantState::Admitted)
+    }
+
     fn seat(&self, user: &str) -> Option<&Seat> {
         self.seats.iter().find(|seat| seat.user == user)
     }
@@ -262,7 +271,7 @@ impl Fixture {
             join_url: format!("{JOIN_BASE}/m/{}", meeting.code),
             deep_link: format!("vietmeet://join/{}", meeting.code),
             cancelled: meeting.cancelled,
-            recording_by: None,
+            recording_by: meeting.recording_by.as_deref().map(|id| self.user_ref(id)),
         }
     }
 
@@ -426,6 +435,7 @@ impl FakeV1Client {
                 pins: Vec::new(),
                 note: None,
                 links: Vec::new(),
+                muted: Default::default(),
                 activity,
             },
         );
@@ -448,9 +458,10 @@ impl FakeV1Client {
             starts_at,
             ends_at,
             time_zone: zone,
-            lobby: request.lobby.unwrap_or_default(),
+            lobby: request.lobby.unwrap_or(state.policies.lobby_default),
             room: room.clone(),
             cancelled: false,
+            recording_by: None,
             seats: Vec::new(),
         };
         state.meetings.insert(code.clone(), meeting);
@@ -661,6 +672,8 @@ impl FakeV1Client {
         let at = fixture_time(state.tick());
         let meeting = state.meetings.get_mut(code).unwrap();
         meeting.cancelled = true;
+        let recorder = meeting.recording_by.take();
+        let audience = meeting.present();
         for seat in &mut meeting.seats {
             let next = match seat.state {
                 ParticipantState::Lobby => ParticipantState::Denied,
@@ -668,6 +681,15 @@ impl FakeV1Client {
                 other => other,
             };
             seat.transition(next, at);
+        }
+        if recorder.is_some() {
+            state.push(
+                &audience,
+                ServerEvent::RecordingChanged {
+                    code: code.into(),
+                    by: None,
+                },
+            );
         }
         for user in &waiting {
             state.push(
@@ -799,6 +821,8 @@ impl FakeV1Client {
                 state.push_lobby(meeting);
             }
             ParticipantState::Admitted => {
+                state.stop_recording(code, &user);
+                let meeting = state.meetings.get_mut(code).unwrap();
                 meeting.seats[index].transition(ParticipantState::Left, at);
                 let id = meeting.seats[index].id.clone();
                 let meeting = &state.meetings[code];
@@ -921,6 +945,10 @@ impl FakeV1Client {
         }
         let was_lobby = seat.state == ParticipantState::Lobby;
         if current != role {
+            if !role.can_record() {
+                let recorder = seat.user.clone();
+                state.stop_recording(code, &recorder);
+            }
             let meeting = state.meetings.get_mut(code).unwrap();
             meeting
                 .seats
@@ -964,6 +992,7 @@ impl FakeV1Client {
             ParticipantState::Lobby => ParticipantState::Denied,
             _ => return Ok(()),
         };
+        state.stop_recording(code, &target);
         let at = fixture_time(state.tick());
         let meeting = state.meetings.get_mut(code).unwrap();
         meeting
@@ -1117,5 +1146,64 @@ impl FakeV1Client {
             .collect();
         rows.sort_by(|a, b| a.joined_at.cmp(&b.joined_at));
         Ok(attendance_csv(&rows))
+    }
+}
+
+impl Fixture {
+    fn stop_recording(&mut self, code: &str, user: &str) {
+        let meeting = self.meetings.get_mut(code).unwrap();
+        if meeting.recording_by.as_deref() == Some(user) {
+            meeting.recording_by = None;
+            let audience = meeting.present();
+            self.push(
+                &audience,
+                ServerEvent::RecordingChanged {
+                    code: code.into(),
+                    by: None,
+                },
+            );
+        }
+    }
+}
+
+impl FakeV1Client {
+    pub(super) fn recording(&self, token: &str, code: &str, active: bool) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let meeting = state.meeting_for(&user, code)?;
+        if meeting.cancelled {
+            return Err(error(codes::MEETING_CANCELLED));
+        }
+        if active {
+            if !meeting.seat(&user).is_some_and(|seat| {
+                seat.state == ParticipantState::Admitted && seat.role.can_record()
+            }) {
+                return Err(forbidden());
+            }
+            if !state.policies.recording_allowed {
+                return Err(error(codes::RECORDING_DISABLED));
+            }
+            match meeting.recording_by.as_deref() {
+                Some(by) if by == user => return Ok(()),
+                Some(_) => return Err(error(codes::RECORDING_ACTIVE)),
+                None => {}
+            }
+            let audience = meeting.present();
+            let by = state.user_ref(&user);
+            state.meetings.get_mut(code).unwrap().recording_by = Some(user);
+            state.push(
+                &audience,
+                ServerEvent::RecordingChanged {
+                    code: code.into(),
+                    by: Some(by),
+                },
+            );
+        } else {
+            if meeting.recording_by.as_deref().is_some_and(|id| id != user) {
+                return Err(forbidden());
+            }
+            state.stop_recording(code, &user);
+        }
+        Ok(())
     }
 }

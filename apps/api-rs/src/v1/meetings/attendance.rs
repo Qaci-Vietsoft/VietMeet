@@ -70,6 +70,8 @@ pub(crate) async fn webhook(
     }
     // Resolve the identity minted by our API in the signed room. Use the occurrence
     // time rather than delivery time. Repeated deliveries leave the same bounds.
+    let write = app.chat_writes.lock().await;
+    let mut tx = app.pool.begin().await?;
     let participant: Option<String> = sqlx::query_scalar(
         "WITH connection AS (
              SELECT m.id AS meeting_id, p.user_id, p.id AS participant_id
@@ -95,12 +97,29 @@ pub(crate) async fn webhook(
          RETURNING participant_id",
     )
     .bind(&room.name)
-    .bind(device.identity)
-    .bind(device.sid)
+    .bind(&device.identity)
+    .bind(&device.sid)
     .bind(seconds)
     .bind(joining)
-    .fetch_optional(&app.pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    let mut out = super::Outbox::default();
+    if participant.is_some() && !joining {
+        // Idempotent: it only clears a recording still owned by this connection.
+        super::recording::disconnected(
+            &mut tx,
+            &mut out,
+            &room.name,
+            &device.identity,
+            &device.sid,
+            seconds,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    // follow_connections takes the chat write lock itself.
+    drop(write);
+    out.send(&app);
     if let Some(participant) = participant {
         follow_connections(&app, &room.name, &participant).await?;
     }

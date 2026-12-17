@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::fonts::{font_bold, font_regular};
 use crate::icons;
 use crate::theme::{Tokens, ds};
-use crate::widgets::{Tone, banner, card, primary_button, text_field};
+use crate::widgets::{Tone, banner, card, primary_button, secondary_button, text_field};
 
 const WIDTH: f32 = 400.0;
 
@@ -50,6 +50,55 @@ impl App {
     }
 
     fn signin_form(&mut self, ui: &mut Ui) {
+        if let Some(notice) = &self.account.notice {
+            banner(ui, Tone::Warn, notice);
+            ui.add_space(ds::GAP_COMPACT);
+        }
+        if self.account.resuming || self.account.exchanging {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.account.resuming {
+                    "Đang khôi phục phiên đăng nhập…"
+                } else {
+                    "Đang đăng nhập bằng F-Eco…"
+                });
+            });
+            return;
+        }
+        if self.account.browser.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Đang chờ đăng nhập trong trình duyệt…");
+            });
+            ui.add_space(ds::GAP_COMPACT);
+            if secondary_button(ui, "Hủy", WIDTH).clicked() {
+                self.cancel_browser_sign_in();
+            }
+            return;
+        }
+        if self.account.retry_resume {
+            if secondary_button(ui, "Thử lại", WIDTH).clicked() {
+                self.resume_session();
+            }
+            ui.add_space(ds::GAP_COMPACT);
+        }
+        let browser = self.account.browser_available();
+        if browser {
+            if primary_button(ui, "Đăng nhập bằng F-Eco", WIDTH).clicked() {
+                self.begin_browser_sign_in();
+            }
+            ui.add_space(ds::GAP_COMPACT);
+        }
+        if !self.account.dev_form(self.config.fake) {
+            if !browser {
+                banner(
+                    ui,
+                    Tone::Info,
+                    "Máy chủ này chưa bật phương thức đăng nhập nào. Hãy mở VietMeet từ F-Launcher.",
+                );
+            }
+            return;
+        }
         let entered = |ui: &Ui, response: &egui::Response| {
             response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
         };

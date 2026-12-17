@@ -160,6 +160,13 @@ impl App {
         let present = room::present(&list);
         let queue = room::hand_queue(&list);
         let waiting = room::waiting(&list);
+        let statuses: std::collections::HashMap<String, vietmeet_client::v1::PresenceStatus> = list
+            .iter()
+            .filter_map(|p| {
+                self.presence_of(&p.user.id)
+                    .map(|x| (p.user.id.clone(), x.status))
+            })
+            .collect();
 
         ui.horizontal(|ui| {
             ui.label(
@@ -189,30 +196,44 @@ impl App {
                 if manage && !waiting.is_empty() {
                     section(ui, &format!("Đang chờ vào ({})", waiting.len()));
                     for p in &waiting {
-                        row(ui, p, false, None, |ui| {
-                            if primary_button(ui, "Cho vào", 88.0).clicked() {
-                                act = Some(PeopleAction::Admit(p.id.clone()));
-                            }
-                            if secondary_button(ui, "Từ chối", 88.0).clicked() {
-                                act = Some(PeopleAction::Deny(p.id.clone()));
-                            }
-                        });
+                        row(
+                            ui,
+                            p,
+                            false,
+                            None,
+                            statuses.get(&p.user.id).copied(),
+                            |ui| {
+                                if primary_button(ui, "Cho vào", 88.0).clicked() {
+                                    act = Some(PeopleAction::Admit(p.id.clone()));
+                                }
+                                if secondary_button(ui, "Từ chối", 88.0).clicked() {
+                                    act = Some(PeopleAction::Deny(p.id.clone()));
+                                }
+                            },
+                        );
                     }
                 }
                 if !queue.is_empty() {
                     section(ui, &format!("Giơ tay ({})", queue.len()));
                     for (index, p) in queue.iter().enumerate() {
-                        row(ui, p, p.id == own_id, Some(index + 1), |ui| {
-                            if manage && secondary_button(ui, "Hạ tay", 88.0).clicked() {
-                                act = Some(PeopleAction::LowerHand(p.id.clone()));
-                            }
-                        });
+                        row(
+                            ui,
+                            p,
+                            p.id == own_id,
+                            Some(index + 1),
+                            statuses.get(&p.user.id).copied(),
+                            |ui| {
+                                if manage && secondary_button(ui, "Hạ tay", 88.0).clicked() {
+                                    act = Some(PeopleAction::LowerHand(p.id.clone()));
+                                }
+                            },
+                        );
                     }
                 }
                 section(ui, "Trong cuộc họp");
                 for p in &present {
                     let me = p.id == own_id;
-                    row(ui, p, me, None, |ui| {
+                    row(ui, p, me, None, statuses.get(&p.user.id).copied(), |ui| {
                         if me {
                             return;
                         }
@@ -355,6 +376,7 @@ fn row(
     person: &RoomParticipant,
     me: bool,
     queue_position: Option<usize>,
+    status: Option<vietmeet_client::v1::PresenceStatus>,
     actions: impl FnOnce(&mut Ui),
 ) {
     let t = Tokens::of(ui);
@@ -362,6 +384,13 @@ fn row(
     ui.horizontal(|ui| {
         let (avatar, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
         paint_initials(ui, avatar, &person.user.display_name);
+        if let Some(status) = status {
+            crate::views::presence::presence_dot(
+                ui,
+                avatar.right_bottom() - vec2(5.0, 5.0),
+                status,
+            );
+        }
         ui.vertical(|ui| {
             let name = if me {
                 format!("{} (bạn)", person.user.display_name)

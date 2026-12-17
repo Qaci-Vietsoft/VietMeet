@@ -28,14 +28,33 @@ struct Tile {
 }
 
 const GAP: f32 = 12.0;
+/// Diameter of the network indicator in a very narrow window.
+const DOT: f32 = 12.0;
 /// Below this stage width the people strip moves under the shared screen.
 const NARROW_STAGE: f32 = 480.0;
 
 /// Small windows get an icon-only toolbar.
 fn compact(ctx: &egui::Context) -> bool {
     let size = ctx.content_rect().size();
-    // Nine controls: captions only fit in a wide window.
-    size.x < 980.0 || size.y < 540.0
+    // Eleven controls: captions only fit in a wide window.
+    size.x < 1080.0 || size.y < 540.0
+}
+
+/// The connection as the indicator shows it.
+fn network(view: &View) -> Quality {
+    if view.status == Status::Reconnecting {
+        Quality::Lost
+    } else {
+        view.quality
+    }
+}
+
+/// A coloured dot named by `label`.
+fn dot(ui: &mut Ui, color: Color32, label: &str) {
+    let (rect, response) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+    ui.painter().circle_filled(rect.center(), DOT / 2.0, color);
+    response.on_hover_text(label);
 }
 
 /// Which optional header items fit in `space`. `widths` is ordered from most to
@@ -74,7 +93,7 @@ impl App {
         self.meeting_layout(ui, &view, chat_online);
     }
 
-    fn meeting_layout(&mut self, ui: &mut Ui, view: &View, chat_online: bool) {
+    pub(crate) fn meeting_layout(&mut self, ui: &mut Ui, view: &View, chat_online: bool) {
         let t = Tokens::of(ui);
         let compact = compact(ui.ctx());
         let unread = self
@@ -121,6 +140,9 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(GAP))
             .show(ui, |ui| {
+                // What a recording shows: the stage, without chat or the people list.
+                self.recording.stage = Some(ui.max_rect());
+                self.recording_banner(ui);
                 if view.status == Status::Failed {
                     self.lost(ui);
                     return;
@@ -128,7 +150,7 @@ impl App {
                 if let Some(notice) = &view.notice {
                     banner(ui, Tone::Warn, notice);
                 }
-                if view.quality == Quality::Poor {
+                if network(view) == Quality::Poor {
                     banner(
                         ui,
                         Tone::Warn,
@@ -161,7 +183,18 @@ impl App {
         let item = |width: f32| width + space;
         let pill_width =
             |ui: &Ui, label: &str| item(text(ui, label, font_medium(ds::TEXT_BADGE)) + 20.0);
-        let code = elided(ui, &self.code, font_bold(ds::TEXT_LABEL), t.heading, 160.0);
+        let in_call = self.calls.current.is_some();
+        let title = if in_call {
+            self.call_title()
+        } else {
+            self.code.clone()
+        };
+        let code = elided(ui, &title, font_bold(ds::TEXT_LABEL), t.heading, 160.0);
+        let (quality, quality_bg, quality_fg) = match network(view) {
+            Quality::Good => ("Kết nối tốt", t.ok_bg, t.ok_fg),
+            Quality::Poor => ("Mạng yếu", t.wait_bg, t.wait_fg),
+            Quality::Lost => ("Mất kết nối", t.bad_bg, t.bad_fg),
+        };
         let count = format!("{} người", view.peers.len() + 1);
         // Logo, separator, room code, copy and theme buttons are always shown.
         let mut left = ui.available_width()
@@ -174,11 +207,19 @@ impl App {
             None
         };
         if let Some(label) = status {
-            if pill_width(ui, label) > left {
+            // Leave room for at least the dot of the network indicator.
+            if pill_width(ui, label) > left - item(DOT) {
                 status = Some("Đang nối lại…");
             }
             left -= pill_width(ui, status.unwrap_or_default());
         }
+        // The network indicator always shows: as a dot when its words do not fit.
+        let quality_words = pill_width(ui, quality) <= left;
+        left -= if quality_words {
+            pill_width(ui, quality)
+        } else {
+            item(DOT)
+        };
         let synthetic = if self.config.synthetic {
             pill_width(ui, "Chế độ thử")
         } else {
@@ -202,7 +243,7 @@ impl App {
                 icons::paint_logo(ui.painter(), rect);
             }
             ui.separator();
-            if show_code_label {
+            if show_code_label && !in_call {
                 ui.label("Mã phòng");
             }
             ui.add(egui::Label::new(code));
@@ -210,13 +251,18 @@ impl App {
                 Some(m) => ("Sao chép liên kết", m.join_url.clone()),
                 None => ("Sao chép mã phòng", self.code.clone()),
             };
-            if icon_button(ui, Icon::Copy, label).clicked() {
+            if !in_call && icon_button(ui, Icon::Copy, label).clicked() {
                 ui.ctx().copy_text(text);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.theme_toggle(ui);
                 if show_count {
                     ui.label(count);
+                }
+                if quality_words {
+                    pill(ui, quality_bg, quality_fg, quality);
+                } else {
+                    dot(ui, quality_fg, quality);
                 }
                 if let Some(label) = status {
                     pill(ui, t.wait_bg, t.wait_fg, label);
@@ -230,11 +276,21 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui, view: &View, unread: usize, compact: bool) {
         let connected = view.status != Status::Failed;
-        let gap = if compact { 8.0 } else { GAP };
-        // Roles, hand and reactions need a signed-in meeting.
-        let roomy = self.auth.is_some();
-        let buttons = if roomy { 9 } else { 6 };
-        let width = buttons as f32 * tool_size(compact).x + (buttons - 1) as f32 * gap;
+        // Roles, hand and reactions need a signed-in meeting; a call has none, nor a chat.
+        let in_call = self.calls.current.is_some();
+        let roomy = self.auth.is_some() && !in_call;
+        let buttons = if roomy {
+            11
+        } else if in_call {
+            6
+        } else {
+            7
+        };
+        let across = buttons as f32 * tool_size(compact).x;
+        // Narrow windows close up the row so that every button stays on screen.
+        let gap = ((ui.available_width() - across) / (buttons - 1) as f32)
+            .clamp(2.0, if compact { 4.0 } else { 8.0 });
+        let width = across + (buttons - 1) as f32 * gap;
         let button = |ui: &mut Ui, icon, label, hint, style| {
             tool_button(ui, icon, label, hint, style, compact)
         };
@@ -310,6 +366,27 @@ impl App {
                     react_anchor = Some(response.rect);
                 });
             }
+            if roomy {
+                self.record_button(ui, connected, compact);
+            }
+            ui.add_enabled_ui(connected, |ui| {
+                let style = if self.device_check.open {
+                    ToolStyle::Active
+                } else {
+                    ToolStyle::Normal
+                };
+                if button(
+                    ui,
+                    Icon::Settings,
+                    "Thiết bị",
+                    "Đổi mic, loa, camera",
+                    style,
+                )
+                .clicked()
+                {
+                    self.device_check.open = !self.device_check.open;
+                }
+            });
             let open = self.room.menu == Some(Menu::Layout);
             let style = if open {
                 ToolStyle::Active
@@ -339,24 +416,30 @@ impl App {
                     }
                 }
             }
-            let style = if self.show_chat {
-                ToolStyle::Active
-            } else {
-                ToolStyle::Normal
-            };
-            let response = button(ui, Icon::Chat, "Trò chuyện", "Trò chuyện", style);
-            if unread > 0 {
-                badge(ui, &response, unread);
-            }
-            if response.clicked() {
-                self.show_chat = !self.show_chat;
-                if self.show_chat {
-                    self.room.show_people = false;
+            if !in_call {
+                let style = if self.show_chat {
+                    ToolStyle::Active
+                } else {
+                    ToolStyle::Normal
+                };
+                let response = button(ui, Icon::Chat, "Trò chuyện", "Trò chuyện", style);
+                if unread > 0 {
+                    badge(ui, &response, unread);
                 }
-                self.ime.reset();
+                if response.clicked() {
+                    self.show_chat = !self.show_chat;
+                    if self.show_chat {
+                        self.room.show_people = false;
+                    }
+                    self.ime.reset();
+                }
             }
-            if button(ui, Icon::Leave, "Rời phòng", "Rời phòng", ToolStyle::Danger).clicked()
-            {
+            let leave = if in_call {
+                "Kết thúc"
+            } else {
+                "Rời phòng"
+            };
+            if button(ui, Icon::Leave, leave, leave, ToolStyle::Danger).clicked() {
                 self.leave();
             }
         });

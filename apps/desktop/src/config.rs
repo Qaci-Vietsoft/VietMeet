@@ -62,6 +62,21 @@ impl Config {
     }
 }
 
+/// `~/Videos/VietMeet` (`~/Movies/VietMeet` on macOS).
+pub fn default_recording_folder() -> PathBuf {
+    let home = var("USERPROFILE")
+        .filter(|_| cfg!(target_os = "windows"))
+        .or_else(|| var("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ".".into());
+    let videos = if cfg!(target_os = "macos") {
+        "Movies"
+    } else {
+        "Videos"
+    };
+    home.join(videos).join("VietMeet")
+}
+
 /// Choices remembered between runs. No tokens or messages are stored.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -72,6 +87,11 @@ pub struct Settings {
     pub camera_off: bool,
     pub camera: Option<String>,
     pub microphone: Option<String>,
+    /// Where recordings go; the videos folder when unset.
+    pub recording_folder: Option<String>,
+    pub speaker: Option<String>,
+    /// Noise suppression is on unless the user turned it off.
+    pub noise_suppression_off: bool,
 }
 
 impl Settings {
@@ -89,6 +109,9 @@ impl Settings {
             camera_off: value["camera_off"].as_bool().unwrap_or(false),
             camera: text("camera"),
             microphone: text("microphone"),
+            recording_folder: text("recording_folder"),
+            speaker: text("speaker"),
+            noise_suppression_off: value["noise_suppression_off"].as_bool().unwrap_or(false),
         }
     }
 
@@ -101,6 +124,9 @@ impl Settings {
             "camera_off": self.camera_off,
             "camera": self.camera,
             "microphone": self.microphone,
+            "recording_folder": self.recording_folder,
+            "speaker": self.speaker,
+            "noise_suppression_off": self.noise_suppression_off,
         });
         let result = std::fs::create_dir_all(dir)
             .and_then(|()| std::fs::write(dir.join("settings.json"), value.to_string()));
@@ -122,6 +148,7 @@ mod tests {
             email: "anh@vietsoft.vn".into(),
             dark: Some(true),
             mic_off: true,
+            noise_suppression_off: true,
             ..Default::default()
         };
         settings.save(&dir);

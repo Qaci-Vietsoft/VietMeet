@@ -119,18 +119,24 @@ pub(super) async fn dev_sign_in(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(USER_NOT_FOUND)?;
+    let token = new_session(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(Session { token, user }))
+}
+
+/// A random 32-byte token for `user`; only its hash is stored.
+pub(super) async fn new_session(db: &mut PgConnection, user: Uuid) -> Result<String, Error> {
     let token: String = sqlx::query_scalar("SELECT encode(gen_random_bytes(32), 'hex')")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *db)
         .await?;
     sqlx::query(
         "INSERT INTO sessions (token_hash, user_id) VALUES (sha256(convert_to($1, 'UTF8')), $2)",
     )
     .bind(&token)
-    .bind(id)
-    .execute(&mut *tx)
+    .bind(user)
+    .execute(db)
     .await?;
-    tx.commit().await?;
-    Ok(Json(Session { token, user }))
+    Ok(token)
 }
 
 pub(super) async fn logout(State(app): State<App>, auth: Auth) -> Result<StatusCode, Error> {

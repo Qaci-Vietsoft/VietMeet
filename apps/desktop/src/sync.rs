@@ -172,6 +172,34 @@ pub struct ChatStore {
     pub meeting_events: Vec<ServerEvent>,
     /// Socket connections made (`hello` received); a change means events may have been missed.
     pub connects: u64,
+    /// `presence_changed` events the UI has not applied yet (M15), oldest first.
+    pub presence_events: Vec<(String, vietmeet_client::v1::Presence)>,
+    /// New messages from other people that arrived live and may deserve an OS notification (M15).
+    pub notices: Vec<MessageNotice>,
+}
+
+/// A live message from someone else; the UI decides whether to show an OS notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageNotice {
+    pub conversation_id: String,
+    pub conversation_title: String,
+    pub author: String,
+    /// Plain text, cut to a notification-sized length.
+    pub body: String,
+    /// The message mentions the signed-in user.
+    pub mention: bool,
+}
+
+/// What a notification says about a message: its text, or that it carries files.
+fn notice_body(message: &Message) -> String {
+    let text = crate::markdown::plain_text(&message.body);
+    let text = text.trim();
+    let text = if text.is_empty() && !message.attachments.is_empty() {
+        "Đã gửi một tệp".to_owned()
+    } else {
+        text.to_owned()
+    };
+    text.chars().take(140).collect()
 }
 
 impl ChatStore {
@@ -187,6 +215,8 @@ impl ChatStore {
             teams_dirty: false,
             meeting_events: Vec::new(),
             connects: 0,
+            presence_events: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -312,9 +342,28 @@ impl ChatStore {
         if seq > conv.cursor + 1 {
             return ApplyOutcome::Gap { after: conv.cursor };
         }
+        let notice = match &event {
+            ConversationEvent::MessageCreated { message } if message.author.id != self.me.id => {
+                Some((
+                    message.author.display_name.clone(),
+                    notice_body(message),
+                    message.mentions.contains(&self.me.id),
+                ))
+            }
+            _ => None,
+        };
         apply_event_unchecked(conv, &self.me.id, seq, event, local_store);
         if let Some(ls) = local_store {
             ls.upsert_conversation(conv);
+        }
+        if let Some((author, body, mention)) = notice {
+            self.notices.push(MessageNotice {
+                conversation_id: conversation_id.to_owned(),
+                conversation_title: conv.display_title(&self.me.id),
+                author,
+                body,
+                mention,
+            });
         }
         self.dirty_conversations.insert(conversation_id.to_owned());
         self.rebuild_order();
@@ -794,8 +843,10 @@ fn apply_event_unchecked(
                 msg.replies_locked = replies_locked;
             }
         }
-        // Notes and links tabs arrive with task 7.3.
-        ConversationEvent::NoteUpdated { .. } | ConversationEvent::LinksChanged => {}
+        // Notes and links tabs arrive with task 7.3; file comments with task 14.3.
+        ConversationEvent::NoteUpdated { .. }
+        | ConversationEvent::LinksChanged
+        | ConversationEvent::FileComment { .. } => {}
     }
 }
 
@@ -940,12 +991,38 @@ impl SyncSession {
         std::mem::take(&mut self.store.lock().unwrap().meeting_events)
     }
 
+    /// `presence_changed` events since the last call, oldest first.
+    pub fn take_presence_events(&self) -> Vec<(String, vietmeet_client::v1::Presence)> {
+        std::mem::take(&mut self.store.lock().unwrap().presence_events)
+    }
+
+    /// Live messages from other people since the last call, oldest first.
+    pub fn take_notices(&self) -> Vec<MessageNotice> {
+        std::mem::take(&mut self.store.lock().unwrap().notices)
+    }
+
+    /// Keep the caller's own summary (for example after muting) without waiting for an event.
+    pub fn apply_summary(&self, summary: vietmeet_client::v1::ConversationSummary) {
+        let id = summary.id.clone();
+        let mut st = self.store.lock().unwrap();
+        st.upsert_summary(summary);
+        if let Some(ls) = self.local_store.as_ref()
+            && let Some(c) = st.conversations.get(&id)
+        {
+            ls.upsert_conversation(c);
+        }
+    }
+
     pub fn take_dirty(&self) -> (HashSet<String>, bool) {
         let mut store = self.store.lock().unwrap();
         (
             std::mem::take(&mut store.dirty_conversations),
             std::mem::take(&mut store.teams_dirty),
         )
+    }
+
+    pub fn set_notice(&self, text: &str) {
+        self.store.lock().unwrap().notice = Some(text.to_owned());
     }
 
     pub fn clear_notice(&self) {
@@ -1409,8 +1486,19 @@ async fn handle_server_event(
         | ServerEvent::LobbyChanged { .. }
         | ServerEvent::LobbyDecision { .. }
         | ServerEvent::ParticipantChanged { .. }
-        | ServerEvent::MeetingReaction { .. }) => {
+        | ServerEvent::MeetingReaction { .. }
+        | ServerEvent::RecordingChanged { .. }
+        | ServerEvent::CallRinging { .. }
+        | ServerEvent::CallUpdated { .. }) => {
             store.lock().unwrap().meeting_events.push(event);
+            repaint();
+        }
+        ServerEvent::PresenceChanged { user_id, presence } => {
+            store
+                .lock()
+                .unwrap()
+                .presence_events
+                .push((user_id, presence));
             repaint();
         }
         ServerEvent::Error { code } => {
@@ -1434,7 +1522,7 @@ async fn run_sync_loop(
 
     loop {
         let ls = local_store.as_ref();
-        match client.socket(&token).await {
+        match client.presence_socket(&token).await {
             Ok(mut socket) => {
                 // Step 1: Wait for `hello`.
                 let mut got_hello = false;
@@ -2428,6 +2516,102 @@ mod tests {
 
     #[async_trait::async_trait]
     impl V1Client for ToggleableClient {
+        async fn begin_file_upload(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::BeginFileUpload,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileUpload> {
+            self.inner.begin_file_upload(token, request).await
+        }
+        async fn put_file(
+            &self,
+            token: &str,
+            upload: &vietmeet_client::v1::FileUpload,
+            bytes: Vec<u8>,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.put_file(token, upload, bytes).await
+        }
+        async fn complete_file_upload(
+            &self,
+            token: &str,
+            file: &str,
+            version: u32,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileSummary> {
+            self.inner.complete_file_upload(token, file, version).await
+        }
+        async fn abort_file_upload(
+            &self,
+            token: &str,
+            file: &str,
+            version: u32,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.abort_file_upload(token, file, version).await
+        }
+        async fn file_download(
+            &self,
+            token: &str,
+            file: &str,
+            version: Option<u32>,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileDownload> {
+            self.inner.file_download(token, file, version).await
+        }
+        async fn get_file(
+            &self,
+            token: &str,
+            download: &vietmeet_client::v1::FileDownload,
+        ) -> vietmeet_client::Result<Vec<u8>> {
+            self.inner.get_file(token, download).await
+        }
+        async fn files(
+            &self,
+            token: &str,
+            conversation: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileSummary>> {
+            self.inner.files(token, conversation).await
+        }
+        async fn place_call(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::PlaceCall,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Call> {
+            self.inner.place_call(token, request).await
+        }
+        async fn accept_call(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Joined> {
+            self.inner.accept_call(token, id).await
+        }
+        async fn decline_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.decline_call(token, id).await
+        }
+        async fn end_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.end_call(token, id).await
+        }
+        async fn calls(
+            &self,
+            token: &str,
+            query: vietmeet_client::v1::CallHistoryQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Call>> {
+            self.inner.calls(token, query).await
+        }
+        async fn speed_dial(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::UserRef>> {
+            self.inner.speed_dial(token).await
+        }
+        async fn add_speed_dial(&self, token: &str, user_id: &str) -> vietmeet_client::Result<()> {
+            self.inner.add_speed_dial(token, user_id).await
+        }
+        async fn remove_speed_dial(
+            &self,
+            token: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_speed_dial(token, user_id).await
+        }
         async fn dev_sign_in(
             &self,
             req: DevSignIn,
@@ -2891,12 +3075,101 @@ mod tests {
         ) -> vietmeet_client::Result<()> {
             self.inner.send_meeting_reaction(token, code, emoji).await
         }
+        async fn set_recording(
+            &self,
+            token: &str,
+            code: &str,
+            active: bool,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.set_recording(token, code, active).await
+        }
         async fn attendance_csv(
             &self,
             token: &str,
             code: &str,
         ) -> vietmeet_client::Result<Vec<u8>> {
             self.inner.attendance_csv(token, code).await
+        }
+        async fn file_versions(
+            &self,
+            token: &str,
+            file: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileVersionInfo>> {
+            self.inner.file_versions(token, file).await
+        }
+        async fn file_comments(
+            &self,
+            token: &str,
+            file: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileComment>> {
+            self.inner.file_comments(token, file).await
+        }
+        async fn add_file_comment(
+            &self,
+            token: &str,
+            file: &str,
+            request: vietmeet_client::v1::AddFileComment,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileComment> {
+            self.inner.add_file_comment(token, file, request).await
+        }
+        async fn set_presence(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::SetPresence,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Presence> {
+            self.inner.set_presence(token, request).await
+        }
+        async fn set_idle(&self, token: &str, idle: bool) -> vietmeet_client::Result<()> {
+            self.inner.set_idle(token, idle).await
+        }
+        async fn presence(
+            &self,
+            token: &str,
+            user_ids: &[String],
+        ) -> vietmeet_client::Result<std::collections::HashMap<String, vietmeet_client::v1::Presence>>
+        {
+            self.inner.presence(token, user_ids).await
+        }
+        async fn set_muted(
+            &self,
+            token: &str,
+            conversation: &str,
+            muted: bool,
+        ) -> vietmeet_client::Result<ConversationSummary> {
+            self.inner.set_muted(token, conversation, muted).await
+        }
+        async fn feco_exchange(
+            &self,
+            request: vietmeet_client::v1::FecoExchange,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Session> {
+            self.inner.feco_exchange(request).await
+        }
+        async fn auth_config(&self) -> vietmeet_client::Result<vietmeet_client::v1::AuthConfig> {
+            self.inner.auth_config().await
+        }
+        async fn policies(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Policies> {
+            self.inner.policies(token).await
+        }
+        async fn set_policies(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::Policies,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Policies> {
+            self.inner.set_policies(token, request).await
+        }
+        async fn presence_socket(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::V1Socket> {
+            if self.is_offline() {
+                return Err(vietmeet_client::ApiError {
+                    code: "transport_error".into(),
+                });
+            }
+            self.inner.presence_socket(token).await
         }
     }
 

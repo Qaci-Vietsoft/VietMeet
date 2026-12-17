@@ -372,3 +372,168 @@ async fn participant_list_follows_livekit_connections_api() {
     send(&second_device, "e", "participant_joined", 30).await;
     assert!(!listed().await, "a removed participant stays removed");
 }
+
+async fn recording(client: &dyn V1Client) -> (String, Session, Joined) {
+    let ha = sign_in(client, "Hà", "ha-record").await;
+    let linh = sign_in(client, "Linh", "linh-record").await;
+    let code = meeting(client, &ha, LobbyMode::OrgBypass).await;
+    assert_eq!(
+        client
+            .set_recording(&ha.token, &code, true)
+            .await
+            .unwrap_err()
+            .code,
+        codes::FORBIDDEN
+    );
+    join(client, &ha, &code).await;
+    let media = join(client, &linh, &code).await;
+    assert_eq!(
+        client
+            .set_recording(&linh.token, &code, true)
+            .await
+            .unwrap_err()
+            .code,
+        codes::FORBIDDEN
+    );
+    client
+        .set_participant_role(
+            &ha.token,
+            &code,
+            &media.participant_id,
+            MeetingRole::Presenter,
+        )
+        .await
+        .unwrap();
+    let mut observer = client.socket(&ha.token).await.unwrap();
+    observer.recv().await.unwrap();
+    client
+        .set_recording(&linh.token, &code, true)
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(3), observer.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(event, Some(ServerEvent::RecordingChanged { code: room, by: Some(user) }) if room == code && user.id == linh.user.id)
+    );
+    assert_eq!(
+        client
+            .set_recording(&ha.token, &code, true)
+            .await
+            .unwrap_err()
+            .code,
+        codes::RECORDING_ACTIVE
+    );
+    assert_eq!(
+        client
+            .meeting(&ha.token, &code)
+            .await
+            .unwrap()
+            .recording_by
+            .unwrap()
+            .id,
+        linh.user.id
+    );
+    client
+        .set_recording(&linh.token, &code, false)
+        .await
+        .unwrap();
+    assert!(
+        client
+            .meeting(&ha.token, &code)
+            .await
+            .unwrap()
+            .recording_by
+            .is_none()
+    );
+    client
+        .set_recording(&linh.token, &code, true)
+        .await
+        .unwrap();
+    (code, linh, media)
+}
+
+#[tokio::test]
+async fn recording_notice_fake() {
+    let client = FakeV1Client::default();
+    let (code, linh, _) = recording(&client).await;
+    client.leave_meeting(&linh.token, &code).await.unwrap();
+    assert!(
+        client
+            .meeting(&linh.token, &code)
+            .await
+            .unwrap()
+            .recording_by
+            .is_none()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the VietMeet Compose stack"]
+async fn recording_notice_clears_on_disconnect_api() {
+    let client = HttpV1Client::new(&api_url()).unwrap();
+    let (code, linh, media) = recording(&client).await;
+    let seconds = epoch().as_secs();
+    let device = identity(&media);
+    assert_eq!(
+        webhook(
+            &code,
+            &device,
+            "recorder",
+            "participant_left",
+            seconds,
+            false
+        )
+        .await,
+        204
+    );
+    assert!(
+        client
+            .meeting(&linh.token, &code)
+            .await
+            .unwrap()
+            .recording_by
+            .is_none()
+    );
+    // The LiveKit disconnect also took Linh out of the participant list: she joins again.
+    let again = join(&client, &linh, &code).await;
+    assert_eq!(
+        webhook(
+            &code,
+            &identity(&again),
+            "again",
+            "participant_joined",
+            seconds + 1,
+            false
+        )
+        .await,
+        204
+    );
+    // A repeated disconnect of the old connection must not end a recording that started later.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    client
+        .set_recording(&linh.token, &code, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        webhook(
+            &code,
+            &device,
+            "recorder",
+            "participant_left",
+            seconds,
+            false
+        )
+        .await,
+        204
+    );
+    assert!(
+        client
+            .meeting(&linh.token, &code)
+            .await
+            .unwrap()
+            .recording_by
+            .is_some()
+    );
+}

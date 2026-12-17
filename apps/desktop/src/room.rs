@@ -38,6 +38,11 @@ impl Role {
         self != Role::Attendee
     }
 
+    /// Who may start a local recording (the server enforces the same rule).
+    pub fn can_record(self) -> bool {
+        api::MeetingRole::from(self).can_record()
+    }
+
     /// Admit and deny, lower hands, remove people, export attendance.
     pub fn can_manage(self) -> bool {
         matches!(self, Role::Organizer | Role::CoHost)

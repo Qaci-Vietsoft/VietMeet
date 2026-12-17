@@ -10,10 +10,21 @@ use crate::{Result, http::error};
 pub use fake::FakeV1Client;
 pub use http::HttpV1Client;
 
+/// Called with the byte count so far during a transfer.
+pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
+
 /// Signed-in chat API shared by the HTTP client and the desktop fixture.
 #[async_trait]
 pub trait V1Client: Send + Sync {
     async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session>;
+    /// `POST /auth/feco/exchange` (M16): sign in with a launch code or an authorization code.
+    async fn feco_exchange(&self, request: FecoExchange) -> Result<Session>;
+    /// `GET /auth/config` (M16): the sign-in methods of this server.
+    async fn auth_config(&self) -> Result<AuthConfig>;
+    /// `GET /admin/policies` (M17): organisation administrators only.
+    async fn policies(&self, token: &str) -> Result<Policies>;
+    /// `PUT /admin/policies` (M17): replaces all four policies.
+    async fn set_policies(&self, token: &str, request: Policies) -> Result<Policies>;
     async fn logout(&self, token: &str) -> Result<()>;
     async fn me(&self, token: &str) -> Result<User>;
     async fn users(&self, token: &str, q: &str, limit: Option<u32>) -> Result<Vec<User>>;
@@ -74,6 +85,78 @@ pub trait V1Client: Send + Sync {
     async fn delete_message(&self, token: &str, message_id: &str) -> Result<()>;
     /// `GET /search`: only chats the caller is a member of. `q` is at least
     /// [`MIN_SEARCH_CHARS`] characters after trimming (`invalid_request` otherwise).
+    async fn begin_file_upload(&self, token: &str, request: BeginFileUpload) -> Result<FileUpload>;
+    async fn put_file(&self, token: &str, upload: &FileUpload, bytes: Vec<u8>) -> Result<()>;
+    async fn complete_file_upload(
+        &self,
+        token: &str,
+        file: &str,
+        version: u32,
+    ) -> Result<FileSummary>;
+    async fn abort_file_upload(&self, token: &str, file: &str, version: u32) -> Result<()>;
+    async fn file_download(
+        &self,
+        token: &str,
+        file: &str,
+        version: Option<u32>,
+    ) -> Result<FileDownload>;
+    async fn get_file(&self, token: &str, download: &FileDownload) -> Result<Vec<u8>>;
+    async fn files(&self, token: &str, conversation: &str) -> Result<Vec<FileSummary>>;
+    /// [`V1Client::put_file`] that reports the bytes sent so far. The default reports once at the
+    /// end; the HTTP client reports as the body goes out.
+    async fn put_file_progress(
+        &self,
+        token: &str,
+        upload: &FileUpload,
+        bytes: Vec<u8>,
+        progress: Progress,
+    ) -> Result<()> {
+        let total = bytes.len() as u64;
+        self.put_file(token, upload, bytes).await?;
+        progress(total);
+        Ok(())
+    }
+    /// [`V1Client::get_file`] that reports the bytes received so far.
+    async fn get_file_progress(
+        &self,
+        token: &str,
+        download: &FileDownload,
+        progress: Progress,
+    ) -> Result<Vec<u8>> {
+        let bytes = self.get_file(token, download).await?;
+        progress(bytes.len() as u64);
+        Ok(bytes)
+    }
+    /// `GET /files/{id}/versions` (M14): shared versions, newest first.
+    async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>>;
+    /// `GET /files/{id}/comments` (M14): oldest first.
+    async fn file_comments(&self, token: &str, file: &str) -> Result<Vec<FileComment>>;
+    /// `POST /files/{id}/comments` (M14).
+    async fn add_file_comment(
+        &self,
+        token: &str,
+        file: &str,
+        request: AddFileComment,
+    ) -> Result<FileComment>;
+
+    /// `PUT /me/presence` (M15): replaces the manual status and message; returns the effective presence.
+    async fn set_presence(&self, token: &str, request: SetPresence) -> Result<Presence>;
+    /// `PUT /me/idle` (M15): the desktop reports 10 minutes without input.
+    async fn set_idle(&self, token: &str, idle: bool) -> Result<()>;
+    /// `GET /presence?user_ids=` (M15): people of the caller's organisation, keyed by user id.
+    async fn presence(
+        &self,
+        token: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Presence>>;
+    /// `PUT /conversations/{id}/mute` (M15): the caller's own summary.
+    async fn set_muted(
+        &self,
+        token: &str,
+        conversation: &str,
+        muted: bool,
+    ) -> Result<ConversationSummary>;
+
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.
     async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>>;
@@ -218,7 +301,20 @@ pub trait V1Client: Send + Sync {
     /// Download the attendance CSV, including its UTF-8 BOM.
     async fn attendance_csv(&self, token: &str, code: &str) -> Result<Vec<u8>>;
 
+    async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()>;
+
+    async fn place_call(&self, token: &str, request: PlaceCall) -> Result<Call>;
+    async fn accept_call(&self, token: &str, id: &str) -> Result<Joined>;
+    async fn decline_call(&self, token: &str, id: &str) -> Result<()>;
+    async fn end_call(&self, token: &str, id: &str) -> Result<()>;
+    async fn calls(&self, token: &str, query: CallHistoryQuery) -> Result<Vec<Call>>;
+    async fn speed_dial(&self, token: &str) -> Result<Vec<UserRef>>;
+    async fn add_speed_dial(&self, token: &str, user_id: &str) -> Result<()>;
+    async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()>;
+
     async fn socket(&self, token: &str) -> Result<V1Socket>;
+    /// Like [`V1Client::socket`] but also receives `presence_changed` (M15). Other sockets never do.
+    async fn presence_socket(&self, token: &str) -> Result<V1Socket>;
 }
 
 #[derive(Clone)]
@@ -233,6 +329,8 @@ enum Connection {
         events: broadcast::Receiver<FixturePush>,
         hello: Option<User>,
         token: String,
+        /// Whether this socket asked for `presence_changed` (M15).
+        presence: bool,
     },
 }
 
@@ -251,12 +349,15 @@ impl V1Socket {
                 events,
                 hello,
                 token,
+                presence,
             }) => {
                 if let Some(user) = hello.take() {
                     return Ok(Some(ServerEvent::Hello { user }));
                 }
                 loop {
                     match events.recv().await {
+                        Ok(FixturePush::Event(ServerEvent::PresenceChanged { .. }))
+                            if !*presence => {}
                         Ok(FixturePush::Event(event)) => return Ok(Some(event)),
                         Ok(FixturePush::Revoked(revoked)) if revoked == *token => {
                             self.close_code = Some(CLOSE_SESSION_REVOKED);

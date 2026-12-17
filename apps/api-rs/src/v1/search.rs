@@ -108,6 +108,27 @@ pub(super) async fn search(
             .await?;
         results.people = rows.into_iter().map(|row| row.0).collect();
     }
-    // `files` stays empty until M13 adds the files table.
+    if wants(SearchKind::Files) {
+        use super::files::{CURRENT_FILES, SUMMARY};
+        let sql = format!(
+            "SELECT {SUMMARY} {CURRENT_FILES}
+             JOIN conversation_members cm ON cm.conversation_id = f.conversation_id
+                 AND cm.user_id = $2 AND cm.left_at IS NULL
+             WHERE ($3::uuid IS NULL OR f.conversation_id = $3)
+               AND lower(vm_unaccent(f.name)) LIKE {PATTERN}
+             ORDER BY word_similarity({FOLD}, lower(vm_unaccent(f.name))) DESC,
+                      v.ready_at DESC, f.id DESC
+             LIMIT $4 OFFSET $5"
+        );
+        let rows = sqlx::query_scalar::<_, SqlJson<FileSummary>>(&sql)
+            .bind(q)
+            .bind(auth.user_id)
+            .bind(conversation)
+            .bind(limit)
+            .bind(skip)
+            .fetch_all(&mut *tx)
+            .await?;
+        results.files = rows.into_iter().map(|row| row.0).collect();
+    }
     Ok(Json(results))
 }

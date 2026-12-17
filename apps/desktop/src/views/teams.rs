@@ -249,6 +249,14 @@ impl App {
             .map(|a| a.user.id.clone())
             .unwrap_or_default();
         let i_own = team.role_of(&me) == Some(TeamRole::Owner);
+        let statuses: std::collections::HashMap<String, vietmeet_client::v1::PresenceStatus> = team
+            .members
+            .iter()
+            .filter_map(|m| {
+                self.presence_of(&m.user.id)
+                    .map(|p| (m.user.id.clone(), p.status))
+            })
+            .collect();
         if i_own
             && self.team_people.last_queried.as_deref() != Some(self.team_people.query.as_str())
         {
@@ -283,7 +291,14 @@ impl App {
                         for m in &team.members {
                             let is_me = m.user.id == me;
                             ui.horizontal(|ui| {
-                                person_avatar(ui, &m.user.display_name);
+                                let avatar = person_avatar(ui, &m.user.display_name);
+                                if let Some(status) = statuses.get(&m.user.id) {
+                                    crate::views::presence::presence_dot(
+                                        ui,
+                                        avatar.right_bottom() - vec2(5.0, 5.0),
+                                        *status,
+                                    );
+                                }
                                 ui.vertical(|ui| {
                                     let you = if is_me { " (bạn)" } else { "" };
                                     ui.label(
@@ -597,7 +612,7 @@ impl App {
     }
 }
 
-fn person_avatar(ui: &mut Ui, name: &str) {
+fn person_avatar(ui: &mut Ui, name: &str) -> egui::Rect {
     let t = Tokens::of(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
     ui.painter()
@@ -609,6 +624,7 @@ fn person_avatar(ui: &mut Ui, name: &str) {
         font_bold(12.0),
         t.on_primary,
     );
+    rect
 }
 
 fn chevron(ui: &Ui, center: egui::Pos2, open: bool, color: Color32) {

@@ -4,7 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use livekit::{PlatformAudio, RecordingDeviceId};
+use livekit::{PlatformAudio, PlayoutDeviceId, RecordingDeviceId};
 use nokhwa::utils::CameraIndex;
 use tokio::runtime::Runtime;
 use vietmeet_client::ApiError;
@@ -26,11 +26,14 @@ use crate::meetings::{self, MeetingDetail, MeetingsApi, V1Meetings};
 use crate::posts::{self, PostsApi, PostsError, PostsState, V1Posts};
 use crate::room::{self, Floating, JoinOutcome, LobbyStatus, Role, RoomSnapshot, RoomState};
 use crate::search::{self, SearchState};
-use crate::sync::{BackoffConfig, SyncSession, SyncStatus};
+use crate::sync::{SyncSession, SyncStatus};
 use crate::teams::{self, Channel, Team, TeamsApi, TeamsState, V1Teams};
 use crate::views::calendar::{CalendarOp, CalendarState};
+use crate::views::calls::{CallMsg, CallsState};
+use crate::views::devices::{self, DeviceCheck};
 use crate::views::new_chat::NewChatDialog;
 use crate::views::posts::ChannelOp;
+use crate::views::record::{RecordMsg, RecordingState};
 use crate::views::teams::{PeoplePicker, TeamDialog};
 use crate::widgets::Textures;
 use crate::{fonts, theme};
@@ -110,12 +113,27 @@ pub(crate) enum Msg {
         Option<PostsError>,
         Result<posts::ChannelSnapshot, ApiError>,
     ),
+    /// The recording notice of the open meeting, or a start/stop of mine.
+    Record(RecordMsg),
+    /// Calls, history and speed dial.
+    Calls(CallMsg),
+    /// Files: uploads, downloads and the file lists.
+    Files(crate::views::files::FilesMsg),
+    /// Presence, status and mute results.
+    Presence(crate::views::presence::PresenceMsg),
+    /// F-Eco sign-in, resuming the stored session, the sign-in methods of the server.
+    Account(crate::views::account::AccountMsg),
+    /// Organisation policies (administrators).
+    Admin(crate::views::admin::AdminMsg),
+    /// The device lists again, while they are on screen.
+    DeviceList(Devices),
 }
 
 #[derive(Default)]
 pub struct Devices {
     pub cameras: Vec<(String, CameraIndex)>,
     pub microphones: Vec<(String, RecordingDeviceId)>,
+    pub speakers: Vec<(String, PlayoutDeviceId)>,
     /// Keeps the audio module alive; also plays the other participants.
     pub audio: Option<PlatformAudio>,
 }
@@ -141,7 +159,7 @@ pub struct App {
     pub config: Config,
     pub settings: Settings,
     saved: Settings,
-    repaint: Repaint,
+    pub(crate) repaint: Repaint,
     inbox: mpsc::Receiver<(u64, Msg)>,
     outbox: mpsc::Sender<(u64, Msg)>,
     /// Bumped on navigation so late results from an abandoned screen are ignored.
@@ -156,6 +174,7 @@ pub struct App {
     pub preview: Option<VideoCapture>,
     pub camera: usize,
     pub microphone: usize,
+    pub speaker: usize,
     pub joining: bool,
     pub join_error: Option<&'static str>,
 
@@ -199,6 +218,21 @@ pub struct App {
     pub meetings_api: Arc<dyn MeetingsApi>,
     // M9 lobby and roles, M10 layouts (see room.rs).
     pub room: RoomState,
+    /// M11: the notice everyone sees and my own recording.
+    pub recording: RecordingState,
+    /// M12: ringing, the current call, history and speed dial.
+    pub calls: CallsState,
+    pub files: crate::views::files::FilesState,
+    /// Presence, status editor and the idle report (M15).
+    pub presence: crate::views::presence::PresenceState,
+    pub notifier: Arc<dyn crate::notify::Notifier>,
+    /// Where the session secret is kept (the OS credential store).
+    pub session_store: Arc<dyn crate::account::SessionStore>,
+    pub account: crate::views::account::AccountState,
+    pub admin: crate::views::admin::AdminState,
+    pub notify_clicks: Option<std::sync::mpsc::Receiver<crate::notify::Target>>,
+    /// M12: speaker choice, microphone check and the in-meeting device window.
+    pub device_check: DeviceCheck,
     pub calendar: CalendarState,
     /// The signed-in meeting being joined or attended (for its link and conversation).
     pub meeting: Option<MeetingDetail>,
@@ -240,6 +274,11 @@ impl App {
         let mut app = Self::with_v1_client(ctx, config, v1)?;
         // The OS starts `desktop vietmeet://join/{code}` for a deep link.
         app.pending_join = crate::meetings::deep_link_arg(std::env::args().skip(1));
+        let launch = crate::account::launch_code(
+            std::env::args().skip(1),
+            std::env::var("FECO_LAUNCH_CODE").ok(),
+        );
+        app.start_account(launch);
         Ok(app)
     }
 
@@ -248,6 +287,17 @@ impl App {
         config: Config,
         v1: Arc<dyn V1Client>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let config_fake = config.fake;
+        // Tests record notices; the real window talks to the desktop's notification service.
+        let notifier: (
+            Arc<dyn crate::notify::Notifier>,
+            Option<std::sync::mpsc::Receiver<crate::notify::Target>>,
+        ) = if cfg!(test) {
+            (Arc::new(crate::notify::RecordingNotifier::default()), None)
+        } else {
+            let (os, clicks) = crate::notify::OsNotifier::new();
+            (Arc::new(os), Some(clicks))
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
@@ -292,6 +342,7 @@ impl App {
             preview: None,
             camera: 0,
             microphone: 0,
+            speaker: 0,
             joining: false,
             join_error: None,
             session: None,
@@ -325,6 +376,20 @@ impl App {
             posts: PostsState::default(),
             meetings_api,
             room: RoomState::default(),
+            recording: RecordingState::default(),
+            calls: CallsState::default(),
+            files: Default::default(),
+            presence: Default::default(),
+            notifier: notifier.0,
+            session_store: if cfg!(test) || config_fake {
+                Arc::new(crate::account::MemoryStore::default())
+            } else {
+                Arc::new(crate::account::KeyringStore::new())
+            },
+            account: Default::default(),
+            admin: Default::default(),
+            notify_clicks: notifier.1,
+            device_check: DeviceCheck::default(),
             calendar: CalendarState::default(),
             meeting: None,
             pending_join: None,
@@ -371,12 +436,16 @@ impl App {
 
     pub fn sign_out(&mut self) {
         self.flush_draft_now();
+        self.cancel_outgoing();
         if let Some(auth) = self.auth.take() {
             let v1 = self.v1.clone();
             self.runtime.spawn(async move {
                 let _ = v1.logout(&auth.token).await;
             });
         }
+        // The next start asks for sign-in; the cached data stays on the machine.
+        self.session_store.clear();
+        self.account.notice = None;
         self.sync = None;
         self.local_store = None;
         self.selected_conversation = None;
@@ -396,12 +465,15 @@ impl App {
         self.search.reset();
         self.new_chat.reset();
         self.teams = TeamsState::default();
+        self.presence = Default::default();
+        self.admin = Default::default();
         self.posts = PostsState::default();
         self.calendar = CalendarState::default();
         self.meeting = None;
         self.team_dialog = TeamDialog::default();
         self.team_people = PeoplePicker::default();
         self.activity_filter = Default::default();
+        self.calls = CallsState::default();
         self.signing_in = false;
         self.signin_error = None;
         self.tab = AppTab::Chat;
@@ -716,6 +788,11 @@ impl App {
     }
 
     /// Run `work` on the runtime and deliver its result back to the UI.
+    /// What a worker thread needs to hand a message back to the window.
+    pub(crate) fn channel(&self) -> (mpsc::Sender<(u64, Msg)>, Repaint, u64) {
+        (self.outbox.clone(), self.repaint.clone(), self.generation)
+    }
+
     pub(crate) fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
         let (outbox, repaint, generation) =
             (self.outbox.clone(), self.repaint.clone(), self.generation);
@@ -731,6 +808,7 @@ impl App {
         self.screen = Screen::PreJoin;
         self.join_error = None;
         self.load_devices();
+        self.check_recording();
     }
 
     pub fn load_devices(&mut self) {
@@ -748,16 +826,7 @@ impl App {
             let audio = PlatformAudio::new()
                 .map_err(|e| log::warn!("audio devices unavailable: {e}"))
                 .ok();
-            let microphones = audio
-                .iter()
-                .flat_map(|a| a.recording_devices())
-                .map(|d| (d.name, d.id))
-                .collect();
-            let devices = Devices {
-                cameras,
-                microphones,
-                audio,
-            };
+            let devices = devices::list(cameras, audio);
             let _ = outbox.send((generation, Msg::Devices(devices)));
             repaint();
         });
@@ -780,7 +849,7 @@ impl App {
         self.config.synthetic || self.config.fake || !self.devices.microphones.is_empty()
     }
 
-    fn camera_choice(&self) -> Option<CameraChoice> {
+    pub(crate) fn camera_choice(&self) -> Option<CameraChoice> {
         if self.config.synthetic || self.config.fake {
             // Different colours for instances on one machine.
             return Some(CameraChoice::Synthetic(std::process::id()));
@@ -794,7 +863,11 @@ impl App {
     /// Start or stop the preview to match the camera switch and selection.
     pub fn update_preview(&mut self) {
         self.preview = None;
-        if self.screen == Screen::PreJoin && !self.settings.camera_off {
+        // A call connects without a preview.
+        if self.screen == Screen::PreJoin
+            && !self.settings.camera_off
+            && self.calls.current.is_none()
+        {
             let repaint = self.repaint.clone();
             self.preview = self
                 .camera_choice()
@@ -811,6 +884,14 @@ impl App {
         self.spawn(async move { Msg::Joined(room::join(&*v1, &token, &code).await) });
     }
 
+    pub(crate) fn v1_client(&self) -> Arc<dyn V1Client> {
+        self.v1.clone()
+    }
+
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     pub(crate) fn token(&self) -> String {
         self.auth
             .as_ref()
@@ -824,7 +905,7 @@ impl App {
         room::me(&self.room.participants, user).map(|p| p.role)
     }
 
-    fn connect(&mut self, joined: Joined) {
+    pub(crate) fn connect(&mut self, joined: Joined) {
         let audio = if self.config.synthetic || self.config.fake {
             Audio::Synthetic(std::process::id())
         } else {
@@ -836,17 +917,29 @@ impl App {
                         .microphones
                         .get(self.microphone)
                         .map(|(_, id)| id.clone()),
+                    microphone_name: self.microphone_name(),
+                    speaker: self.speaker_id(),
                 },
                 None => Audio::None,
             }
         };
+        // The pre-join meter must release the microphone first.
+        self.device_check.stop_meter();
+        // A call is answered with or without video, whatever the last meeting used.
+        let camera_wanted = self
+            .calls
+            .current
+            .as_ref()
+            .map_or(!self.settings.camera_off, |call| call.video);
         let setup = Setup {
             url: joined.livekit_url,
             token: joined.livekit_token,
-            mic_on: !self.settings.mic_off && self.has_microphone(),
-            cam_on: !self.settings.camera_off && self.camera_usable(),
+            mic_on: !self.settings.mic_off && self.has_microphone() && !self.device_check.blocked,
+            cam_on: camera_wanted && self.camera_usable(),
+            noise_suppression: !self.settings.noise_suppression_off,
             camera: self.camera_choice(),
             audio,
+            bus: self.recording.bus.clone(),
         };
         self.participant_id = joined.participant_id.clone();
         self.session = Some(Session::start(
@@ -858,10 +951,17 @@ impl App {
 
     /// Close media and chat and release every device.
     pub fn leave(&mut self) {
+        // The file is finished before anything else; the server drops the notice on leave.
+        self.finish_recording(None);
+        self.recording.reset_meeting();
         if let Some(session) = self.session.take() {
             session.send(Command::Leave);
         }
-        if self.auth.is_some() && matches!(self.screen, Screen::Meeting | Screen::PreJoin) {
+        self.device_check.reset();
+        if let Some(current) = self.calls.current.take() {
+            self.hang_up(current.call.id);
+            self.tab = AppTab::Calls;
+        } else if self.auth.is_some() && matches!(self.screen, Screen::Meeting | Screen::PreJoin) {
             let (v1, token, code) = (self.v1.clone(), self.token(), self.code.clone());
             self.runtime.spawn(async move {
                 if let Err(e) = v1.leave_meeting(&token, &code).await {
@@ -890,6 +990,11 @@ impl App {
         self.session = None;
         self.picker = None;
         self.textures.clear();
+        if self.calls.current.is_some() {
+            self.retry_call();
+            return;
+        }
+        self.stop_recording(None);
         self.screen = Screen::PreJoin;
         self.update_preview();
         self.join();
@@ -925,13 +1030,17 @@ impl App {
     pub(crate) fn drive_for_test(&mut self) {
         self.receive();
         self.apply_meeting_events();
+        let focused = self.presence.focused;
+        self.presence_step(Instant::now(), focused, false);
         self.follow_session();
+        self.watch_recorder();
         self.flush_draft_if_due();
     }
 
     fn receive(&mut self) {
         while let Ok((generation, msg)) = self.inbox.try_recv() {
-            if generation != self.generation {
+            // A call outlives the screen it was placed from; its handler checks what still applies.
+            if generation != self.generation && !matches!(msg, Msg::Calls(_)) {
                 continue;
             }
             match msg {
@@ -987,45 +1096,23 @@ impl App {
                         .iter()
                         .position(|(name, _)| Some(name) == settings.microphone.as_ref())
                         .unwrap_or(0);
+                    self.speaker = 0;
+                    self.select_saved_speaker();
                     self.update_preview();
+                    self.connect_call();
                 }
+                Msg::DeviceList(devices) => self.apply_device_list(devices),
+                Msg::Calls(msg) => self.apply_call_msg(msg),
+                Msg::Files(msg) => self.apply_files_msg(msg),
+                Msg::Presence(msg) => self.apply_presence_msg(msg),
                 Msg::Sources(sources) => {
                     if let Some(picker) = &mut self.picker {
                         *picker = Some(sources);
                     }
                 }
-                Msg::SignedIn(result) => {
-                    self.signing_in = false;
-                    match result {
-                        Ok(session) => {
-                            self.settings.name = session.user.display_name.clone();
-                            self.settings.email = session.user.email.clone();
-                            let local_store =
-                                LocalStore::open(&self.config.data_dir, &session.user.id)
-                                    .map_err(|e| log::warn!("failed to open local cache.db: {e}"))
-                                    .ok();
-                            let sync = SyncSession::start_full(
-                                self.runtime.handle(),
-                                self.v1.clone(),
-                                session.token.clone(),
-                                session.user.clone(),
-                                self.repaint.clone(),
-                                BackoffConfig::default(),
-                                local_store.clone(),
-                            );
-                            self.local_store = local_store;
-                            self.auth = Some(AuthState {
-                                token: session.token,
-                                user: session.user,
-                            });
-                            self.sync = Some(sync);
-                            self.tab = AppTab::Chat;
-                        }
-                        Err(e) => {
-                            self.signin_error = Some(v1_error_text(&e));
-                        }
-                    }
-                }
+                Msg::SignedIn(result) => self.apply_signed_in(result),
+                Msg::Account(msg) => self.apply_account_msg(msg),
+                Msg::Admin(msg) => self.apply_admin_msg(msg),
                 Msg::DirectoryUsers(query, result) => {
                     if self.new_chat.open && self.new_chat.query == query {
                         self.new_chat.loading = false;
@@ -1060,6 +1147,7 @@ impl App {
                 Msg::TeamsDone(op_error, select, loaded) => {
                     self.apply_teams_done(op_error, select, loaded);
                 }
+                Msg::Record(msg) => self.apply_record_msg(msg),
                 Msg::ConversationCreated(result) => {
                     self.new_chat.creating = false;
                     match result {
@@ -1132,6 +1220,9 @@ impl App {
     /// React to my own row: leave when removed, stop sharing when demoted.
     fn after_room_change(&mut self) {
         let Some(role) = self.my_role() else { return };
+        if self.recording.active.is_some() && !role.can_record() {
+            self.stop_recording(Some("Vai trò mới của bạn không được ghi hình."));
+        }
         let removed = self.auth.as_ref().is_some_and(|a| {
             self.room
                 .participants
@@ -1227,6 +1318,19 @@ impl App {
                         .unwrap_or_default();
                     self.float_reaction(emoji, name);
                 }
+                ServerEvent::CallRinging { call } => {
+                    if call.caller.id != self.me_user_id() {
+                        let focused = self.presence.focused;
+                        self.notify_call(&call.caller.display_name, &call.id, focused);
+                    }
+                    self.apply_call(call);
+                }
+                ServerEvent::CallUpdated { call } => {
+                    self.apply_call(call);
+                }
+                ServerEvent::RecordingChanged { code, by } if code == self.code => {
+                    self.apply_recording_by(by);
+                }
                 ServerEvent::LobbyDecision {
                     code,
                     admitted,
@@ -1253,6 +1357,21 @@ impl App {
             .room
             .last_poll
             .is_none_or(|at| at.elapsed() >= room::POLL_EVERY);
+        // A call has no participant list, lobby or recording.
+        if self.calls.current.is_some() {
+            return;
+        }
+        // The pre-join notice must be right before anyone enters.
+        if self.screen == Screen::PreJoin && self.auth.is_some() {
+            ctx.request_repaint_after(room::POLL_EVERY);
+            if self
+                .recording
+                .checked_at
+                .is_none_or(|at| at.elapsed() >= room::POLL_EVERY)
+            {
+                self.check_recording();
+            }
+        }
         match self.screen {
             Screen::PreJoin if self.room.waiting.is_some() => {
                 ctx.request_repaint_after(room::POLL_EVERY);
@@ -1281,6 +1400,8 @@ impl App {
                 if due && !self.room.polling {
                     self.room.polling = true;
                     self.room.last_poll = Some(Instant::now());
+                    // A reconnect may have lost `recording_changed`.
+                    self.check_recording();
                     let (v1, token, code) = (self.v1.clone(), self.token(), self.code.clone());
                     self.spawn(async move {
                         Msg::RoomPolled(room::snapshot(&*v1, &token, &code).await)
@@ -1433,6 +1554,10 @@ impl eframe::App for App {
         self.apply_meeting_events();
         self.follow_session();
         self.room_tick(ctx);
+        self.recording_tick(ctx);
+        self.calls_tick(ctx);
+        self.device_tick(ctx);
+        self.presence_tick(ctx);
         self.flush_draft_if_due();
         if self.settings != self.saved {
             self.saved = self.settings.clone();
@@ -1465,15 +1590,32 @@ impl eframe::App for App {
             Screen::PreJoin => self.prejoin_screen(ui),
             Screen::Meeting => self.meeting_screen(ui),
         }
+        self.recording_windows(ui);
+        self.device_window(ui);
+        self.call_windows(ui);
     }
 
     fn on_exit(&mut self) {
-        if let Some(session) = self.session.take() {
-            session.leave_and_wait();
+        self.finish_recording(None);
+        // A call I am in or still ringing must not outlive the window.
+        let call = self
+            .calls
+            .current
+            .take()
+            .map(|c| c.call.id)
+            .or_else(|| self.calls.outgoing.take().map(|c| c.id));
+        let in_meeting = self.session.take().map(|session| session.leave_and_wait());
+        if call.is_some() || in_meeting.is_some() {
             // Otherwise the others keep seeing me in the participant list.
             let (v1, token, code) = (self.v1.clone(), self.token(), self.code.clone());
             let leave = async move {
-                tokio::time::timeout(Duration::from_secs(3), v1.leave_meeting(&token, &code)).await
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    match call {
+                        Some(id) => v1.end_call(&token, &id).await,
+                        None => v1.leave_meeting(&token, &code).await,
+                    }
+                })
+                .await
             };
             let _ = self.runtime.block_on(leave);
         }

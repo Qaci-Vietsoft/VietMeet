@@ -46,6 +46,8 @@ pub struct MeetingDetail {
     pub deep_link: String,
     pub cancelled: bool,
     pub invitees: Vec<UserRef>,
+    /// Who is recording now.
+    pub recording_by: Option<UserRef>,
 }
 
 /// `POST /meetings` body.
@@ -315,6 +317,7 @@ impl From<api::MeetingDetail> for MeetingDetail {
             deep_link: m.deep_link,
             cancelled: m.cancelled,
             invitees: m.invitees,
+            recording_by: m.recording_by,
         }
     }
 }
@@ -406,6 +409,7 @@ mod tests {
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
+            recording_by: None,
         }
     }
 
