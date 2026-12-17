@@ -15,6 +15,7 @@ api="http://127.0.0.1:${API_PORT:-18080}"
 api_nodev="http://127.0.0.1:${API_NODEV_PORT:-18081}"
 api_gated="http://127.0.0.1:${API_GATED_PORT:-18082}"
 api_files_caps="http://127.0.0.1:${API_FILES_CAPS_PORT:-18083}"
+export VIETMEET_LIVEKIT_URL="http://127.0.0.1:${LIVEKIT_PORT:-17880}"
 
 wait_url() {
   echo "Đang chờ API tại $1 ..."
