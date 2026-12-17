@@ -3034,8 +3034,8 @@ mod tests {
         async fn set_presence(
             &self,
             token: &str,
-            request: SetPresence,
-        ) -> vietmeet_client::Result<Presence> {
+            request: vietmeet_client::v1::SetPresence,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Presence> {
             self.inner.set_presence(token, request).await
         }
         async fn set_idle(&self, token: &str, idle: bool) -> vietmeet_client::Result<()> {
@@ -3045,7 +3045,8 @@ mod tests {
             &self,
             token: &str,
             user_ids: &[String],
-        ) -> vietmeet_client::Result<std::collections::HashMap<String, Presence>> {
+        ) -> vietmeet_client::Result<std::collections::HashMap<String, vietmeet_client::v1::Presence>>
+        {
             self.inner.presence(token, user_ids).await
         }
         async fn set_muted(
