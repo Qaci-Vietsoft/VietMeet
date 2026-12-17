@@ -404,6 +404,27 @@ impl V1Client for HttpV1Client {
         .await
     }
 
+    async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>> {
+        json(self.request(Method::GET, &["files", file, "versions"], token)?).await
+    }
+
+    async fn file_comments(&self, token: &str, file: &str) -> Result<Vec<FileComment>> {
+        json(self.request(Method::GET, &["files", file, "comments"], token)?).await
+    }
+
+    async fn add_file_comment(
+        &self,
+        token: &str,
+        file: &str,
+        request: AddFileComment,
+    ) -> Result<FileComment> {
+        json(
+            self.request(Method::POST, &["files", file, "comments"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults> {
         json(self.request(Method::GET, &["search"], token)?.query(&query)).await
     }

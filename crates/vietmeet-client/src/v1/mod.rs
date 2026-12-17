@@ -91,6 +91,17 @@ pub trait V1Client: Send + Sync {
     ) -> Result<FileDownload>;
     async fn get_file(&self, token: &str, download: &FileDownload) -> Result<Vec<u8>>;
     async fn files(&self, token: &str, conversation: &str) -> Result<Vec<FileSummary>>;
+    /// `GET /files/{id}/versions` (M14): shared versions, newest first.
+    async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>>;
+    /// `GET /files/{id}/comments` (M14): oldest first.
+    async fn file_comments(&self, token: &str, file: &str) -> Result<Vec<FileComment>>;
+    /// `POST /files/{id}/comments` (M14).
+    async fn add_file_comment(
+        &self,
+        token: &str,
+        file: &str,
+        request: AddFileComment,
+    ) -> Result<FileComment>;
 
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.

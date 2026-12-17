@@ -522,6 +522,55 @@ fn posts_notes_and_links() {
         json!({"kind": "links_changed"}),
     );
     assert_wire(
+        &ConversationEvent::FileComment {
+            file_id: "f1".into(),
+            comment: Box::new(FileComment {
+                id: "c1".into(),
+                file_id: "f1".into(),
+                author: UserRef {
+                    id: "u1".into(),
+                    display_name: "Hà".into(),
+                },
+                body: "Looks good".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }),
+        },
+        json!({"kind": "file_comment", "file_id": "f1", "comment": {
+            "id": "c1", "file_id": "f1",
+            "author": {"id": "u1", "display_name": "Hà"},
+            "body": "Looks good", "created_at": "2026-01-01T00:00:00Z"}}),
+    );
+    assert_eq!(
+        AddFileComment {
+            body: "  hi ".into()
+        }
+        .cleaned(),
+        Some("hi")
+    );
+    assert_eq!(AddFileComment { body: "  ".into() }.cleaned(), None);
+    assert_eq!(
+        AddFileComment {
+            body: "x".repeat(MAX_BODY_BYTES + 1)
+        }
+        .cleaned(),
+        None
+    );
+    assert_wire(
+        &FileVersionInfo {
+            version: 2,
+            size: 10,
+            mime: "application/pdf".into(),
+            uploaded_by: UserRef {
+                id: "u1".into(),
+                display_name: "Hà".into(),
+            },
+            created_at: "2026-01-01T00:00:00Z".into(),
+        },
+        json!({"version": 2, "size": 10, "mime": "application/pdf",
+            "uploaded_by": {"id": "u1", "display_name": "Hà"},
+            "created_at": "2026-01-01T00:00:00Z"}),
+    );
+    assert_wire(
         &LockReplies {
             replies_locked: false,
         },

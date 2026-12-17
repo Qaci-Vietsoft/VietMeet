@@ -794,8 +794,10 @@ fn apply_event_unchecked(
                 msg.replies_locked = replies_locked;
             }
         }
-        // Notes and links tabs arrive with task 7.3.
-        ConversationEvent::NoteUpdated { .. } | ConversationEvent::LinksChanged => {}
+        // Notes and links tabs arrive with task 7.3; file comments with task 14.3.
+        ConversationEvent::NoteUpdated { .. }
+        | ConversationEvent::LinksChanged
+        | ConversationEvent::FileComment { .. } => {}
     }
 }
 

@@ -76,6 +76,11 @@ pub(super) fn routes() -> Router<App> {
         .route("/files/{id}/versions/{v}/complete", post(files::complete))
         .route("/files/{id}/versions/{v}", delete(files::abort))
         .route("/files/{id}/download", get(files::download))
+        .route("/files/{id}/versions", get(files::versions))
+        .route(
+            "/files/{id}/comments",
+            get(files::comments).post(files::add_comment),
+        )
         .route("/files/{id}/versions/{v}/content", get(files::content))
         .route("/conversations/{id}/files", get(files::list))
         .route("/search", get(search::search))
