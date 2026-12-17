@@ -2,6 +2,9 @@ pub(crate) mod account;
 #[cfg(test)]
 mod account_tests;
 mod activity;
+pub(crate) mod admin;
+#[cfg(test)]
+mod admin_tests;
 pub(crate) mod calendar;
 pub(crate) mod calls;
 #[cfg(test)]

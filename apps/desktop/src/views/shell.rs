@@ -331,6 +331,7 @@ impl App {
                     if secondary_button(ui, "Đăng xuất", 260.0).clicked() {
                         self.sign_out();
                     }
+                    self.admin_section(ui);
                 });
         });
     }

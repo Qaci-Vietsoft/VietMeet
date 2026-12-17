@@ -114,7 +114,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 - [ ] 17.1 T: scenario tests for Organisation policies, F-Eco lifecycle webhooks
 - [x] 17.2 B: policies and enforcement, webhook receiver; integration tests
-- [ ] 17.3 F: admin policies page; unit tests
+- [x] 17.3 F: admin policies page; unit tests
 
 ## 18. Testing, fixes and release (9.13, 9.14)
 

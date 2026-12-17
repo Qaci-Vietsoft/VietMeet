@@ -123,6 +123,8 @@ pub(crate) enum Msg {
     Presence(crate::views::presence::PresenceMsg),
     /// F-Eco sign-in, resuming the stored session, the sign-in methods of the server.
     Account(crate::views::account::AccountMsg),
+    /// Organisation policies (administrators).
+    Admin(crate::views::admin::AdminMsg),
     /// The device lists again, while they are on screen.
     DeviceList(Devices),
 }
@@ -227,6 +229,7 @@ pub struct App {
     /// Where the session secret is kept (the OS credential store).
     pub session_store: Arc<dyn crate::account::SessionStore>,
     pub account: crate::views::account::AccountState,
+    pub admin: crate::views::admin::AdminState,
     pub notify_clicks: Option<std::sync::mpsc::Receiver<crate::notify::Target>>,
     /// M12: speaker choice, microphone check and the in-meeting device window.
     pub device_check: DeviceCheck,
@@ -384,6 +387,7 @@ impl App {
                 Arc::new(crate::account::KeyringStore::new())
             },
             account: Default::default(),
+            admin: Default::default(),
             notify_clicks: notifier.1,
             device_check: DeviceCheck::default(),
             calendar: CalendarState::default(),
@@ -462,6 +466,7 @@ impl App {
         self.new_chat.reset();
         self.teams = TeamsState::default();
         self.presence = Default::default();
+        self.admin = Default::default();
         self.posts = PostsState::default();
         self.calendar = CalendarState::default();
         self.meeting = None;
@@ -1107,6 +1112,7 @@ impl App {
                 }
                 Msg::SignedIn(result) => self.apply_signed_in(result),
                 Msg::Account(msg) => self.apply_account_msg(msg),
+                Msg::Admin(msg) => self.apply_admin_msg(msg),
                 Msg::DirectoryUsers(query, result) => {
                     if self.new_chat.open && self.new_chat.query == query {
                         self.new_chat.loading = false;
