@@ -265,6 +265,14 @@ pub fn parse_join_target(input: &str) -> Option<String> {
     } else if let Some(rest) = strip_prefix_ci(input, "https://") {
         let (_, path) = rest.split_once('/')?;
         path.strip_prefix("m/")?
+    } else if let Some(rest) = strip_prefix_ci(input, "http://") {
+        // A local development server issues plain http links; only its own machine may.
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.split(':').next().unwrap_or("");
+        if !matches!(host, "127.0.0.1" | "localhost") {
+            return None;
+        }
+        path.strip_prefix("m/")?
     } else {
         input
     };
@@ -468,6 +476,8 @@ mod tests {
             ("VIETMEET://join/abc12345?x=1", "abc12345"),
             ("https://meet.example.vn/m/abc12345", "abc12345"),
             ("https://meet.example.vn/m/abc12345/", "abc12345"),
+            ("http://127.0.0.1:18080/m/abc12345", "abc12345"),
+            ("http://localhost/m/abc12345", "abc12345"),
             ("demo-room", "demo-room"),
         ] {
             assert_eq!(parse_join_target(input).as_deref(), Some(code), "{input}");
@@ -479,6 +489,7 @@ mod tests {
             "vietmeet://other/abc12345",
             "https://meet.example.vn/x/abc12345",
             "http://meet.example.vn/m/abc12345",
+            "http://127.0.0.1.example.vn/m/abc12345",
             "abc 123",
             "a/b/c",
         ] {

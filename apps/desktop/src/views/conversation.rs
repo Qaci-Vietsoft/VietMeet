@@ -12,7 +12,8 @@ use crate::app::{App, ConversationTab};
 use crate::fonts::{font_bold, font_medium, font_regular};
 use crate::icons::Icon;
 use crate::markdown::{
-    active_mention_query, extract_mentions, fold_vi, insert_mention, render_markdown,
+    active_mention_query, extract_mentions, fold_vi, insert_mention, plain_mentions, plain_text,
+    render_markdown,
 };
 use crate::sync::{ChatStore, ConversationState, PendingMessage, PendingState, SyncStatus};
 use crate::theme::{Tokens, ds};
@@ -60,10 +61,8 @@ impl App {
         };
 
         // Mark read automatically if we're viewing a conversation with new messages.
-        if conv.unread_count() > 0
-            && let Some(sync) = &self.sync
-        {
-            sync.mark_read(&conv_id, conv.summary.last_seq);
+        if let Some(sync) = &self.sync {
+            sync.mark_read_if_unread(&conv_id);
         }
 
         // Expire temporary highlight after 2 seconds.
@@ -317,7 +316,7 @@ impl App {
                                                     .color(t.heading),
                                             );
                                             let excerpt: String =
-                                                msg.body.chars().take(100).collect();
+                                                plain_text(&msg.body).chars().take(100).collect();
                                             ui.label(
                                                 RichText::new(excerpt)
                                                     .font(font_regular(ds::TEXT_BADGE))
@@ -378,7 +377,7 @@ impl App {
                             let preview = if quote.deleted {
                                 "Tin nhắn đã bị xóa".to_owned()
                             } else {
-                                quote.excerpt.clone()
+                                plain_text(&quote.excerpt)
                             };
                             ui.label(
                                 RichText::new(preview)
@@ -497,6 +496,7 @@ impl App {
                             "v1_chat_composer",
                             &mut self.chat_draft,
                             &mut self.chat_ime,
+                            mention_accepted,
                         )
                     })
                     .inner;
@@ -587,12 +587,12 @@ impl App {
                         // Current version first.
                         let current_ts =
                             msg.edited_at.as_deref().unwrap_or(msg.created_at.as_str());
-                        version_row(ui, "Hiện tại", current_ts, &msg.body);
+                        version_row(ui, "Hiện tại", current_ts, &plain_mentions(&msg.body));
                         ui.add_space(4.0);
                         // Stored previous versions newest first.
                         for (idx, ver) in previous.iter().enumerate() {
                             let label = format!("Phiên bản trước #{}", previous.len() - idx);
-                            version_row(ui, &label, &ver.recorded_at, &ver.body);
+                            version_row(ui, &label, &ver.recorded_at, &plain_mentions(&ver.body));
                             ui.add_space(4.0);
                         }
                     });
@@ -926,7 +926,7 @@ fn message_bubble(
                                     } else {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(&quote.excerpt)
+                                                RichText::new(plain_text(&quote.excerpt))
                                                     .font(font_regular(ds::TEXT_BADGE))
                                                     .color(t.fg),
                                             )

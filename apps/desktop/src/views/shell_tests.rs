@@ -404,6 +404,8 @@ fn edit_version_history_delete_and_draft_switch() {
                 break;
             }
         }
+        // The store can change after the last frame: redraw so the next click hits the
+        // button where it is now.
         harness.run_steps(2);
     }
 
@@ -462,7 +464,6 @@ fn edit_version_history_delete_and_draft_switch() {
             break;
         }
     }
-    // The store can change after the last frame was drawn.
     harness.run_steps(2);
     assert!(harness.query_by_label("Tin nhắn đã bị xóa").is_some());
 }
@@ -536,6 +537,57 @@ fn type_search(harness: &mut Harness<'static, ShellHarness>, query: &str) {
         }
     }
     harness.run_steps(2);
+}
+
+#[test]
+fn picked_mention_keeps_the_composer_focused_at_the_end() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm")
+        .click();
+    harness.run_steps(3);
+    harness.get_by_role(Role::MultilineTextInput).click();
+    harness.run_steps(2);
+    let type_text = |harness: &mut Harness<'static, ShellHarness>, text: &str| {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text(text.into()));
+        harness.run_steps(2);
+    };
+    for part in ["Chào ", "@", "Lin"] {
+        type_text(&mut harness, part);
+    }
+    assert_eq!(
+        harness.state().app.as_ref().unwrap().chat_draft,
+        "Chào @Lin",
+        "the field keeps focus while the suggestions are open"
+    );
+    // The panel takes a few frames to fit the shorter list.
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(Role::Button, "Linh Phạm  (linh@example.test)")
+        .click();
+    harness.run_steps(3);
+    type_text(&mut harness, "nhé");
+    let draft = &harness.state().app.as_ref().unwrap().chat_draft;
+    assert!(
+        draft.ends_with(") nhé"),
+        "typing should continue after the mention, got: {draft:?}"
+    );
+}
+
+#[test]
+fn search_preview_is_plain_text_with_mentions_as_names() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    send_via_fake(&mut harness, "@[Linh Phạm](u-linh) xem **báo cáo** `v2`");
+    harness.state_mut().app.as_mut().unwrap().search.open = true;
+    type_search(&mut harness, "bao cao");
+    assert!(
+        harness
+            .query_by_label_contains(": @Linh Phạm xem báo cáo v2")
+            .is_some()
+    );
 }
 
 #[test]
@@ -997,6 +1049,34 @@ fn teams_last_owner_cannot_leave() {
     assert_eq!(harness.state().app.as_ref().unwrap().teams.teams.len(), 1);
 }
 
+#[test]
+fn teams_member_actions_fit_the_default_window() {
+    let mut harness = open_shell(vec2(1100.0, 720.0), true);
+    harness.get_by_role_and_label(Role::Button, "Nhóm").click();
+    settle(&mut harness, |a| a.teams.loaded);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm đầu tiên")
+        .click();
+    harness.run_steps(2);
+    app_mut(&mut harness).team_dialog.name = "Nhóm Sen".into();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "Tạo nhóm")
+        .click();
+    settle(&mut harness, |a| !a.teams.teams.is_empty());
+    harness
+        .get_by_role_and_label(Role::Button, "Thành viên")
+        .click();
+    harness.run_steps(3);
+    let leave = harness
+        .get_by_role_and_label(Role::Button, "Rời nhóm")
+        .rect();
+    assert!(
+        leave.right() <= 1100.0,
+        "member actions overflow the window: {leave:?}"
+    );
+}
+
 /// Create a team, open its `Chung` channel and wait for the channel data.
 fn open_general_channel() -> Harness<'static, ShellHarness> {
     let mut harness = open_shell(vec2(1200.0, 760.0), true);
@@ -1106,7 +1186,8 @@ fn notes_save_keeps_the_old_version_and_a_stale_save_conflicts() {
             .block_on(api.put_note(&token, &channel, "Của người khác", 1))
             .unwrap();
     }
-    harness.run_steps(2);
+    // The newer-version warning moves "Lưu" down: wait for it before clicking.
+    settle(&mut harness, |a| a.posts.note_outdated());
     harness.get_by_role_and_label(Role::Button, "Lưu").click();
     settle(&mut harness, |a| a.posts.note_conflict.is_some());
     harness.get_by_label("Ghi chú đã được người khác cập nhật.");
