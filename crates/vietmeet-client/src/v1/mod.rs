@@ -119,6 +119,17 @@ pub trait V1Client: Send + Sync {
         progress(bytes.len() as u64);
         Ok(bytes)
     }
+    /// `GET /files/{id}/versions` (M14): shared versions, newest first.
+    async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>>;
+    /// `GET /files/{id}/comments` (M14): oldest first.
+    async fn file_comments(&self, token: &str, file: &str) -> Result<Vec<FileComment>>;
+    /// `POST /files/{id}/comments` (M14).
+    async fn add_file_comment(
+        &self,
+        token: &str,
+        file: &str,
+        request: AddFileComment,
+    ) -> Result<FileComment>;
 
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.

@@ -1,3 +1,4 @@
+mod comments;
 mod storage;
 
 use std::{
@@ -22,6 +23,7 @@ use vietmeet_core::v1::*;
 use super::{Body, Params, RATE_LIMITED, chat, identity::Auth, parse_id};
 use crate::{App, Error};
 
+pub(super) use comments::{add as add_comment, list as comments, versions};
 pub(crate) use storage::Storage;
 use storage::{STORE_TIMEOUT, UNAVAILABLE, digest};
 

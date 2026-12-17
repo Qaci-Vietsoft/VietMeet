@@ -783,8 +783,10 @@ fn apply_event_unchecked(
                 msg.replies_locked = replies_locked;
             }
         }
-        // Notes and links tabs arrive with task 7.3.
-        ConversationEvent::NoteUpdated { .. } | ConversationEvent::LinksChanged => {}
+        // Notes and links tabs arrive with task 7.3; file comments with task 14.3.
+        ConversationEvent::NoteUpdated { .. }
+        | ConversationEvent::LinksChanged
+        | ConversationEvent::FileComment { .. } => {}
     }
 }
 
@@ -2901,6 +2903,132 @@ mod tests {
             code: &str,
         ) -> vietmeet_client::Result<Vec<u8>> {
             self.inner.attendance_csv(token, code).await
+        }
+        async fn set_recording(
+            &self,
+            token: &str,
+            code: &str,
+            active: bool,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.set_recording(token, code, active).await
+        }
+        async fn place_call(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::PlaceCall,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Call> {
+            self.inner.place_call(token, request).await
+        }
+        async fn accept_call(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Joined> {
+            self.inner.accept_call(token, id).await
+        }
+        async fn decline_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.decline_call(token, id).await
+        }
+        async fn end_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
+            self.inner.end_call(token, id).await
+        }
+        async fn calls(
+            &self,
+            token: &str,
+            query: vietmeet_client::v1::CallHistoryQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Call>> {
+            self.inner.calls(token, query).await
+        }
+        async fn speed_dial(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::UserRef>> {
+            self.inner.speed_dial(token).await
+        }
+        async fn add_speed_dial(&self, token: &str, user_id: &str) -> vietmeet_client::Result<()> {
+            self.inner.add_speed_dial(token, user_id).await
+        }
+        async fn remove_speed_dial(
+            &self,
+            token: &str,
+            user_id: &str,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.remove_speed_dial(token, user_id).await
+        }
+        async fn begin_file_upload(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::BeginFileUpload,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileUpload> {
+            self.inner.begin_file_upload(token, request).await
+        }
+        async fn put_file(
+            &self,
+            token: &str,
+            upload: &vietmeet_client::v1::FileUpload,
+            bytes: Vec<u8>,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.put_file(token, upload, bytes).await
+        }
+        async fn complete_file_upload(
+            &self,
+            token: &str,
+            file: &str,
+            version: u32,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileSummary> {
+            self.inner.complete_file_upload(token, file, version).await
+        }
+        async fn abort_file_upload(
+            &self,
+            token: &str,
+            file: &str,
+            version: u32,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.abort_file_upload(token, file, version).await
+        }
+        async fn file_download(
+            &self,
+            token: &str,
+            file: &str,
+            version: Option<u32>,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileDownload> {
+            self.inner.file_download(token, file, version).await
+        }
+        async fn get_file(
+            &self,
+            token: &str,
+            download: &vietmeet_client::v1::FileDownload,
+        ) -> vietmeet_client::Result<Vec<u8>> {
+            self.inner.get_file(token, download).await
+        }
+        async fn files(
+            &self,
+            token: &str,
+            conversation: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileSummary>> {
+            self.inner.files(token, conversation).await
+        }
+        async fn file_versions(
+            &self,
+            token: &str,
+            file: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileVersionInfo>> {
+            self.inner.file_versions(token, file).await
+        }
+        async fn file_comments(
+            &self,
+            token: &str,
+            file: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileComment>> {
+            self.inner.file_comments(token, file).await
+        }
+        async fn add_file_comment(
+            &self,
+            token: &str,
+            file: &str,
+            request: vietmeet_client::v1::AddFileComment,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileComment> {
+            self.inner.add_file_comment(token, file, request).await
         }
     }
 

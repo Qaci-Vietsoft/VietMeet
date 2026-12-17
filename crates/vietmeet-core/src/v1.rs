@@ -61,6 +61,7 @@ pub mod codes {
     pub const ALREADY_EXISTS: &str = "already_exists";
     pub const VERSION_CONFLICT: &str = "version_conflict";
     pub const FILE_NOT_FOUND: &str = "file_not_found";
+    pub const FILE_DELETED: &str = "file_deleted";
     pub const UPLOAD_INCOMPLETE: &str = "upload_incomplete";
     pub const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
     pub const LIMIT_REACHED: &str = "limit_reached";
@@ -382,6 +383,11 @@ pub enum ConversationEvent {
     },
     /// M7: a link was pinned or removed; reload `GET /channels/{id}/links`.
     LinksChanged,
+    /// M14: someone commented on a file shared in this conversation.
+    FileComment {
+        file_id: String,
+        comment: Box<FileComment>,
+    },
 }
 
 /// Item of `GET /conversations/{id}/events`.
@@ -525,6 +531,41 @@ pub struct FileSummary {
     pub mime: String,
     pub uploaded_by: UserRef,
     pub updated_at: String,
+}
+
+/// Item of `GET /files/{id}/versions` (M14), newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileVersionInfo {
+    pub version: u32,
+    pub size: u64,
+    pub mime: String,
+    pub uploaded_by: UserRef,
+    /// When the upload completed.
+    pub created_at: String,
+}
+
+/// Item of `GET /files/{id}/comments` (M14), oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileComment {
+    pub id: String,
+    pub file_id: String,
+    pub author: UserRef,
+    pub body: String,
+    pub created_at: String,
+}
+
+/// Body of `POST /files/{id}/comments` (M14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddFileComment {
+    pub body: String,
+}
+
+impl AddFileComment {
+    /// The text after trimming, if it is valid (`400 invalid_request` otherwise).
+    pub fn cleaned(&self) -> Option<&str> {
+        let body = self.body.trim();
+        (!body.is_empty() && body.len() <= MAX_BODY_BYTES && !body.contains('\0')).then_some(body)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

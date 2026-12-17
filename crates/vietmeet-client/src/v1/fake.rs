@@ -34,6 +34,9 @@ struct Fixture {
     speed_dial: HashMap<String, Vec<String>>,
     files: HashMap<String, files::FixtureFile>,
     downloads: files::DownloadGrants,
+    file_comments: Vec<FileComment>,
+    /// Files that were ever attached to a message (they answer `410` once nothing is left).
+    shared_once: std::collections::HashSet<String>,
     next_id: u64,
 }
 
@@ -69,6 +72,8 @@ impl Default for FakeV1Client {
             speed_dial: HashMap::new(),
             files: HashMap::new(),
             downloads: HashMap::new(),
+            file_comments: Vec::new(),
+            shared_once: Default::default(),
             next_id: 0,
         };
         for (name, email) in [
@@ -768,6 +773,11 @@ impl V1Client for FakeV1Client {
             .map(|quote| quote.author.id.clone())
             .filter(|author| room.members.contains_key(author));
         let attachments = state.attach(&user.id, id, &request.attachments)?;
+        state.shared_once.extend(
+            attachments
+                .iter()
+                .map(|attachment| attachment.file_id.clone()),
+        );
         let message_id = state.next_id();
         let activity = state.next_id;
         let room = state.room_mut(&user.id, id)?;
@@ -1281,6 +1291,23 @@ impl V1Client for FakeV1Client {
         let user = state.signed_in(token)?;
         state.room(user, conversation)?;
         Ok(state.shared_files(user, Some(conversation)))
+    }
+
+    async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>> {
+        self.versions_of(token, file)
+    }
+
+    async fn file_comments(&self, token: &str, file: &str) -> Result<Vec<FileComment>> {
+        self.comments_of(token, file)
+    }
+
+    async fn add_file_comment(
+        &self,
+        token: &str,
+        file: &str,
+        request: AddFileComment,
+    ) -> Result<FileComment> {
+        self.comment_on(token, file, request)
     }
 
     /// Substring match on folded text, newest first (the server ranks by trigram similarity first).
