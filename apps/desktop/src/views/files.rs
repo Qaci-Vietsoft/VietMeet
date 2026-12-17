@@ -45,6 +45,8 @@ pub struct Staged {
     pub state: StagedState,
     /// The "Tệp" tab sends it as soon as it is uploaded.
     pub auto_send: bool,
+    /// Where it came from, for "Thử lại".
+    pub path: PathBuf,
 }
 
 #[derive(Default)]
@@ -60,7 +62,7 @@ pub enum FilesMsg {
     Listed(String, Option<u64>, Result<Vec<FileSummary>, ApiError>),
     /// Conversation, staged id, and the file id and version or the error text.
     Uploaded(String, u64, Result<(String, u32), String>),
-    Posted(String, Vec<Staged>, Result<Message, ApiError>),
+    Posted(String, Vec<Staged>, Box<Result<Message, ApiError>>),
     /// `file_id:version` and where it was saved, or the error text.
     Saved(String, Result<PathBuf, String>),
 }
@@ -275,6 +277,7 @@ impl App {
                 size,
                 state: StagedState::Uploading,
                 auto_send,
+                path: path.to_owned(),
             });
         let (v1, token, conv) = (self.v1_client(), self.token(), conversation.to_owned());
         let path = path.to_owned();
@@ -288,6 +291,21 @@ impl App {
         if let Some(list) = self.files.staged.get_mut(conversation) {
             list.retain(|s| s.id != id);
         }
+    }
+
+    /// Upload a failed file again.
+    pub fn retry_file(&mut self, conversation: &str, id: u64) {
+        let Some(staged) = self
+            .files
+            .staged
+            .get(conversation)
+            .and_then(|l| l.iter().find(|s| s.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        self.unstage_file(conversation, id);
+        self.stage_file(conversation, &staged.path, staged.auto_send);
     }
 
     pub fn has_staged(&self, conversation: &str) -> bool {
@@ -333,7 +351,7 @@ impl App {
         let (v1, token, conv) = (self.v1_client(), self.token(), conversation.to_owned());
         self.spawn(async move {
             let result = v1.send_message(&token, &conv, request).await;
-            Msg::Files(FilesMsg::Posted(conv, ready, result))
+            Msg::Files(FilesMsg::Posted(conv, ready, Box::new(result)))
         });
     }
 
@@ -414,7 +432,7 @@ impl App {
                     }
                 }
             }
-            FilesMsg::Posted(conv, ready, result) => match result {
+            FilesMsg::Posted(conv, ready, result) => match *result {
                 Ok(_) => {
                     // The Files tab shows the new file at once.
                     if let Some(list) = self.files.lists.get_mut(&conv) {
@@ -511,7 +529,7 @@ impl App {
             .get(conversation)
             .cloned()
             .unwrap_or_default();
-        let mut remove = None;
+        let (mut remove, mut retry) = (None, None);
         for s in &staged {
             ui.horizontal(|ui| {
                 let (state, color) = match &s.state {
@@ -525,6 +543,10 @@ impl App {
                         .color(t.heading),
                 );
                 ui.label(RichText::new(state).color(color).small());
+                if matches!(s.state, StagedState::Failed(_)) && ui.small_button("Thử lại").clicked()
+                {
+                    retry = Some(s.id);
+                }
                 if ui.small_button("Bỏ").clicked() {
                     remove = Some(s.id);
                 }
@@ -532,6 +554,9 @@ impl App {
         }
         if let Some(id) = remove {
             self.unstage_file(conversation, id);
+        }
+        if let Some(id) = retry {
+            self.retry_file(conversation, id);
         }
     }
 

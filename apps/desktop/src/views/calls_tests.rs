@@ -460,3 +460,95 @@ fn a_file_is_sent_in_a_chat_listed_and_saved_by_the_other_person() {
     assert!(ha.files.staged[&chat].is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// M13 against a real API (`VIETMEET_API_URL`, dev sign-in on, MinIO behind it):
+/// `cargo test -p desktop --lib -- --ignored files_against_a_real_server`.
+#[test]
+#[ignore = "needs a running stack (scripts/dev.sh up)"]
+fn files_against_a_real_server() {
+    use vietmeet_client::v1::{ConversationKind, CreateConversation, HttpV1Client};
+    let url = std::env::var("VIETMEET_API_URL").expect("VIETMEET_API_URL");
+    let ctx = egui::Context::default();
+    let v1 = Arc::new(HttpV1Client::new(&url).unwrap());
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let make = |name: &str| {
+        let mut app = App::with_v1_client(&ctx, config(), v1.clone()).unwrap();
+        app.settings.name = name.into();
+        app.settings.email = format!("{name}-{run}@example.test");
+        app.sign_in();
+        app
+    };
+    let (mut ha, mut binh) = (make("ha"), make("binh"));
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps.iter().all(|a| {
+            a.sync
+                .as_ref()
+                .is_some_and(|s| s.snapshot().status == SyncStatus::Online)
+        })
+    });
+    let (token, binh_id) = (ha.token(), id(&binh));
+    let chat = ha
+        .runtime()
+        .block_on(v1.create_conversation(
+            &token,
+            CreateConversation {
+                kind: ConversationKind::Direct,
+                member_ids: vec![binh_id],
+                title: None,
+            },
+        ))
+        .unwrap()
+        .summary
+        .id;
+    let dir = std::env::temp_dir().join(format!("vm-real-files-{run}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("bao-cao.txt");
+    let content: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&source, &content).unwrap();
+    binh.files.download_dir = Some(dir.join("saved"));
+    ha.stage_file(&chat, &source, false);
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[0].files.staged[&chat]
+            .iter()
+            .all(|s| !matches!(s.state, crate::views::files::StagedState::Uploading))
+    });
+    assert!(
+        ha.files.staged[&chat]
+            .iter()
+            .all(|s| matches!(s.state, crate::views::files::StagedState::Ready { .. })),
+        "{:?}",
+        ha.files.staged[&chat]
+    );
+    assert!(ha.send_staged(&chat, ""));
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1]
+            .sync
+            .as_ref()
+            .and_then(|s| s.snapshot().conversations.get(&chat).cloned())
+            .is_some_and(|c| c.messages.iter().any(|m| !m.attachments.is_empty()))
+    });
+    let message = binh.sync.as_ref().unwrap().snapshot().conversations[&chat]
+        .messages
+        .iter()
+        .find(|m| !m.attachments.is_empty())
+        .cloned()
+        .unwrap();
+    let a = &message.attachments[0];
+    assert_eq!((a.name.as_str(), a.size), ("bao-cao.txt", 300_000));
+    binh.download_file(&a.file_id, a.version, &a.name);
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1].files.notice.is_some()
+    });
+    assert_eq!(binh.files.notice.as_ref().map(|n| n.0), Some(false));
+    assert_eq!(
+        std::fs::read(dir.join("saved/bao-cao.txt")).unwrap(),
+        content
+    );
+    // The Files tab list.
+    let list = binh
+        .runtime()
+        .block_on(v1.files(&binh.token(), &chat))
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
