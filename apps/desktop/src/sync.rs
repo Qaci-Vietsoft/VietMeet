@@ -2912,11 +2912,15 @@ mod tests {
         async fn place_call(
             &self,
             token: &str,
-            request: PlaceCall,
-        ) -> vietmeet_client::Result<Call> {
+            request: vietmeet_client::v1::PlaceCall,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Call> {
             self.inner.place_call(token, request).await
         }
-        async fn accept_call(&self, token: &str, id: &str) -> vietmeet_client::Result<Joined> {
+        async fn accept_call(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Joined> {
             self.inner.accept_call(token, id).await
         }
         async fn decline_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
@@ -2928,11 +2932,14 @@ mod tests {
         async fn calls(
             &self,
             token: &str,
-            query: CallHistoryQuery,
-        ) -> vietmeet_client::Result<Vec<Call>> {
+            query: vietmeet_client::v1::CallHistoryQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Call>> {
             self.inner.calls(token, query).await
         }
-        async fn speed_dial(&self, token: &str) -> vietmeet_client::Result<Vec<UserRef>> {
+        async fn speed_dial(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::UserRef>> {
             self.inner.speed_dial(token).await
         }
         async fn add_speed_dial(&self, token: &str, user_id: &str) -> vietmeet_client::Result<()> {
