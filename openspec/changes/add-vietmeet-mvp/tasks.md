@@ -73,45 +73,45 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 ## 11. M11 — Recording (9.6)
 
-- [ ] 11.1 T: scenario tests for Local meeting recording, Recording notice
+- [x] 11.1 T: server-testable scenarios for Local meeting recording, Recording notice
 - [x] 11.2 B: recording flag, policy check, clear on leave; integration tests
 - [ ] 11.3 F: encoder spike and choice recorded in `design.md`
 - [ ] 11.4 F: recorder, banner, pre-join notice, disk-full handling; unit tests
 
 ## 12. M12 — Calls and devices (9.7, 9.8)
 
-- [ ] 12.1 T: scenario tests for Place a call, Answer or decline a call, Call history, Speed dial, Device check before joining, Switch devices during a meeting, Noise suppression, Network indicator
+- [x] 12.1 T: server-testable scenarios for Place a call, Answer or decline a call, Call history, Speed dial, Device check before joining, Switch devices during a meeting, Noise suppression, Network indicator
 - [x] 12.2 B: calls, timeout, history, speed dial, missed-call activity; integration tests
 - [ ] 12.3 F: call buttons, ringing, Calls tab, speed dial; unit tests
 - [ ] 12.4 F: device check, device switching, noise suppression, network indicator; unit tests
 
 ## 13. M13 — Files: send (9.9)
 
-- [ ] 13.1 T: scenario tests for Send a file, Files tab
+- [x] 13.1 T: server-testable scenarios for Send a file, Files tab
 - [x] 13.2 B: MinIO bucket init, presigned upload and download, limits, quota, attachments, Files list; integration tests
 - [ ] 13.3 F: attach, progress, retry, file cards, Files tab; unit tests
 
 ## 14. M14 — Files: comments, preview, versions (9.9)
 
-- [ ] 14.1 T: scenario tests for Comments on a file, File preview, Channel file versions
+- [x] 14.1 T: server-testable scenarios for Comments on a file, File preview, Channel file versions
 - [x] 14.2 B: versions, comments, activity; integration tests
 - [ ] 14.3 F: preview pane, comments thread, versions list; unit tests
 
 ## 15. M15 — Presence and notifications (9.10)
 
-- [ ] 15.1 T: scenario tests for Set presence, Automatic presence, Status message, OS notifications, Mute a chat or channel, F-Eco notification forwarding
+- [x] 15.1 T: server-testable scenarios for Set presence, Automatic presence, Status message, OS notifications, Mute a chat or channel, F-Eco notification forwarding
 - [x] 15.2 B: presence, idle, expiry, mute, notification outbox; integration tests
 - [ ] 15.3 F: presence UI, status message, OS notifications, mute, idle detection; unit tests
 
 ## 16. M16 — Sign-in and packaging (9.11)
 
-- [ ] 16.1 T: scenario tests for F-Eco sign-in, Session kept in the OS credential store, Per-account local data, Updates only through F-Launcher
+- [x] 16.1 T: server-testable scenarios for F-Eco sign-in, Session kept in the OS credential store, Per-account local data, Updates only through F-Launcher
 - [x] 16.2 B: `/auth/feco/exchange` and user mapping; integration tests with a stub issuer
 - [ ] 16.3 F: F-SDK flows, keychain, account folders, `f-app.toml`, dev sign-in hidden in release; unit tests
 
 ## 17. M17 — Admin (9.12)
 
-- [ ] 17.1 T: scenario tests for Organisation policies, F-Eco lifecycle webhooks
+- [x] 17.1 T: server-testable scenarios for Organisation policies, F-Eco lifecycle webhooks
 - [x] 17.2 B: policies and enforcement, webhook receiver; integration tests
 - [ ] 17.3 F: admin policies page; unit tests
 

@@ -39,10 +39,17 @@ case "${1:-}" in
     ;;
   test)
     wait_api
-    # Each cap run starts with a fresh accounting database and private object bucket.
-    "${compose[@]}" stop api-rs-files-caps postgres-files-caps minio-files-caps
-    "${compose[@]}" up -d api-rs-files-caps
-    wait_url "$api_files_caps"
+    # Storage accounting cases need a clean database and bucket, including monthly operation counters.
+    reset_files_caps() {
+      "${compose[@]}" stop api-rs-files-caps postgres-files-caps minio-files-caps
+      "${compose[@]}" up -d api-rs-files-caps
+      wait_url "$api_files_caps"
+    }
+    for case in file_over_the_limit per_user global rate_limit; do
+      reset_files_caps
+      VIETMEET_API_URL="$api_files_caps" cargo test --locked -p vietmeet-client --test scenario -- --ignored "caps_enforced_$case"
+    done
+    reset_files_caps
     VIETMEET_API_URL="$api_files_caps" cargo test --locked -p vietmeet-client --test v1_files -- --ignored caps_enforced
     # "Development mode off" needs an API started with VIETMEET_DEV_AUTH=0 (second instance), the rest use the dev API.
     # "gated_" tests need the instance that requires an invite code (the code is in infra/docker-compose.yml).
