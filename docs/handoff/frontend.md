@@ -14,6 +14,9 @@
 - M11 `XyzHuy/add-recording-ui` → `XyzHuy/integrate-mvp`, PR #34 (it merges that branch and the Backend `XyzHuy/add-recording-notice-api`, PR #31).
 - M12 `XyzHuy/add-calls-ui` → M11 branch (it merges `XyzHuy/add-calls-api`, PR #33, which contains #31, and `XyzHuy/integrate-mvp`).
 
+## Device settings panel (2026-12-18)
+`views/devices.rs::device_window` (toolbar "Thiết bị", meetings and 1:1 calls, spec "Device settings panel in a meeting or call"): speaker (picker, volume, mute, "Thử loa"), microphone (picker, live level, volume, mute state and "Tắt/Bật tiếng mic", "Thử mic" records 4 s and plays them back), camera, "Khử tiếng ồn". Volume and mute are the sound card's, via `media/volume.rs` (`pactl` on Linux; WebRTC has no volume control). Windows and macOS have no backend yet: the sliders give way to a note pointing to the system settings.
+
 ## Blocked (2026-12-17)
 - PR #34 (M11) cannot go green yet: `integrate-mvp` (since `e9d54b7`) conflicts with the M11 API (#31) in `apps/api-rs/src/v1/meetings/attendance.rs` and `crates/vietmeet-client/tests/v1_in_meeting.rs`. A backend worker merges `integrate-mvp` into the M11/M12 API branches after #32 lands. Then: merge those into `XyzHuy/add-recording-ui`, merge that into `XyzHuy/add-calls-ui` (no force-push), run the workspace tests, mark #34 ready.
 - PR #35 (M12) was green on `d7c705d`; M11 and M12 are not part of the first integration merge.

@@ -23,6 +23,27 @@ A participant SHALL be able to change microphone, speaker or camera during a mee
 - **WHEN** the selected camera is unplugged
 - **THEN** the camera turns off with a notice and the participant stays in the meeting
 
+### Requirement: Device settings panel in a meeting or call [Wave: MVP]
+The meeting and call toolbar SHALL open a device settings panel, without leaving the meeting, with the choice of speaker, microphone and camera, a speaker volume and mute control, a speaker test, a live microphone level, a microphone volume control, a microphone mute control showing the current mute state, and a microphone test that plays back a short recording.
+
+#### Scenario: Adjust devices without leaving
+- **GIVEN** the participant is in a meeting or a 1:1 call
+- **WHEN** the participant opens the device settings from the toolbar and picks another microphone, speaker or camera
+- **THEN** the change applies at once and the participant is still in the meeting
+
+#### Scenario: Mute state is visible
+- **WHEN** the participant mutes the microphone from the panel
+- **THEN** the panel and the toolbar both show the microphone as muted and others stop hearing the participant
+
+#### Scenario: Test the microphone
+- **WHEN** the participant starts the microphone test and speaks
+- **THEN** the panel records a few seconds and plays them back on the chosen speaker, and nothing is sent to the others
+
+#### Scenario: Volume cannot be changed on this system
+- **GIVEN** the system gives the application no volume control
+- **WHEN** the participant opens the panel
+- **THEN** the volume sliders are replaced by a note pointing to the system sound settings
+
 ### Requirement: Noise suppression [Wave: MVP]
 The desktop SHALL apply echo cancellation and noise suppression to the microphone by default and let the user turn noise suppression off.
 

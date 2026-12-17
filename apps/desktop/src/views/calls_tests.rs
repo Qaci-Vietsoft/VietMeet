@@ -323,11 +323,49 @@ fn the_meeting_says_how_the_connection_is_and_opens_the_device_window() {
     harness
         .get_by_role_and_label(Role::Button, "Đổi mic, loa, camera")
         .click();
-    harness.run_steps(3);
+    harness.run_steps(6);
     harness.get_by_role_and_label(Role::Button, "Thử loa");
     harness
         .get_by_role_and_label(Role::Button, "Đóng thiết bị")
         .click();
-    harness.run_steps(2);
+    harness.run_steps(4);
     assert!(!harness.state().device_check.open);
+}
+
+#[test]
+fn the_device_window_mutes_the_mic_and_tests_it_without_leaving_the_meeting() {
+    let world = World::new();
+    let mut app = world.app("Hà", "ha@example.test");
+    app.screen = Screen::Meeting;
+    app.code = "abc-defg-hij".into();
+    app.device_check.open = true;
+    let mut harness = show(app, |app, ui| app.device_window(ui));
+    harness.run_steps(2);
+    harness.get_by_label("Mic của bạn đang bật");
+    harness
+        .get_by_role_and_label(Role::Button, "Tắt tiếng mic")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().settings.mic_off);
+    harness.get_by_label("Mic của bạn đang tắt");
+    harness.get_by_role_and_label(Role::Button, "Bật tiếng mic");
+    harness
+        .get_by_role_and_label(Role::Button, "Thử mic")
+        .click();
+    harness.run_steps(2);
+    assert!(matches!(
+        harness.state().device_check.mic_test,
+        crate::views::devices::MicTest::Recording { .. }
+    ));
+    harness.get_by_label("Đang ghi âm thử… nói vài câu");
+    // Still in the meeting; closing the window drops the test.
+    harness
+        .get_by_role_and_label(Role::Button, "Đóng thiết bị")
+        .click();
+    harness.run_steps(2);
+    assert!(matches!(
+        harness.state().device_check.mic_test,
+        crate::views::devices::MicTest::Idle
+    ));
+    assert_eq!(harness.state().screen, Screen::Meeting);
 }

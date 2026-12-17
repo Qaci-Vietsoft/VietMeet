@@ -84,6 +84,7 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 - [x] 12.2 B: calls, timeout, history, speed dial, missed-call activity; integration tests
 - [x] 12.3 F: call buttons, ringing, Calls tab, speed dial; unit tests
 - [x] 12.4 F: device check, device switching, noise suppression, network indicator; unit tests
+- [x] 12.5 F: device settings panel in meetings and calls (volume, mute state, mic level and test); unit tests
 
 ## 13. M13 — Files: send (9.9)
 

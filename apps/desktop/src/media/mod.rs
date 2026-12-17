@@ -3,6 +3,7 @@ pub mod audio_io;
 pub mod screen;
 pub mod session;
 pub mod video;
+pub mod volume;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

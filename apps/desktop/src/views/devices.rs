@@ -1,7 +1,7 @@
 //! Devices (M12): the check before joining (microphone level, speaker test) and switching
 //! microphone, speaker and camera or noise suppression while in a meeting.
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU32, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use crate::media::{
     audio_io::{self, Capture},
     session::Command,
     video::list_cameras,
+    volume::{self, Kind, Level},
 };
 use crate::theme::{Tokens, ds};
 use crate::views::prejoin::device_picker;
@@ -39,7 +40,30 @@ pub struct DeviceCheck {
     listing: bool,
     /// Speaker tests asked for (test runs open no device).
     pub chimes: u32,
+    /// Sound-card levels of the chosen speaker and microphone (`None`: not readable here).
+    pub speaker_level: Option<Level>,
+    pub mic_card_level: Option<Level>,
+    /// The device names the levels were read for.
+    levels_for: Option<(Option<String>, Option<String>)>,
+    pub mic_test: MicTest,
 }
+
+/// "Thử mic": record a few seconds and play them back on the chosen speaker.
+#[derive(Default)]
+pub enum MicTest {
+    #[default]
+    Idle,
+    Recording {
+        capture: Option<Capture>,
+        samples: Arc<Mutex<Vec<i16>>>,
+        since: Instant,
+    },
+    Playing {
+        until: Instant,
+    },
+}
+
+const TEST_SECONDS: u64 = 4;
 
 impl DeviceCheck {
     pub(crate) fn stop_meter(&mut self) {
@@ -52,6 +76,8 @@ impl DeviceCheck {
         self.stop_meter();
         self.blocked = false;
         self.open = false;
+        self.mic_test = MicTest::Idle;
+        self.levels_for = None;
         self.listed_at = None;
         // A listing still under way belongs to the screen being left and is dropped.
         self.listing = false;
@@ -203,12 +229,14 @@ impl App {
     /// Keep the meter running on the pre-join screen and the device lists current.
     pub(crate) fn device_tick(&mut self, ctx: &egui::Context) {
         let prejoin = self.screen == Screen::PreJoin && self.calls.current.is_none();
-        let meter_wanted = prejoin
+        let in_meeting_window = self.screen == Screen::Meeting && self.device_check.open;
+        let meter_wanted = ((prejoin
             && !self.joining
             && self.room.waiting.is_none()
             && !self.room.denied
             && !self.loading_devices
-            && self.session.is_none()
+            && self.session.is_none())
+            || in_meeting_window)
             && !self.test_media()
             && self.has_microphone();
         if !meter_wanted {
@@ -229,6 +257,8 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(66));
         }
         self.follow_recording_mic();
+        self.mic_test_tick(ctx);
+        self.refresh_card_levels();
 
         if !(prejoin || self.device_check.open) || self.test_media() || self.loading_devices {
             return;
@@ -252,6 +282,111 @@ impl App {
             .unwrap_or_default();
             Msg::DeviceList(devices)
         });
+    }
+
+    /// Read the sound-card levels when the window opens or another device is chosen.
+    fn refresh_card_levels(&mut self) {
+        if !self.device_check.open || self.test_media() {
+            return;
+        }
+        let key = (self.speaker_name(), self.microphone_name());
+        if self.device_check.levels_for.as_ref() == Some(&key) {
+            return;
+        }
+        self.device_check.speaker_level = volume::read(Kind::Speaker, key.0.as_deref());
+        self.device_check.mic_card_level = volume::read(Kind::Microphone, key.1.as_deref());
+        self.device_check.levels_for = Some(key);
+    }
+
+    pub fn set_speaker_volume(&mut self, volume: f32) {
+        if let Some(level) = &mut self.device_check.speaker_level {
+            level.volume = volume;
+            level.muted = level.muted && volume > 0.0;
+            volume::set_volume(Kind::Speaker, self.speaker_name(), volume);
+        }
+    }
+
+    pub fn set_speaker_muted(&mut self, muted: bool) {
+        if let Some(level) = &mut self.device_check.speaker_level {
+            level.muted = muted;
+            volume::set_muted(Kind::Speaker, self.speaker_name(), muted);
+        }
+    }
+
+    pub fn set_mic_volume(&mut self, volume: f32) {
+        if let Some(level) = &mut self.device_check.mic_card_level {
+            level.volume = volume;
+            volume::set_volume(Kind::Microphone, self.microphone_name(), volume);
+        }
+    }
+
+    /// Mute or unmute my microphone in the meeting (the toolbar button does the same).
+    pub fn set_mic_muted(&mut self, muted: bool) {
+        self.settings.mic_off = muted;
+        self.command_session(Command::Mic(!muted));
+    }
+
+    /// Start the microphone test (record a few seconds, then play them back).
+    pub fn start_mic_test(&mut self) {
+        if !matches!(self.device_check.mic_test, MicTest::Idle) {
+            return;
+        }
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let sink = samples.clone();
+        let capture = if self.test_media() {
+            None
+        } else {
+            match Capture::start(self.microphone_name(), move |frame| {
+                if let Ok(mut all) = sink.lock() {
+                    all.extend_from_slice(frame);
+                }
+            }) {
+                Ok(capture) => Some(capture),
+                Err(e) => {
+                    log::warn!("could not open the microphone: {e}");
+                    self.device_check.blocked = true;
+                    return;
+                }
+            }
+        };
+        self.device_check.mic_test = MicTest::Recording {
+            capture,
+            samples,
+            since: Instant::now(),
+        };
+    }
+
+    fn mic_test_tick(&mut self, ctx: &egui::Context) {
+        let next = match &mut self.device_check.mic_test {
+            MicTest::Idle => return,
+            MicTest::Recording {
+                capture,
+                samples,
+                since,
+            } => {
+                if since.elapsed() < Duration::from_secs(TEST_SECONDS) {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                drop(capture.take());
+                let recorded = samples.lock().map(|s| s.clone()).unwrap_or_default();
+                if !recorded.is_empty() {
+                    audio_io::play(self.speaker_name(), recorded);
+                }
+                MicTest::Playing {
+                    until: Instant::now() + Duration::from_secs(TEST_SECONDS),
+                }
+            }
+            MicTest::Playing { until } => {
+                if Instant::now() < *until {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                MicTest::Idle
+            }
+        };
+        self.device_check.mic_test = next;
+        ctx.request_repaint();
     }
 
     /// With noise suppression off the meeting's own capture feeds the recording; otherwise the
@@ -351,68 +486,164 @@ impl App {
         }
     }
 
-    /// The device window of a meeting or call.
+    /// The device settings of a meeting or call, like Teams: speaker, microphone, camera.
     pub(crate) fn device_window(&mut self, ui: &mut Ui) {
         if !self.device_check.open || self.screen != Screen::Meeting {
             return;
         }
         let synthetic = self.test_media();
+        let t = Tokens::of(ui);
         let mut close = false;
         egui::Window::new("Thiết bị")
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0))
             .show(ui.ctx(), |ui| {
-                ui.set_width(300.0);
-                let microphones: Vec<String> = self
-                    .devices
-                    .microphones
-                    .iter()
-                    .map(|d| d.0.clone())
-                    .collect();
-                if let Some(index) = device_picker(
-                    ui,
-                    "Mic",
-                    &microphones,
-                    self.microphone,
-                    synthetic.then_some("Âm thử (giả lập)"),
-                    "Không tìm thấy mic",
-                ) {
-                    self.choose_microphone(index);
-                }
-                let speakers: Vec<String> =
-                    self.devices.speakers.iter().map(|d| d.0.clone()).collect();
-                if let Some(index) = device_picker(
-                    ui,
-                    "Loa",
-                    &speakers,
-                    self.speaker,
-                    synthetic.then_some("Loa thử (giả lập)"),
-                    "Loa mặc định",
-                ) {
-                    self.choose_speaker(index);
-                }
-                let cameras: Vec<String> =
-                    self.devices.cameras.iter().map(|d| d.0.clone()).collect();
-                if let Some(index) = device_picker(
-                    ui,
-                    "Camera",
-                    &cameras,
-                    self.camera,
-                    synthetic.then_some("Hình thử (giả lập)"),
-                    "Không tìm thấy camera",
-                ) {
-                    self.choose_camera(index);
-                }
-                self.noise_checkbox(ui);
-                ui.add_space(ds::GAP_COMPACT);
-                if secondary_button(ui, "Thử loa", 300.0).clicked() {
-                    self.test_speaker();
-                }
+                ui.set_width(320.0);
+                egui::ScrollArea::vertical()
+                    .max_height(480.0)
+                    .show(ui, |ui| {
+                        ui.set_width(300.0);
+                        let speakers: Vec<String> =
+                            self.devices.speakers.iter().map(|d| d.0.clone()).collect();
+                        if let Some(index) = device_picker(
+                            ui,
+                            "Loa",
+                            &speakers,
+                            self.speaker,
+                            synthetic.then_some("Loa thử (giả lập)"),
+                            "Loa mặc định",
+                        ) {
+                            self.choose_speaker(index);
+                        }
+                        self.volume_row(ui, Kind::Speaker);
+                        if secondary_button(ui, "Thử loa", 300.0).clicked() {
+                            self.test_speaker();
+                        }
+                        ui.add_space(ds::GAP_COMPACT);
+                        ui.separator();
+
+                        let microphones: Vec<String> = self
+                            .devices
+                            .microphones
+                            .iter()
+                            .map(|d| d.0.clone())
+                            .collect();
+                        if let Some(index) = device_picker(
+                            ui,
+                            "Mic",
+                            &microphones,
+                            self.microphone,
+                            synthetic.then_some("Âm thử (giả lập)"),
+                            "Không tìm thấy mic",
+                        ) {
+                            self.choose_microphone(index);
+                        }
+                        if self.device_check.blocked {
+                            banner(ui, Tone::Warn, BLOCKED);
+                            if secondary_button(ui, "Thử lại mic", 300.0).clicked() {
+                                self.device_check.blocked = false;
+                            }
+                        } else if self.has_microphone() {
+                            level_bar(ui, self.mic_level());
+                        }
+                        self.volume_row(ui, Kind::Microphone);
+                        let muted = self.settings.mic_off;
+                        let (label, tone) = if muted {
+                            ("Mic của bạn đang tắt", t.wait_fg)
+                        } else {
+                            ("Mic của bạn đang bật", t.ok_fg)
+                        };
+                        ui.label(egui::RichText::new(label).color(tone));
+                        let action = if muted {
+                            "Bật tiếng mic"
+                        } else {
+                            "Tắt tiếng mic"
+                        };
+                        if secondary_button(ui, action, 300.0).clicked() {
+                            self.set_mic_muted(!muted);
+                        }
+                        let (test_label, testing) = match self.device_check.mic_test {
+                            MicTest::Idle => ("Thử mic", false),
+                            MicTest::Recording { .. } => ("Đang ghi âm thử… nói vài câu", true),
+                            MicTest::Playing { .. } => ("Đang phát lại…", true),
+                        };
+                        ui.add_enabled_ui(!testing && self.has_microphone(), |ui| {
+                            if secondary_button(ui, test_label, 300.0).clicked() {
+                                self.start_mic_test();
+                            }
+                        });
+                        self.noise_checkbox(ui);
+                        ui.add_space(ds::GAP_COMPACT);
+                        ui.separator();
+
+                        let cameras: Vec<String> =
+                            self.devices.cameras.iter().map(|d| d.0.clone()).collect();
+                        if let Some(index) = device_picker(
+                            ui,
+                            "Camera",
+                            &cameras,
+                            self.camera,
+                            synthetic.then_some("Hình thử (giả lập)"),
+                            "Không tìm thấy camera",
+                        ) {
+                            self.choose_camera(index);
+                        }
+                        ui.add_space(ds::GAP_COMPACT);
+                    });
                 close = secondary_button(ui, "Đóng thiết bị", 300.0).clicked();
             });
         if close {
             self.device_check.open = false;
+            self.device_check.mic_test = MicTest::Idle;
+        }
+    }
+
+    /// Volume slider and mute switch of the sound card, or a pointer to the system settings.
+    fn volume_row(&mut self, ui: &mut Ui, kind: Kind) {
+        let (name, level) = match kind {
+            Kind::Speaker => ("loa", self.device_check.speaker_level),
+            Kind::Microphone => ("mic", self.device_check.mic_card_level),
+        };
+        let Some(level) = level else {
+            let note = if volume::supported() || self.test_media() {
+                String::new()
+            } else {
+                format!("Chỉnh âm lượng {name} trong cài đặt âm thanh của hệ điều hành.")
+            };
+            if !note.is_empty() {
+                ui.label(egui::RichText::new(note).small());
+            }
+            return;
+        };
+        let mut value = if level.muted { 0.0 } else { level.volume };
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let slider = egui::Slider::new(&mut value, 0.0..=1.0)
+                .show_value(false)
+                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round()));
+            let response = ui.add_sized(vec2(210.0, ds::TAP_TARGET), slider);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Âm lượng {name}"))
+            });
+            changed = response.changed();
+            ui.label(format!("{}%", (value * 100.0).round()));
+        });
+        if changed {
+            match kind {
+                Kind::Speaker => self.set_speaker_volume(value),
+                Kind::Microphone => self.set_mic_volume(value),
+            }
+        }
+        if kind == Kind::Speaker {
+            let action = if level.muted {
+                "Bật tiếng loa"
+            } else {
+                "Tắt tiếng loa"
+            };
+            if secondary_button(ui, action, 300.0).clicked() {
+                self.set_speaker_muted(!level.muted);
+            }
         }
     }
 }
