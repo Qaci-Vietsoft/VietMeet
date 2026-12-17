@@ -38,6 +38,8 @@ enum MessageAction {
     OpenVersionHistory { message_id: String },
 }
 
+use crate::views::presence::{presence_dot, presence_text};
+
 impl App {
     pub(crate) fn conversation_pane(&mut self, ui: &mut Ui, store: &ChatStore) {
         let t = Tokens::of(ui);
@@ -190,6 +192,18 @@ impl App {
                 font_bold(13.0),
                 t.on_primary,
             );
+            let peer = (conv.summary.kind == ConversationKind::Direct)
+                .then(|| {
+                    conv.members
+                        .iter()
+                        .find(|u| u.id != me_id)
+                        .map(|u| u.id.clone())
+                })
+                .flatten();
+            let peer_presence = peer.and_then(|id| self.presence_of(&id).cloned());
+            if let Some(p) = &peer_presence {
+                presence_dot(ui, rect.right_bottom() - vec2(5.0, 5.0), p.status);
+            }
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(&title)
@@ -200,12 +214,15 @@ impl App {
                     ConversationKind::Group => {
                         format!("{} thành viên", conv.summary.member_count)
                     }
-                    ConversationKind::Direct => conv
-                        .members
-                        .iter()
-                        .find(|u| u.id != me_id)
-                        .map(|u| u.email.clone())
-                        .unwrap_or_else(|| "Trò chuyện 1:1".into()),
+                    ConversationKind::Direct => match &peer_presence {
+                        Some(p) => presence_text(p),
+                        None => conv
+                            .members
+                            .iter()
+                            .find(|u| u.id != me_id)
+                            .map(|u| u.email.clone())
+                            .unwrap_or_else(|| "Trò chuyện 1:1".into()),
+                    },
                     ConversationKind::Channel => "Kênh".into(),
                     ConversationKind::Meeting => "Cuộc họp".into(),
                 };
@@ -250,6 +267,29 @@ impl App {
                     self.show_pins = !self.show_pins;
                 }
                 self.chat_call_buttons(ui, &conv.summary.id, conv.summary.kind);
+                let muted = conv.summary.muted;
+                let mute_label = if muted {
+                    "Bật thông báo"
+                } else {
+                    "Tắt thông báo"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(mute_label)
+                                .font(font_medium(ds::TEXT_BADGE))
+                                .color(t.heading),
+                        )
+                        .fill(t.muted_bg)
+                        .stroke(Stroke::new(1.0, t.border))
+                        .corner_radius(ds::RADIUS_SM)
+                        .min_size(vec2(110.0, 34.0)),
+                    )
+                    .clicked()
+                {
+                    let id = conv.summary.id.clone();
+                    self.set_conversation_muted(&id, !muted);
+                }
             });
         });
         ui.add_space(6.0);

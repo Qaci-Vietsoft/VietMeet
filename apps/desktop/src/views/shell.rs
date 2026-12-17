@@ -152,7 +152,15 @@ impl App {
                     .as_ref()
                     .map(|a| a.user.display_name.as_str())
                     .unwrap_or(&self.settings.name);
-                if avatar_button(ui, name, "Tài khoản").clicked() {
+                let avatar = avatar_button(ui, name, "Tài khoản");
+                if let Some(mine) = &self.presence.mine {
+                    crate::views::presence::presence_dot(
+                        ui,
+                        avatar.rect.center() + vec2(13.0, 13.0),
+                        mine.status,
+                    );
+                }
+                if avatar.clicked() {
                     self.show_account_menu = !self.show_account_menu;
                 }
                 self.theme_toggle(ui);
@@ -260,7 +268,13 @@ impl App {
                         continue;
                     };
                     let selected = self.selected_conversation.as_deref() == Some(id.as_str());
-                    if chat_list_row(ui, conv, &store.me.id, selected).clicked() {
+                    let status = (conv.summary.kind
+                        == vietmeet_client::v1::ConversationKind::Direct)
+                        .then(|| conv.members.iter().find(|u| u.id != store.me.id))
+                        .flatten()
+                        .and_then(|u| self.presence_of(&u.id))
+                        .map(|p| p.status);
+                    if chat_list_row(ui, conv, &store.me.id, selected, status).clicked() {
                         picked = Some((id.clone(), conv.summary.last_seq));
                     }
                     ui.add_space(4.0);
@@ -354,6 +368,10 @@ impl App {
                     ui.separator();
                     ui.add_space(10.0);
                 }
+                self.status_section(ui);
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(10.0);
                 if secondary_button(ui, "Đăng xuất", 220.0).clicked() {
                     do_sign_out = true;
                     close = true;
@@ -468,6 +486,7 @@ fn chat_list_row(
     conv: &ConversationState,
     me_id: &str,
     selected: bool,
+    status: Option<vietmeet_client::v1::PresenceStatus>,
 ) -> egui::Response {
     let t = Tokens::of(ui);
     let width = ui.available_width();
@@ -506,6 +525,9 @@ fn chat_list_row(
         font_bold(13.0),
         t.on_primary,
     );
+    if let Some(status) = status {
+        crate::views::presence::presence_dot(ui, avatar_center + vec2(13.0, 13.0), status);
+    }
 
     // Reserve right space for unread badge if present.
     let badge_reserve = if unread > 0 { 36.0 } else { 8.0 };

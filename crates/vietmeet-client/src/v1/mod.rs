@@ -131,6 +131,24 @@ pub trait V1Client: Send + Sync {
         request: AddFileComment,
     ) -> Result<FileComment>;
 
+    /// `PUT /me/presence` (M15): replaces the manual status and message; returns the effective presence.
+    async fn set_presence(&self, token: &str, request: SetPresence) -> Result<Presence>;
+    /// `PUT /me/idle` (M15): the desktop reports 10 minutes without input.
+    async fn set_idle(&self, token: &str, idle: bool) -> Result<()>;
+    /// `GET /presence?user_ids=` (M15): people of the caller's organisation, keyed by user id.
+    async fn presence(
+        &self,
+        token: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Presence>>;
+    /// `PUT /conversations/{id}/mute` (M15): the caller's own summary.
+    async fn set_muted(
+        &self,
+        token: &str,
+        conversation: &str,
+        muted: bool,
+    ) -> Result<ConversationSummary>;
+
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults>;
     /// `GET /activity`: newest first; `before` is the id of the last item of the previous page.
     async fn activity(&self, token: &str, query: ActivityQuery) -> Result<Vec<ActivityItem>>;
@@ -287,6 +305,8 @@ pub trait V1Client: Send + Sync {
     async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()>;
 
     async fn socket(&self, token: &str) -> Result<V1Socket>;
+    /// Like [`V1Client::socket`] but also receives `presence_changed` (M15). Other sockets never do.
+    async fn presence_socket(&self, token: &str) -> Result<V1Socket>;
 }
 
 #[derive(Clone)]
@@ -301,6 +321,8 @@ enum Connection {
         events: broadcast::Receiver<FixturePush>,
         hello: Option<User>,
         token: String,
+        /// Whether this socket asked for `presence_changed` (M15).
+        presence: bool,
     },
 }
 
@@ -319,12 +341,15 @@ impl V1Socket {
                 events,
                 hello,
                 token,
+                presence,
             }) => {
                 if let Some(user) = hello.take() {
                     return Ok(Some(ServerEvent::Hello { user }));
                 }
                 loop {
                     match events.recv().await {
+                        Ok(FixturePush::Event(ServerEvent::PresenceChanged { .. }))
+                            if !*presence => {}
                         Ok(FixturePush::Event(event)) => return Ok(Some(event)),
                         Ok(FixturePush::Revoked(revoked)) if revoked == *token => {
                             self.close_code = Some(CLOSE_SESSION_REVOKED);

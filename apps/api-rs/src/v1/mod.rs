@@ -5,7 +5,9 @@ mod files;
 mod gate;
 mod identity;
 mod meetings;
+mod notifications;
 mod posts;
+mod presence;
 mod rich;
 mod search;
 mod socket;
@@ -42,6 +44,8 @@ pub(super) use gate::SignInGate;
 pub(super) use meetings::attendance::webhook as livekit_webhook;
 pub(super) use meetings::calls::sweep as sweep_calls;
 pub(super) use meetings::engagement::ReactionLimit;
+pub(super) use notifications::{Forwarder, sweep as sweep_notifications};
+pub(super) use presence::{PresenceState, sweep as sweep_presence};
 pub(super) use socket::LocalHub;
 
 pub(super) fn routes() -> Router<App> {
@@ -49,6 +53,11 @@ pub(super) fn routes() -> Router<App> {
         .route("/auth/dev", post(identity::dev_sign_in))
         .route("/auth/logout", post(identity::logout))
         .route("/me", get(identity::me))
+        .route("/me/presence", put(presence::put))
+        .route("/me/idle", put(presence::idle))
+        .route("/presence", get(presence::get))
+        .route("/dev/notifications", get(notifications::dev_list))
+        .route("/conversations/{id}/mute", put(chat::mute))
         .route("/users", get(identity::users))
         .route("/users/{id}", get(identity::user))
         .route("/conversations", get(chat::list).post(chat::create))

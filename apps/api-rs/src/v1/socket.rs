@@ -18,7 +18,10 @@ use tokio::{
 use uuid::Uuid;
 use vietmeet_core::v1::{CLOSE_SESSION_REVOKED, ServerEvent, codes};
 
-use super::identity::{Auth, authenticate_socket, socket_rejection};
+use super::{
+    Params,
+    identity::{Auth, authenticate_socket, socket_rejection},
+};
 use crate::{App, Error};
 
 #[derive(Clone)]
@@ -51,6 +54,19 @@ impl LocalHub {
     }
 }
 
+impl LocalHub {
+    /// Users with at least one open socket.
+    pub(super) fn connected_users(&self) -> Vec<Uuid> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, channel)| channel.receiver_count() > 0)
+            .map(|(user, _)| *user)
+            .collect()
+    }
+}
+
 impl Hub for LocalHub {
     fn subscribe(&self, user: Uuid) -> broadcast::Receiver<Push> {
         let mut senders = self.0.lock().unwrap();
@@ -68,11 +84,19 @@ impl Hub for LocalHub {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct SocketQuery {
+    /// `presence=1` asks for `presence_changed` events (M15); other sockets never get them.
+    presence: Option<u8>,
+}
+
 pub(super) async fn upgrade(
     State(app): State<App>,
     auth: Auth,
+    Params(query): Params<SocketQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, Error> {
+    let presence = query.presence == Some(1);
     let Ok(upgrade) = upgrade else {
         return Ok(socket_rejection());
     };
@@ -81,7 +105,7 @@ pub(super) async fn upgrade(
     authenticate_socket(&auth, &app).await?;
     Ok(upgrade
         .max_message_size(64 * 1024)
-        .on_upgrade(move |socket| follow(socket, app, auth, receiver)))
+        .on_upgrade(move |socket| follow(socket, app, auth, receiver, presence)))
 }
 
 const PONG_TIMEOUT: Duration = Duration::from_secs(30);
@@ -117,6 +141,7 @@ async fn follow(
     app: App,
     auth: Auth,
     mut receiver: broadcast::Receiver<Push>,
+    presence: bool,
 ) {
     if !push(
         &mut socket,
@@ -154,6 +179,7 @@ async fn follow(
                     break;
                 }
                 Ok(Push::Revoked(_)) => {},
+                Ok(Push::Event(event)) if !presence && matches!(*event, ServerEvent::PresenceChanged { .. }) => {}
                 Ok(Push::Event(event)) => {
                     if !push(&mut socket, &event).await { break; }
                 }

@@ -154,6 +154,37 @@ pub(super) async fn begin_write<'a>(
     Ok((guard, app.pool.begin().await?))
 }
 
+/// `PUT /conversations/{id}/mute`: only affects the caller's own notifications.
+pub(super) async fn mute(
+    State(app): State<App>,
+    auth: Auth,
+    Path(id): Path<String>,
+    Body(request): Body<SetMuted>,
+) -> Result<Json<ConversationSummary>, Error> {
+    let id = conversation_id(&id)?;
+    let mut tx = app.pool.begin().await?;
+    access(&mut tx, &auth, id, false).await?;
+    sqlx::query(
+        "UPDATE conversation_members SET muted = $3
+         WHERE conversation_id = $1 AND user_id = $2 AND left_at IS NULL",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(request.muted)
+    .execute(&mut *tx)
+    .await?;
+    let summary = summary(&mut tx, id, auth.user_id).await?;
+    tx.commit().await?;
+    // The user's other devices learn about it too.
+    app.hub.publish(
+        auth.user_id,
+        Push::from(ServerEvent::ConversationUpserted {
+            conversation: summary.clone(),
+        }),
+    );
+    Ok(Json(summary))
+}
+
 pub(super) fn conversation_id(id: &str) -> Result<Uuid, Error> {
     parse_id(id, CONVERSATION_NOT_FOUND)
 }

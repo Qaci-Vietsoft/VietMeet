@@ -9,6 +9,7 @@ pub mod local_store;
 pub mod markdown;
 pub mod media;
 pub mod meetings;
+pub mod notify;
 pub mod posts;
 pub mod recording;
 pub mod room;

@@ -791,3 +791,59 @@ fn calling_wire_shapes() {
         json!({"type": "call_updated", "call": view}),
     );
 }
+
+#[test]
+fn presence_wire_shapes() {
+    assert_wire(
+        &ServerEvent::PresenceChanged {
+            user_id: "u1".into(),
+            presence: Presence {
+                status: PresenceStatus::Dnd,
+                message: Some("Đang họp".into()),
+                message_expires_at: Some("2099-01-01T00:00:00Z".into()),
+            },
+        },
+        json!({"type": "presence_changed", "user_id": "u1", "presence": {
+            "status": "dnd", "message": "Đang họp", "message_expires_at": "2099-01-01T00:00:00Z"}}),
+    );
+    assert_wire(
+        &Presence {
+            status: PresenceStatus::Offline,
+            message: None,
+            message_expires_at: None,
+        },
+        json!({"status": "offline"}),
+    );
+    assert_wire(
+        &SetPresence {
+            status: None,
+            message: None,
+            message_expires_at: None,
+        },
+        json!({"status": null, "message": null, "message_expires_at": null}),
+    );
+    assert_wire(&SetIdle { idle: true }, json!({"idle": true}));
+    assert_wire(&SetMuted { muted: false }, json!({"muted": false}));
+    let ok = |status, message: Option<&str>, expires: Option<&str>| SetPresence {
+        status,
+        message: message.map(Into::into),
+        message_expires_at: expires.map(Into::into),
+    };
+    assert_eq!(ok(None, Some("  hi "), None).cleaned(), Some(Some("hi")));
+    assert_eq!(ok(None, Some("  "), None).cleaned(), Some(None));
+    assert_eq!(ok(None, None, Some("2099-01-01T00:00:00Z")).cleaned(), None);
+    assert_eq!(
+        ok(Some(PresenceStatus::Offline), None, None).cleaned(),
+        None
+    );
+    assert_eq!(
+        ok(None, Some(&"x".repeat(MAX_STATUS_MESSAGE_CHARS)), None)
+            .cleaned()
+            .map(|message| message.map(str::len)),
+        Some(Some(MAX_STATUS_MESSAGE_CHARS))
+    );
+    assert_eq!(
+        ok(None, Some(&"x".repeat(MAX_STATUS_MESSAGE_CHARS + 1)), None).cleaned(),
+        None
+    );
+}

@@ -119,6 +119,8 @@ pub(crate) enum Msg {
     Calls(CallMsg),
     /// Files: uploads, downloads and the file lists.
     Files(crate::views::files::FilesMsg),
+    /// Presence, status and mute results.
+    Presence(crate::views::presence::PresenceMsg),
     /// The device lists again, while they are on screen.
     DeviceList(Devices),
 }
@@ -217,6 +219,10 @@ pub struct App {
     /// M12: ringing, the current call, history and speed dial.
     pub calls: CallsState,
     pub files: crate::views::files::FilesState,
+    /// Presence, status editor and the idle report (M15).
+    pub presence: crate::views::presence::PresenceState,
+    pub notifier: Arc<dyn crate::notify::Notifier>,
+    pub notify_clicks: Option<std::sync::mpsc::Receiver<crate::notify::Target>>,
     /// M12: speaker choice, microphone check and the in-meeting device window.
     pub device_check: DeviceCheck,
     pub calendar: CalendarState,
@@ -268,6 +274,16 @@ impl App {
         config: Config,
         v1: Arc<dyn V1Client>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        // Tests record notices; the real window talks to the desktop's notification service.
+        let notifier: (
+            Arc<dyn crate::notify::Notifier>,
+            Option<std::sync::mpsc::Receiver<crate::notify::Target>>,
+        ) = if cfg!(test) {
+            (Arc::new(crate::notify::RecordingNotifier::default()), None)
+        } else {
+            let (os, clicks) = crate::notify::OsNotifier::new();
+            (Arc::new(os), Some(clicks))
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
@@ -349,6 +365,9 @@ impl App {
             recording: RecordingState::default(),
             calls: CallsState::default(),
             files: Default::default(),
+            presence: Default::default(),
+            notifier: notifier.0,
+            notify_clicks: notifier.1,
             device_check: DeviceCheck::default(),
             calendar: CalendarState::default(),
             meeting: None,
@@ -422,6 +441,7 @@ impl App {
         self.search.reset();
         self.new_chat.reset();
         self.teams = TeamsState::default();
+        self.presence = Default::default();
         self.posts = PostsState::default();
         self.calendar = CalendarState::default();
         self.meeting = None;
@@ -980,6 +1000,8 @@ impl App {
     pub(crate) fn drive_for_test(&mut self) {
         self.receive();
         self.apply_meeting_events();
+        let focused = self.presence.focused;
+        self.presence_step(Instant::now(), focused, false);
         self.follow_session();
         self.watch_recorder();
         self.flush_draft_if_due();
@@ -1052,6 +1074,7 @@ impl App {
                 Msg::DeviceList(devices) => self.apply_device_list(devices),
                 Msg::Calls(msg) => self.apply_call_msg(msg),
                 Msg::Files(msg) => self.apply_files_msg(msg),
+                Msg::Presence(msg) => self.apply_presence_msg(msg),
                 Msg::Sources(sources) => {
                     if let Some(picker) = &mut self.picker {
                         *picker = Some(sources);
@@ -1294,7 +1317,14 @@ impl App {
                         .unwrap_or_default();
                     self.float_reaction(emoji, name);
                 }
-                ServerEvent::CallRinging { call } | ServerEvent::CallUpdated { call } => {
+                ServerEvent::CallRinging { call } => {
+                    if call.caller.id != self.me_user_id() {
+                        let focused = self.presence.focused;
+                        self.notify_call(&call.caller.display_name, &call.id, focused);
+                    }
+                    self.apply_call(call);
+                }
+                ServerEvent::CallUpdated { call } => {
                     self.apply_call(call);
                 }
                 ServerEvent::RecordingChanged { code, by } if code == self.code => {
@@ -1526,6 +1556,7 @@ impl eframe::App for App {
         self.recording_tick(ctx);
         self.calls_tick(ctx);
         self.device_tick(ctx);
+        self.presence_tick(ctx);
         self.flush_draft_if_due();
         if self.settings != self.saved {
             self.saved = self.settings.clone();

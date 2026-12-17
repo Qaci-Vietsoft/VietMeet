@@ -101,8 +101,8 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 ## 15. M15 — Presence and notifications (9.10)
 
 - [ ] 15.1 T: scenario tests for Set presence, Automatic presence, Status message, OS notifications, Mute a chat or channel, F-Eco notification forwarding
-- [ ] 15.2 B: presence, idle, expiry, mute, notification outbox; integration tests
-- [ ] 15.3 F: presence UI, status message, OS notifications, mute, idle detection; unit tests
+- [x] 15.2 B: presence, idle, expiry, mute, notification outbox; integration tests
+- [x] 15.3 F: presence UI, status message, OS notifications, mute, idle detection; unit tests
 
 ## 16. M16 — Sign-in and packaging (9.11)
 

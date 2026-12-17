@@ -62,6 +62,12 @@ services:
       VIETMEET_DEV_AUTH: "1"
       VIETMEET_PUBLIC_URL: http://127.0.0.1:${API_PORT:-18080}
       VIETMEET_CALL_RING_SECONDS: ${VIETMEET_CALL_RING_SECONDS:-45}
+      # Short timers so the presence and forwarding tests finish quickly; the forwarder fails each
+      # first attempt on purpose to show the retry.
+      VIETMEET_PRESENCE_OFFLINE_SECONDS: "2"
+      VIETMEET_FORWARD_NOTIFICATIONS: "1"
+      VIETMEET_FECO_NOTIFY_FAIL_FIRST: "1"
+      VIETMEET_NOTIFY_RETRY_SECONDS: "1"
     ports: ["127.0.0.1:${API_PORT:-18080}:8080"]
   # Same API without development sign-in: lets the "Development mode off" scenario run against a real instance.
   api-rs-prod:

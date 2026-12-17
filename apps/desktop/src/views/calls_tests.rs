@@ -13,7 +13,7 @@ use crate::media::session::{Quality, Status, View};
 use crate::sync::SyncStatus;
 use crate::{fonts, theme};
 
-fn config() -> Config {
+pub(super) fn config() -> Config {
     Config {
         api_url: String::new(),
         data_dir: std::env::temp_dir().join(format!(
@@ -30,13 +30,13 @@ fn config() -> Config {
     }
 }
 
-struct World {
+pub(super) struct World {
     ctx: egui::Context,
-    v1: Arc<FakeV1Client>,
+    pub(super) v1: Arc<FakeV1Client>,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             ctx: egui::Context::default(),
             v1: Arc::default(),
@@ -44,7 +44,7 @@ impl World {
     }
 
     /// A signed-in app with its socket connected.
-    fn app(&self, name: &str, email: &str) -> App {
+    pub(super) fn app(&self, name: &str, email: &str) -> App {
         let mut app = App::with_v1_client(&self.ctx, config(), self.v1.clone()).unwrap();
         app.settings.name = name.into();
         app.settings.email = email.into();
@@ -59,12 +59,12 @@ impl World {
     }
 }
 
-fn id(app: &App) -> String {
+pub(super) fn id(app: &App) -> String {
     app.auth.as_ref().unwrap().user.id.clone()
 }
 
 #[track_caller]
-fn wait(apps: &mut [&mut App], done: impl Fn(&[&mut App]) -> bool) {
+pub(super) fn wait(apps: &mut [&mut App], done: impl Fn(&[&mut App]) -> bool) {
     for _ in 0..200 {
         for app in apps.iter_mut() {
             app.drive_for_test();
@@ -176,7 +176,7 @@ fn speed_dial_adds_and_removes_people() {
 }
 
 /// Show one part of the app's window.
-fn show(app: App, part: fn(&mut App, &mut egui::Ui)) -> Harness<'static, App> {
+pub(super) fn show(app: App, part: fn(&mut App, &mut egui::Ui)) -> Harness<'static, App> {
     let mut ready = false;
     let mut harness = Harness::builder()
         .with_size(vec2(1280.0, 800.0))
