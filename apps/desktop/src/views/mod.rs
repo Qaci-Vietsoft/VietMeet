@@ -6,6 +6,7 @@ mod calls_tests;
 pub(crate) mod chat_panel;
 mod conversation;
 pub(crate) mod devices;
+pub(crate) mod files;
 mod meeting;
 pub(crate) mod new_chat;
 mod people;

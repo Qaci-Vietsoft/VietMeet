@@ -180,6 +180,10 @@ impl App {
         match self.posts.tab.clone() {
             ChannelTab::Posts => self.posts_tab(ui, channel_id, role),
             ChannelTab::Notes => self.notes_tab(ui, channel_id),
+            ChannelTab::Files => {
+                self.attach_dialog(ui);
+                self.files_tab(ui, channel_id, None);
+            }
             ChannelTab::Link(id) => self.link_tab(ui, channel_id, &id),
         }
         self.link_dialog_window(ui, channel_id);
@@ -213,6 +217,7 @@ impl App {
                     };
                     tab(ui, "Bài đăng", ChannelTab::Posts);
                     tab(ui, "Ghi chú", ChannelTab::Notes);
+                    tab(ui, "Tệp", ChannelTab::Files);
                     for link in &self.posts.links {
                         tab(ui, &link.title, ChannelTab::Link(link.id.clone()));
                     }

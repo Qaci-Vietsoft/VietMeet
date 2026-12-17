@@ -369,3 +369,94 @@ fn the_device_window_mutes_the_mic_and_tests_it_without_leaving_the_meeting() {
     ));
     assert_eq!(harness.state().screen, Screen::Meeting);
 }
+
+/// M13: a file goes from one app to another through a chat and the "Tệp" list.
+#[test]
+fn a_file_is_sent_in_a_chat_listed_and_saved_by_the_other_person() {
+    use vietmeet_client::v1::{ConversationKind, CreateConversation};
+    let world = World::new();
+    let mut ha = world.app("Hà", "ha@example.test");
+    let mut binh = world.app("Bình", "binh@example.test");
+    let (ha_id, binh_id) = (id(&ha), id(&binh));
+    let token = ha.token();
+    let chat = ha
+        .runtime()
+        .block_on(async {
+            world
+                .v1
+                .create_conversation(
+                    &token,
+                    CreateConversation {
+                        kind: ConversationKind::Direct,
+                        member_ids: vec![binh_id.clone()],
+                        title: None,
+                    },
+                )
+                .await
+                .unwrap()
+        })
+        .summary
+        .id;
+    let _ = ha_id;
+    let dir = std::env::temp_dir().join(format!("vm-files-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("bao-cao.txt");
+    std::fs::write(&source, "xin chào").unwrap();
+    binh.files.download_dir = Some(dir.join("saved"));
+
+    ha.stage_file(&chat, &source, false);
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[0].files.staged[&chat]
+            .iter()
+            .all(|s| matches!(s.state, crate::views::files::StagedState::Ready { .. }))
+    });
+    assert!(ha.send_staged(&chat, "Gửi anh báo cáo"));
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        apps[1]
+            .sync
+            .as_ref()
+            .and_then(|s| s.snapshot().conversations.get(&chat).cloned())
+            .is_some_and(|c| c.messages.iter().any(|m| !m.attachments.is_empty()))
+    });
+    let message = binh.sync.as_ref().unwrap().snapshot().conversations[&chat]
+        .messages
+        .iter()
+        .find(|m| !m.attachments.is_empty())
+        .cloned()
+        .unwrap();
+    assert_eq!(message.body, "Gửi anh báo cáo");
+    let attachment = &message.attachments[0];
+    assert_eq!(
+        (attachment.name.as_str(), attachment.size),
+        ("bao-cao.txt", 9)
+    );
+
+    binh.download_file(&attachment.file_id, attachment.version, &attachment.name);
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        matches!(&apps[1].files.notice, Some((false, _, Some(_))))
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.join("saved/bao-cao.txt")).unwrap(),
+        "xin chào"
+    );
+    // A second save does not overwrite the first.
+    binh.download_file(&attachment.file_id, attachment.version, &attachment.name);
+    wait(&mut [&mut ha, &mut binh], |apps| {
+        dir.join("saved/bao-cao (2).txt").exists() && apps[1].files.notice.is_some()
+    });
+
+    let too_big = dir.join("lon.bin");
+    std::fs::File::create(&too_big)
+        .unwrap()
+        .set_len(crate::views::files::MAX_FILE_BYTES + 1)
+        .unwrap();
+    ha.stage_file(&chat, &too_big, false);
+    assert!(
+        ha.files
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.0 && n.1.contains("25 MB"))
+    );
+    assert!(ha.files.staged[&chat].is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

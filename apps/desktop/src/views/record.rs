@@ -93,7 +93,7 @@ fn check_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// Open a file or folder with the desktop's own application.
-fn open_path(path: &Path) {
+pub(crate) fn open_path(path: &Path) {
     let program = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {

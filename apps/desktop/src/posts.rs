@@ -348,6 +348,8 @@ pub enum ChannelTab {
     #[default]
     Posts,
     Notes,
+    /// Files shared in the channel (M13).
+    Files,
     /// A pinned link tab (link id).
     Link(String),
 }

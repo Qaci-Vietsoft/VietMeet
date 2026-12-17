@@ -117,6 +117,8 @@ pub(crate) enum Msg {
     Record(RecordMsg),
     /// Calls, history and speed dial.
     Calls(CallMsg),
+    /// Files: uploads, downloads and the file lists.
+    Files(crate::views::files::FilesMsg),
     /// The device lists again, while they are on screen.
     DeviceList(Devices),
 }
@@ -214,6 +216,7 @@ pub struct App {
     pub recording: RecordingState,
     /// M12: ringing, the current call, history and speed dial.
     pub calls: CallsState,
+    pub files: crate::views::files::FilesState,
     /// M12: speaker choice, microphone check and the in-meeting device window.
     pub device_check: DeviceCheck,
     pub calendar: CalendarState,
@@ -345,6 +348,7 @@ impl App {
             room: RoomState::default(),
             recording: RecordingState::default(),
             calls: CallsState::default(),
+            files: Default::default(),
             device_check: DeviceCheck::default(),
             calendar: CalendarState::default(),
             meeting: None,
@@ -1047,6 +1051,7 @@ impl App {
                 }
                 Msg::DeviceList(devices) => self.apply_device_list(devices),
                 Msg::Calls(msg) => self.apply_call_msg(msg),
+                Msg::Files(msg) => self.apply_files_msg(msg),
                 Msg::Sources(sources) => {
                     if let Some(picker) = &mut self.picker {
                         *picker = Some(sources);
