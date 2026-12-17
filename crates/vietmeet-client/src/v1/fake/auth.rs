@@ -16,6 +16,10 @@ impl FakeV1Client {
             .ok_or_else(|| error(codes::INVALID_GRANT))?;
         let key = (checked.org_id.to_owned(), checked.sub.to_owned());
         let mut state = self.0.lock().unwrap();
+        // Like F-Eco, a code works once.
+        if !state.used_codes.insert(request.code().to_owned()) {
+            return Err(error(codes::INVALID_GRANT));
+        }
         let known = state.feco_users.get(&key).cloned();
         let id = match known {
             Some(id) => id,

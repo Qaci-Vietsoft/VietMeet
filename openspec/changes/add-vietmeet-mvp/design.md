@@ -246,7 +246,18 @@ F-Eco forwarding. When `VIETMEET_FORWARD_NOTIFICATIONS=1`, a background pass eve
 
 ### 3.13 M16–M17: account, packaging, admin
 
-M16: `POST /auth/feco/exchange { launch_code } | { code, code_verifier, redirect_uri }` → `Session`; the API validates with F-Eco and maps `(org, pairwise sub)` to a user. Desktop stores the session token with `keyring` (Windows Credential Manager, macOS Keychain, Secret Service). `integrations/f-eco/f-app.toml`, `vietmeet://` scheme registration, no updater.
+M16 endpoints (relative to `/api/v1`, no token):
+
+| Request | Result |
+| --- | --- |
+| `GET /auth/config` | `AuthConfig { dev_sign_in: bool, feco?: { authorize_url?, client_id? } }`. `feco` is present when F-Eco sign-in works on this server; the launch-code flow needs nothing from it, the browser flow needs both fields (`VIETMEET_FECO_AUTHORIZE_URL`, `VIETMEET_FECO_CLIENT_ID`). A release build shows only the methods listed here. |
+| `POST /auth/feco/exchange { launch_code }` or `{ code, code_verifier, redirect_uri }` | `200 Session`. `launch_code` is what F-Launcher passes to the app; the other form is the browser PKCE flow. An empty or oversized field returns `400 invalid_request`; a code the issuer refuses (unknown, expired, already used) or an identity it cannot vouch for returns `400 invalid_grant`, after which the client offers browser sign-in; an issuer that cannot be reached returns `503 unavailable`; a deleted user returns `403 forbidden`; the same email under another sub of the organisation returns `409 already_exists`. `404 not_found` when F-Eco sign-in is not configured. |
+
+The API sends the code to the issuer and gets back `FecoIdentity { org_id, org_name?, sub, name, email, admin }`. `sub` is pairwise (stable per user for VietMeet). `(org_id, sub)` maps to one user (`orgs.feco_org_id`, `users.feco_sub`); both are created on first sign-in, and the name, email and `admin` (stored as `users.is_admin`) are refreshed on every sign-in. Organisations never see each other's users. Every exchange creates a new session; the response is otherwise like dev sign-in.
+
+The real issuer is `POST {VIETMEET_FECO_URL}/v1/exchange` with `Authorization: Bearer ${VIETMEET_FECO_CLIENT_SECRET}` and the request body above; a `2xx` answer carries the `FecoIdentity` as JSON, a `4xx` means the code is refused, anything else is `unavailable`. This wire format is our assumption because the F-Eco and F-SDK specifications are not in this repo (§6 item 4); changing it only touches `Issuer::Http`. For development and CI `VIETMEET_FECO_STUB=1` accepts codes of the form `stub:<FecoIdentity as JSON>` (`FecoIdentity::stub_code`), each usable once; it only takes effect together with `VIETMEET_DEV_AUTH=1`, so a release configuration cannot honour stub codes. Dev sign-in stays available for review and CI and answers `404` unless `VIETMEET_DEV_AUTH=1`.
+
+Desktop (frontend task 16.3): stores the session token with `keyring` (Windows Credential Manager, macOS Keychain, Secret Service), keeps per-account data under `FECO_APP_DATA_DIR`, ships `integrations/f-eco/f-app.toml`, registers the `vietmeet://` scheme, has no updater, and hides dev sign-in when `auth/config` says `dev_sign_in: false`.
 
 M17: `GET/PUT /admin/policies { lobby_default, recording_allowed, max_file_mb, quota_gb }` (admins only, `400` on invalid). `POST /webhooks/feco` verifies the F-Eco signature, inserts `event_id` into `webhook_events` (`ON CONFLICT DO NOTHING` → `200` without side effects), then handles `consent.revoked` (revoke sessions, close sockets) and `user.deleted` (set `deleted_at`, anonymise name to "Người dùng đã bị xóa").
 

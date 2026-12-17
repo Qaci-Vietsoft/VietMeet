@@ -181,6 +181,9 @@ pub struct FecoIdentity {
     pub email: String,
     #[serde(default)]
     pub admin: bool,
+    /// Makes stub codes of the same person differ: a code works once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 /// Prefix of launch and authorization codes the stub issuer accepts.

@@ -42,6 +42,7 @@ struct Fixture {
     presence: HashMap<String, presence::Manual>,
     /// `(F-Eco organisation id, sub)` to user id (M16).
     feco_users: HashMap<(String, String), String>,
+    used_codes: std::collections::HashSet<String>,
     next_id: u64,
 }
 
@@ -83,6 +84,7 @@ impl Default for FakeV1Client {
             shared_once: Default::default(),
             presence: HashMap::new(),
             feco_users: HashMap::new(),
+            used_codes: Default::default(),
             next_id: 0,
         };
         for (name, email) in [
