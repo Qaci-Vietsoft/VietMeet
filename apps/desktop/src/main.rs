@@ -1,4 +1,4 @@
-use desktop::{app::App, config::Config};
+use desktop::{app::App, config::Config, single_instance};
 use eframe::egui;
 
 fn main() -> eframe::Result {
@@ -12,6 +12,15 @@ fn main() -> eframe::Result {
     nokhwa::nokhwa_initialize(|granted| log::info!("camera access granted: {granted}"));
 
     let config = Config::from_env();
+    // A deep link goes to the running instance, if there is one.
+    if let Some(link) = std::env::args()
+        .skip(1)
+        .find(|a| a.to_lowercase().starts_with("vietmeet://"))
+        && single_instance::forward(&config.data_dir, &link)
+    {
+        return Ok(());
+    }
+    let data_dir = config.data_dir.clone();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/vietmeet-icon-128.png"))
         .expect("embedded icon");
     let options = eframe::NativeOptions {
@@ -26,6 +35,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "VietMeet",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, config)?))),
+        Box::new(move |cc| {
+            let mut app = App::new(&cc.egui_ctx, config)?;
+            let ctx = cc.egui_ctx.clone();
+            app.link_inbox = single_instance::listen(&data_dir, move || ctx.request_repaint());
+            Ok(Box::new(app))
+        }),
     )
 }

@@ -13,37 +13,13 @@ pub struct Config {
     pub synthetic: bool,
     /// Screen development without a server (`VIETMEET_FAKE=1`).
     pub fake: bool,
-    /// Prefill and test automation: `VIETMEET_NAME`, `VIETMEET_EMAIL`, `VIETMEET_ROOM`, `VIETMEET_AUTOJOIN`.
+    /// Prefill and test automation: `VIETMEET_NAME`, `VIETMEET_EMAIL`.
     pub name: Option<String>,
     pub email: Option<String>,
-    pub room: Option<String>,
-    pub autojoin: AutoJoin,
     /// `VIETMEET_MIC_OFF=1`: start with the microphone muted.
     pub mic_off: bool,
     /// `VIETMEET_THEME=light|dark`
     pub dark: Option<bool>,
-}
-
-/// How far to go on start-up with the prefilled name and room.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AutoJoin {
-    /// Wait on the start screen.
-    #[default]
-    Off,
-    /// `prejoin`: stop at pre-join so the user checks the preview and devices.
-    PreJoin,
-    /// `1`: join at once.
-    Join,
-}
-
-impl AutoJoin {
-    fn parse(value: Option<&str>) -> Self {
-        match value {
-            Some("prejoin") => Self::PreJoin,
-            Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Self::Join,
-            _ => Self::Off,
-        }
-    }
 }
 
 fn var(name: &str) -> Option<String> {
@@ -72,16 +48,14 @@ impl Config {
     pub fn from_env() -> Self {
         Self {
             api_url: var("VIETMEET_API_URL").unwrap_or_else(|| "http://127.0.0.1:18080".into()),
-            data_dir: var("VIETMEET_DATA_DIR")
-                .or_else(|| var("FECO_APP_DATA_DIR"))
+            data_dir: var("FECO_APP_DATA_DIR")
+                .or_else(|| var("VIETMEET_DATA_DIR"))
                 .map(PathBuf::from)
                 .unwrap_or_else(default_data_dir),
             synthetic: flag("VIETMEET_SYNTHETIC_MEDIA"),
             fake: flag("VIETMEET_FAKE"),
             name: var("VIETMEET_NAME"),
             email: var("VIETMEET_EMAIL"),
-            room: var("VIETMEET_ROOM"),
-            autojoin: AutoJoin::parse(var("VIETMEET_AUTOJOIN").as_deref()),
             mic_off: flag("VIETMEET_MIC_OFF"),
             dark: var("VIETMEET_THEME").map(|v| v == "dark"),
         }
@@ -139,14 +113,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn autojoin_values() {
-        assert_eq!(AutoJoin::parse(Some("1")), AutoJoin::Join);
-        assert_eq!(AutoJoin::parse(Some("prejoin")), AutoJoin::PreJoin);
-        assert_eq!(AutoJoin::parse(Some("0")), AutoJoin::Off);
-        assert_eq!(AutoJoin::parse(None), AutoJoin::Off);
-    }
 
     #[test]
     fn settings_round_trip() {
