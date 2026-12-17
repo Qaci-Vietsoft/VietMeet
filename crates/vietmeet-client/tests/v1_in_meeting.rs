@@ -496,6 +496,22 @@ async fn recording_notice_clears_on_disconnect_api() {
             .recording_by
             .is_none()
     );
+    // The LiveKit disconnect also took Linh out of the participant list: she joins again.
+    let again = join(&client, &linh, &code).await;
+    assert_eq!(
+        webhook(
+            &code,
+            &identity(&again),
+            "again",
+            "participant_joined",
+            seconds + 1,
+            false
+        )
+        .await,
+        204
+    );
+    // A repeated disconnect of the old connection must not end a recording that started later.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     client
         .set_recording(&linh.token, &code, true)
         .await

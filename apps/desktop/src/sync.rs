@@ -2899,6 +2899,14 @@ mod tests {
         ) -> vietmeet_client::Result<Vec<u8>> {
             self.inner.attendance_csv(token, code).await
         }
+        async fn set_recording(
+            &self,
+            token: &str,
+            code: &str,
+            active: bool,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.set_recording(token, code, active).await
+        }
     }
 
     #[tokio::test]
