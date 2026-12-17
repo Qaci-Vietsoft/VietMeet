@@ -21,6 +21,7 @@ use crate::widgets::{Tone, banner, secondary_button};
 /// Largest file that is fetched just to be previewed.
 const IMAGE_LIMIT: u64 = 8_000_000;
 const TEXT_LIMIT: u64 = 1_000_000;
+const PDF_LIMIT: u64 = 25_000_000;
 /// Comments and versions are read again after this long (a new comment also arrives that way).
 const RELOAD_EVERY: Duration = Duration::from_secs(6);
 
@@ -29,7 +30,6 @@ pub enum PreviewKind {
     Image,
     Markdown,
     Text,
-    /// Known type, no renderer in this build.
     Pdf,
     None,
 }
@@ -55,6 +55,8 @@ pub enum Preview {
     },
     Markdown(String),
     Text(String),
+    /// Rendered pages of a PDF, first page first.
+    Pages(Vec<PdfPage>),
     /// Why there is none; the file can still be downloaded.
     Unavailable(String),
 }
@@ -82,10 +84,59 @@ pub fn decode_preview(kind: PreviewKind, bytes: &[u8]) -> Result<Preview, String
                 Preview::Text(text)
             })
         }
-        PreviewKind::Pdf | PreviewKind::None => {
-            Err("Không có bản xem trước cho loại tệp này.".into())
-        }
+        PreviewKind::Pdf => render_pdf(bytes),
+        PreviewKind::None => Err("Không có bản xem trước cho loại tệp này.".into()),
     }
+}
+
+pub struct PdfPage {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+    pub texture: Option<TextureHandle>,
+}
+
+/// Only the first pages are drawn; a long PDF is for downloading.
+const PDF_PAGES: usize = 20;
+/// Pixel width pages are drawn at (the pane scales them down to fit).
+const PDF_WIDTH: f32 = 900.0;
+
+fn render_pdf(bytes: &[u8]) -> Result<Preview, String> {
+    use hayro::hayro_interpret::InterpreterSettings;
+    use hayro::hayro_syntax::Pdf;
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+    let fail = || "Không xem trước được PDF này.".to_owned();
+    let pdf = Pdf::new(bytes.to_vec()).map_err(|_| fail())?;
+    let cache = RenderCache::new();
+    let settings = InterpreterSettings::default();
+    let mut pages = Vec::new();
+    for page in pdf.pages().iter().take(PDF_PAGES) {
+        let (w, h) = page.render_dimensions();
+        if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 {
+            return Err(fail());
+        }
+        let scale = (PDF_WIDTH / w).clamp(0.1, 3.0);
+        let pixmap = render(
+            page,
+            &cache,
+            &settings,
+            &RenderSettings::default(),
+            &PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: WHITE,
+            },
+        );
+        pages.push(PdfPage {
+            size: [pixmap.width() as usize, pixmap.height() as usize],
+            rgba: pixmap.data_as_u8_slice().to_vec(),
+            texture: None,
+        });
+    }
+    if pages.is_empty() {
+        return Err(fail());
+    }
+    Ok(Preview::Pages(pages))
 }
 
 pub struct Detail {
@@ -164,17 +215,11 @@ impl App {
         let kind = preview_kind(&d.name, &d.mime);
         let limit = match kind {
             PreviewKind::Image => IMAGE_LIMIT,
+            PreviewKind::Pdf => PDF_LIMIT,
             _ => TEXT_LIMIT,
         };
-        if matches!(kind, PreviewKind::Pdf | PreviewKind::None) {
-            d.preview = Preview::Unavailable(
-                if kind == PreviewKind::Pdf {
-                    "Chưa xem trước được PDF trong bản này. Hãy tải xuống để mở."
-                } else {
-                    "Không có bản xem trước cho loại tệp này."
-                }
-                .into(),
-            );
+        if kind == PreviewKind::None {
+            d.preview = Preview::Unavailable("Không có bản xem trước cho loại tệp này.".into());
             return;
         }
         if d.size > limit {
@@ -409,6 +454,23 @@ impl App {
                 let height = width * size[1] as f32 / size[0].max(1) as f32;
                 ui.add(egui::Image::new(&*handle).fit_to_exact_size(egui::vec2(width, height)));
             }
+            Preview::Pages(pages) => {
+                let count = pages.len();
+                for (i, page) in pages.iter_mut().enumerate() {
+                    let handle = page.texture.get_or_insert_with(|| {
+                        ui.ctx().load_texture(
+                            format!("pdf-page-{i}"),
+                            ColorImage::from_rgba_unmultiplied(page.size, &page.rgba),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
+                    let width = ui.available_width().min(page.size[0] as f32).max(40.0);
+                    let height = width * page.size[1] as f32 / page.size[0].max(1) as f32;
+                    ui.add(egui::Image::new(&*handle).fit_to_exact_size(egui::vec2(width, height)));
+                    ui.label(RichText::new(format!("Trang {} / {count}", i + 1)).color(t.muted_fg));
+                    ui.add_space(6.0);
+                }
+            }
             Preview::Markdown(text) => {
                 egui::Frame::new()
                     .fill(t.card)
@@ -588,10 +650,66 @@ mod tests {
         assert!(decode_preview(PreviewKind::Image, &[]).is_err());
         assert!(decode_preview(PreviewKind::Text, &[0xff, 0xfe, 0x00]).is_err());
         assert!(decode_preview(PreviewKind::Pdf, b"%PDF-1.4 damaged").is_err());
+        assert!(decode_preview(PreviewKind::Pdf, &[]).is_err());
+        assert!(decode_preview(PreviewKind::Pdf, &[0u8; 300]).is_err());
         assert!(matches!(
             decode_preview(PreviewKind::Markdown, "# Chào".as_bytes()),
             Ok(Preview::Markdown(_))
         ));
+    }
+
+    /// A valid PDF with `n` empty A4 pages.
+    fn sample_pdf(n: usize) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let kids = (0..n)
+            .map(|i| format!("{} 0 R", 3 + i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>"),
+        ];
+        for _ in 0..n {
+            objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>".to_owned());
+        }
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for at in offsets {
+            out.extend(format!("{at:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn a_three_page_pdf_renders_three_pages() {
+        let Ok(Preview::Pages(pages)) = decode_preview(PreviewKind::Pdf, &sample_pdf(3)) else {
+            panic!("the PDF should render");
+        };
+        assert_eq!(pages.len(), 3);
+        assert_eq!(pages[0].size[0], 900);
+        assert_eq!(pages[0].rgba.len(), pages[0].size[0] * pages[0].size[1] * 4);
+        // Empty pages are white and opaque.
+        assert_eq!(&pages[0].rgba[..4], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_long_pdf_shows_only_the_first_pages() {
+        let Ok(Preview::Pages(pages)) = decode_preview(PreviewKind::Pdf, &sample_pdf(30)) else {
+            panic!("the PDF should render");
+        };
+        assert_eq!(pages.len(), PDF_PAGES);
     }
 
     #[test]
