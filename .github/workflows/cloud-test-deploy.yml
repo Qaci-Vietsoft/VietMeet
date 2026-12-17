@@ -1,0 +1,26 @@
+name: Deploy cloud test API
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: vietmeet-cloud-test-deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Request deployment of the tagged commit
+        env:
+          RENDER_API_KEY: ${{ secrets.VIETMEET_TEST_RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.VIETMEET_TEST_RENDER_SERVICE_ID }}
+        run: |
+          test -n "$RENDER_API_KEY"
+          [[ "$RENDER_SERVICE_ID" =~ ^srv-[a-z0-9]+$ ]]
+          payload="$(jq -cn --arg commitId "$(git rev-parse HEAD)" '{commitId: $commitId}')"
+          curl --silent --show-error --fail --output /dev/null --max-time 30 \
+            --header "Authorization: Bearer $RENDER_API_KEY" \
+            --json "$payload" "https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys"

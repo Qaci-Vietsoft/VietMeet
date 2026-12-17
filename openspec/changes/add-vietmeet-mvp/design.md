@@ -101,6 +101,8 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 
 **Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
 
+**Unread count (desktop).** The number of messages from other people with `seq > read_seq` that are not deleted, counted from the synced messages. Membership, edit, delete, reaction and pin events take a `seq` but are not counted, so `last_seq - read_seq` is not the unread count. The contract is unchanged.
+
 ### 3.2 M1: sign-in, directory, chats, messages
 
 | Method and path | Request | Response |
@@ -171,6 +173,8 @@ M10: `PUT /meetings/{code}/hand { raised }`, `DELETE /meetings/{code}/participan
 Details fixed in M10: hand endpoints return `200 Participant`, and redundant changes preserve the timestamp and emit no event. The participant list starts with raised hands (oldest first), followed by the usual M9 order. Leaving, removal and cancellation clear the hand. Reactions accept the five meeting picker emoji (👍, ❤️, 😂, 😮, 😢) and return `204` on delivery. The rolling one-second limit is shared by all sessions of the participant on the API instance. Hand changes and reactions use the M9 participant audience. Only admitted participants can raise their own hand or react.
 
 LiveKit posts to the root route `/livekit/webhook` with a signed JWT from the configured issuer and its SHA-256 claim covering the raw body. Attendance intervals are keyed by device identity and LiveKit participant SID. Retries and out-of-order delivery preserve the first join and last leave for that connection. CSV has one row per user, with UTC timestamps and total minutes (up to two decimal places) from the union of the user's connection intervals. If a connection is still open, the leave cell is blank and the duration includes time up to export. The organizer and admitted or voluntarily departed co-hosts can export. Simulcast and adaptive stream remain SDK settings.
+
+The same webhooks keep the participant list current when an app is closed or loses its network without calling `leave`: once a participant has no open connection they change from `admitted` to `left` (hand lowered); a new open connection changes `left` back to `admitted`. Both send `participant_changed`. Waiting, denied and removed participants are not touched, and LiveKit's own disconnect timeout sets the delay. A LiveKit Cloud deployment must have this webhook configured.
 
 ### 3.9 M11: recording
 

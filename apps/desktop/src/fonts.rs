@@ -1,6 +1,7 @@
 //! Be Vietnam Pro (SIL OFL 1.1, see assets/fonts) with egui's fonts as fallback.
 use std::sync::Arc;
 
+use eframe::egui::epaint::text::MissingGlyphPolicy;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
 pub fn font_regular(size: f32) -> FontId {
@@ -16,6 +17,9 @@ pub fn font_bold(size: f32) -> FontId {
 }
 
 pub fn install(ctx: &egui::Context) {
+    // User messages and emoji reactions may contain glyphs outside Be Vietnam Pro;
+    // render tofu instead of panicking in debug builds.
+    ctx.set_missing_glyph_policy(MissingGlyphPolicy::Tofu);
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let faces: [(&str, FontFamily, &'static [u8]); 3] = [
@@ -44,4 +48,30 @@ pub fn install(ctx: &egui::Context) {
         fonts.families.insert(family, stack);
     }
     ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, Color32};
+    use vietmeet_client::v1::{MEETING_REACTION_EMOJI, REACTION_EMOJI};
+
+    use super::*;
+
+    #[test]
+    fn reaction_emoji_have_visible_glyphs() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        for emoji in REACTION_EMOJI.into_iter().chain(MEETING_REACTION_EMOJI) {
+            let galley = ctx.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(emoji.to_owned(), font_regular(14.0), Color32::BLACK)
+            });
+            let glyph = &galley.rows[0].glyphs[0];
+            assert!(
+                glyph.uv_rect.size.x > 0.0,
+                "{emoji} is drawn as blank space"
+            );
+        }
+    }
 }

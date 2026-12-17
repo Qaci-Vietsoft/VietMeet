@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 use vietmeet_core::v1::{AttendanceRow, attendance_csv};
 
-use super::{FORBIDDEN, load};
+use super::{FORBIDDEN, follow_connections, load};
 use crate::{App, Error, v1::identity::Auth};
 
 #[derive(Deserialize)]
@@ -70,9 +70,9 @@ pub(crate) async fn webhook(
     }
     // Resolve the identity minted by our API in the signed room. Use the occurrence
     // time rather than delivery time. Repeated deliveries leave the same bounds.
-    let _write = app.chat_writes.lock().await;
+    let write = app.chat_writes.lock().await;
     let mut tx = app.pool.begin().await?;
-    let effect = sqlx::query(
+    let participant: Option<String> = sqlx::query_scalar(
         "WITH connection AS (
              SELECT m.id AS meeting_id, p.user_id, p.id AS participant_id
              FROM participant_devices d
@@ -94,20 +94,18 @@ pub(crate) async fn webhook(
          ON CONFLICT (device_identity, connection_sid) DO UPDATE SET
              joined_at = LEAST(attendance.joined_at, EXCLUDED.joined_at),
              left_at = GREATEST(attendance.left_at, EXCLUDED.left_at)
-         WHERE (EXCLUDED.joined_at IS NOT NULL AND
-                (attendance.joined_at IS NULL OR EXCLUDED.joined_at < attendance.joined_at))
-            OR (EXCLUDED.left_at IS NOT NULL AND
-                (attendance.left_at IS NULL OR EXCLUDED.left_at > attendance.left_at))",
+         RETURNING participant_id",
     )
     .bind(&room.name)
     .bind(&device.identity)
     .bind(&device.sid)
     .bind(seconds)
     .bind(joining)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
     let mut out = super::Outbox::default();
-    if !joining && effect.rows_affected() > 0 {
+    if participant.is_some() && !joining {
+        // Idempotent: it only clears a recording still owned by this connection.
         super::recording::disconnected(
             &mut tx,
             &mut out,
@@ -119,7 +117,12 @@ pub(crate) async fn webhook(
         .await?;
     }
     tx.commit().await?;
+    // follow_connections takes the chat write lock itself.
+    drop(write);
     out.send(&app);
+    if let Some(participant) = participant {
+        follow_connections(&app, &room.name, &participant).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
