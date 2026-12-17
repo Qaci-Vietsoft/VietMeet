@@ -3056,6 +3056,59 @@ mod tests {
         ) -> vietmeet_client::Result<()> {
             self.inner.remove_speed_dial(token, user_id).await
         }
+        async fn begin_file_upload(
+            &self,
+            token: &str,
+            request: vietmeet_client::v1::BeginFileUpload,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileUpload> {
+            self.inner.begin_file_upload(token, request).await
+        }
+        async fn put_file(
+            &self,
+            token: &str,
+            upload: &vietmeet_client::v1::FileUpload,
+            bytes: Vec<u8>,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.put_file(token, upload, bytes).await
+        }
+        async fn complete_file_upload(
+            &self,
+            token: &str,
+            file: &str,
+            version: u32,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileSummary> {
+            self.inner.complete_file_upload(token, file, version).await
+        }
+        async fn abort_file_upload(
+            &self,
+            token: &str,
+            file: &str,
+            version: u32,
+        ) -> vietmeet_client::Result<()> {
+            self.inner.abort_file_upload(token, file, version).await
+        }
+        async fn file_download(
+            &self,
+            token: &str,
+            file: &str,
+            version: Option<u32>,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileDownload> {
+            self.inner.file_download(token, file, version).await
+        }
+        async fn get_file(
+            &self,
+            token: &str,
+            download: &vietmeet_client::v1::FileDownload,
+        ) -> vietmeet_client::Result<Vec<u8>> {
+            self.inner.get_file(token, download).await
+        }
+        async fn files(
+            &self,
+            token: &str,
+            conversation: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileSummary>> {
+            self.inner.files(token, conversation).await
+        }
     }
 
     #[tokio::test]
