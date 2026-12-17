@@ -2914,11 +2914,15 @@ mod tests {
         async fn place_call(
             &self,
             token: &str,
-            request: PlaceCall,
-        ) -> vietmeet_client::Result<Call> {
+            request: vietmeet_client::v1::PlaceCall,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Call> {
             self.inner.place_call(token, request).await
         }
-        async fn accept_call(&self, token: &str, id: &str) -> vietmeet_client::Result<Joined> {
+        async fn accept_call(
+            &self,
+            token: &str,
+            id: &str,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Joined> {
             self.inner.accept_call(token, id).await
         }
         async fn decline_call(&self, token: &str, id: &str) -> vietmeet_client::Result<()> {
@@ -2930,11 +2934,14 @@ mod tests {
         async fn calls(
             &self,
             token: &str,
-            query: CallHistoryQuery,
-        ) -> vietmeet_client::Result<Vec<Call>> {
+            query: vietmeet_client::v1::CallHistoryQuery,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::Call>> {
             self.inner.calls(token, query).await
         }
-        async fn speed_dial(&self, token: &str) -> vietmeet_client::Result<Vec<UserRef>> {
+        async fn speed_dial(
+            &self,
+            token: &str,
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::UserRef>> {
             self.inner.speed_dial(token).await
         }
         async fn add_speed_dial(&self, token: &str, user_id: &str) -> vietmeet_client::Result<()> {
@@ -2950,14 +2957,14 @@ mod tests {
         async fn begin_file_upload(
             &self,
             token: &str,
-            request: BeginFileUpload,
-        ) -> vietmeet_client::Result<FileUpload> {
+            request: vietmeet_client::v1::BeginFileUpload,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileUpload> {
             self.inner.begin_file_upload(token, request).await
         }
         async fn put_file(
             &self,
             token: &str,
-            upload: &FileUpload,
+            upload: &vietmeet_client::v1::FileUpload,
             bytes: Vec<u8>,
         ) -> vietmeet_client::Result<()> {
             self.inner.put_file(token, upload, bytes).await
@@ -2967,7 +2974,7 @@ mod tests {
             token: &str,
             file: &str,
             version: u32,
-        ) -> vietmeet_client::Result<FileSummary> {
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileSummary> {
             self.inner.complete_file_upload(token, file, version).await
         }
         async fn abort_file_upload(
@@ -2983,13 +2990,13 @@ mod tests {
             token: &str,
             file: &str,
             version: Option<u32>,
-        ) -> vietmeet_client::Result<FileDownload> {
+        ) -> vietmeet_client::Result<vietmeet_client::v1::FileDownload> {
             self.inner.file_download(token, file, version).await
         }
         async fn get_file(
             &self,
             token: &str,
-            download: &FileDownload,
+            download: &vietmeet_client::v1::FileDownload,
         ) -> vietmeet_client::Result<Vec<u8>> {
             self.inner.get_file(token, download).await
         }
@@ -2997,7 +3004,7 @@ mod tests {
             &self,
             token: &str,
             conversation: &str,
-        ) -> vietmeet_client::Result<Vec<FileSummary>> {
+        ) -> vietmeet_client::Result<Vec<vietmeet_client::v1::FileSummary>> {
             self.inner.files(token, conversation).await
         }
         async fn file_versions(
