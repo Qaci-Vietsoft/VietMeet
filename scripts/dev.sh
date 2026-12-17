@@ -14,6 +14,7 @@ compose=(docker compose -f infra/docker-compose.yml)
 api="http://127.0.0.1:${API_PORT:-18080}"
 api_nodev="http://127.0.0.1:${API_NODEV_PORT:-18081}"
 api_gated="http://127.0.0.1:${API_GATED_PORT:-18082}"
+export VIETMEET_LIVEKIT_URL="http://127.0.0.1:${LIVEKIT_PORT:-17880}"
 
 wait_url() {
   echo "Đang chờ API tại $1 ..."
