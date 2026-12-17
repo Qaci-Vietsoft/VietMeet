@@ -264,7 +264,7 @@ impl App {
                 Frame::new()
                     .inner_margin(Margin::same(ds::PAD_COMPACT as i8))
                     .show(ui, |ui| {
-                        ui.set_max_width(720.0);
+                        ui.set_max_width(ui.available_width().min(720.0));
                         ui.horizontal(|ui| {
                             if secondary_button(ui, "Quay lại", 100.0).clicked() {
                                 action = Some(MemberAction::Back);
