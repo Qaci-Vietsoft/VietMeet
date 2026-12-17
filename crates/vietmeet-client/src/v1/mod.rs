@@ -277,6 +277,8 @@ pub trait V1Client: Send + Sync {
     async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()>;
 
     async fn socket(&self, token: &str) -> Result<V1Socket>;
+    /// Like [`V1Client::socket`] but also receives `presence_changed` (M15). Other sockets never do.
+    async fn presence_socket(&self, token: &str) -> Result<V1Socket>;
 }
 
 #[derive(Clone)]
@@ -291,6 +293,8 @@ enum Connection {
         events: broadcast::Receiver<FixturePush>,
         hello: Option<User>,
         token: String,
+        /// Whether this socket asked for `presence_changed` (M15).
+        presence: bool,
     },
 }
 
@@ -309,12 +313,15 @@ impl V1Socket {
                 events,
                 hello,
                 token,
+                presence,
             }) => {
                 if let Some(user) = hello.take() {
                     return Ok(Some(ServerEvent::Hello { user }));
                 }
                 loop {
                     match events.recv().await {
+                        Ok(FixturePush::Event(ServerEvent::PresenceChanged { .. }))
+                            if !*presence => {}
                         Ok(FixturePush::Event(event)) => return Ok(Some(event)),
                         Ok(FixturePush::Revoked(revoked)) if revoked == *token => {
                             self.close_code = Some(CLOSE_SESSION_REVOKED);

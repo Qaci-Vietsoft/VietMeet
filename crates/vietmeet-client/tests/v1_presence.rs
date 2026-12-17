@@ -33,7 +33,7 @@ async fn person(client: &dyn V1Client, name: &str) -> Session {
 }
 
 async fn online(client: &dyn V1Client, session: &Session) -> V1Socket {
-    let mut socket = client.socket(&session.token).await.unwrap();
+    let mut socket = client.presence_socket(&session.token).await.unwrap();
     socket.recv().await.unwrap();
     socket
 }
@@ -110,6 +110,10 @@ async fn flow(client: &dyn V1Client) {
     let linh = person(client, "Linh").await;
     let mut ha_socket = online(client, &ha).await;
     let mut linh_socket = online(client, &linh).await;
+    // A socket that did not ask for presence never receives it.
+    let minh = person(client, "Minh").await;
+    let mut minh_socket = client.socket(&minh.token).await.unwrap();
+    minh_socket.recv().await.unwrap();
 
     // Set Do not disturb: Linh sees it on her socket and through the query.
     assert_eq!(
@@ -267,6 +271,13 @@ async fn flow(client: &dyn V1Client) {
     becomes(client, &linh, &ha, PresenceStatus::Available).await;
     drop(ha_socket);
     drop(linh_socket);
+    while let Ok(event) = tokio::time::timeout(Duration::from_millis(300), minh_socket.recv()).await
+    {
+        assert!(
+            !matches!(event, Ok(Some(ServerEvent::PresenceChanged { .. }))),
+            "a plain socket got presence"
+        );
+    }
 }
 
 async fn listed(client: &dyn V1Client, user: &Session, id: &str) -> bool {
