@@ -10,46 +10,46 @@ Owners: **B** = Backend worker, **F** = Frontend worker, **T** = test agent (sep
 
 ## 1. M1 — Chat core (9.3)
 
-- [ ] 1.1 T: scenario tests for Start a 1:1 or group chat, Real-time message delivery, Catch up after reconnecting, Development sign-in
-- [ ] 1.2 B: migration `0003`, session extractor, `/auth/dev`, `/auth/logout`, `/me`, `/users`
-- [ ] 1.3 B: conversations, members, messages, events endpoints; `Hub`; `/ws`; integration tests
-- [ ] 1.4 B: `V1Client` HTTP and socket transport, `FakeV1Client`
-- [ ] 1.5 F: Teams shell (app bar, list pane, content pane, top bar) and dev sign-in screen
-- [ ] 1.6 F: chat list, new chat dialog, conversation view, sync algorithm, unit tests
+- [x] 1.1 T: scenario tests for Start a 1:1 or group chat, Real-time message delivery, Catch up after reconnecting, Development sign-in
+- [x] 1.2 B: migration `0003`, session extractor, `/auth/dev`, `/auth/logout`, `/me`, `/users`
+- [x] 1.3 B: conversations, members, messages, events endpoints; `Hub`; `/ws`; integration tests
+- [x] 1.4 B: `V1Client` HTTP and socket transport, `FakeV1Client`
+- [x] 1.5 F: Teams shell (app bar, list pane, content pane, top bar) and dev sign-in screen
+- [x] 1.6 F: chat list, new chat dialog, conversation view, sync algorithm, unit tests
 
 ## 2. M2 — Rich chat (9.3)
 
-- [ ] 2.1 T: scenario tests for Markdown formatting, @mentions, Reactions, Quote reply, Pin messages
+- [x] 2.1 T: scenario tests for Markdown formatting, @mentions, Reactions, Quote reply, Pin messages
 - [x] 2.2 B: mentions, reactions, pins, replies; events; integration tests
-- [ ] 2.3 F: Markdown renderer, mention picker, reactions, quote reply, pinned list; unit tests
+- [x] 2.3 F: Markdown renderer, mention picker, reactions, quote reply, pinned list; unit tests
 
 ## 3. M3 — Edit, delete, offline (9.3)
 
-- [ ] 3.1 T: scenario tests for Edit, Delete, Local version history, Drafts, Read chats offline, Send while offline
+- [x] 3.1 T: scenario tests for Edit, Delete, Local version history, Drafts, Read chats offline, Send while offline
 - [x] 3.2 B: edit and delete endpoints and events; integration tests
 - [x] 3.3 F: per-account SQLite store, outbox, drafts, version history, offline banner; unit tests
 
 ## 4. M4 — Search (9.3)
 
-- [ ] 4.1 T: scenario tests for Vietnamese unaccented search
+- [x] 4.1 T: scenario tests for Vietnamese unaccented search
 - [x] 4.2 B: `unaccent`/`pg_trgm` indexes and `/search`; integration tests
 - [x] 4.3 F: search UI and FTS5 index; unit tests
 
 ## 5. M5 — Activity (9.2)
 
-- [ ] 5.1 T: scenario tests for Activity feed, Open the source, Activity filters, Activity read state
+- [x] 5.1 T: scenario tests for Activity feed, Open the source, Activity filters, Activity read state
 - [x] 5.2 B: activity table, creation in source transactions, endpoints, events; integration tests
 - [x] 5.3 F: Activity tab, filters, badge, navigation; unit tests
 
 ## 6. M6 — Teams and channels (9.4)
 
-- [ ] 6.1 T: scenario tests for Create a team, Team membership and roles, Standard channels, Private channels
+- [x] 6.1 T: scenario tests for Create a team, Team membership and roles, Standard channels, Private channels
 - [x] 6.2 B: teams, members, channels, visibility rules; integration tests
 - [x] 6.3 F: Teams list, dialogs, member management, channel view; unit tests
 
 ## 7. M7 — Posts, Notes, links (9.4)
 
-- [ ] 7.1 T: scenario tests for Threaded channel posts, Announcements, Lock replies, Channel Notes tab, Pinned links
+- [x] 7.1 T: scenario tests for Threaded channel posts, Announcements, Lock replies, Channel Notes tab, Pinned links
 - [x] 7.2 B: posts, replies, lock, notes, links; integration tests
 - [x] 7.3 F: Posts tab, announcement composer, Notes editor, link tabs; unit tests
 
