@@ -9,6 +9,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use vietmeet_core::v1::*;
 
 mod calls;
+mod files;
 mod meetings;
 mod posts;
 mod teams;
@@ -31,6 +32,8 @@ struct Fixture {
     meetings: HashMap<String, meetings::MeetingState>,
     calls: HashMap<String, calls::FixtureCall>,
     speed_dial: HashMap<String, Vec<String>>,
+    files: HashMap<String, files::FixtureFile>,
+    downloads: files::DownloadGrants,
     next_id: u64,
 }
 
@@ -64,6 +67,8 @@ impl Default for FakeV1Client {
             meetings: HashMap::new(),
             calls: HashMap::new(),
             speed_dial: HashMap::new(),
+            files: HashMap::new(),
+            downloads: HashMap::new(),
             next_id: 0,
         };
         for (name, email) in [
@@ -762,6 +767,7 @@ impl V1Client for FakeV1Client {
             .as_ref()
             .map(|quote| quote.author.id.clone())
             .filter(|author| room.members.contains_key(author));
+        let attachments = state.attach(&user.id, id, &request.attachments)?;
         let message_id = state.next_id();
         let activity = state.next_id;
         let room = state.room_mut(&user.id, id)?;
@@ -781,7 +787,7 @@ impl V1Client for FakeV1Client {
             mentions,
             reactions: Vec::new(),
             pinned: false,
-            attachments: Vec::new(),
+            attachments,
             announcement_headline: request
                 .announcement_headline
                 .map(|headline| headline.trim().to_owned()),
@@ -1068,6 +1074,215 @@ impl V1Client for FakeV1Client {
         Ok(())
     }
 
+    async fn begin_file_upload(&self, token: &str, request: BeginFileUpload) -> Result<FileUpload> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.user(state.signed_in(token)?)?.clone();
+        let room = state.room(&user.id, &request.conversation_id)?;
+        if request.size > 25_000_000 {
+            return Err(error(codes::PAYLOAD_TOO_LARGE));
+        }
+        let name = request.name.trim();
+        if request.size == 0
+            || name.is_empty()
+            || request.sha256.len() != 64
+            || !request.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        let existing = (room.kind == ConversationKind::Channel)
+            .then(|| {
+                state
+                    .files
+                    .iter()
+                    .find(|(_, file)| {
+                        file.conversation == request.conversation_id
+                            && file.versions.first().is_some_and(|v| {
+                                v.summary.name.to_lowercase() == name.to_lowercase()
+                            })
+                    })
+                    .map(|(id, _)| id.clone())
+            })
+            .flatten();
+        let id = existing.unwrap_or_else(|| state.next_id());
+        let file = state
+            .files
+            .entry(id.clone())
+            .or_insert_with(|| files::FixtureFile {
+                conversation: request.conversation_id,
+                versions: Vec::new(),
+            });
+        let version = file.versions.len() as u32 + 1;
+        let name = file
+            .versions
+            .first()
+            .map_or_else(|| name.to_owned(), |v| v.summary.name.clone());
+        file.versions.push(files::FixtureVersion {
+            summary: FileSummary {
+                id: id.clone(),
+                current_version: version,
+                name,
+                mime: request.mime,
+                size: request.size,
+                uploaded_by: UserRef {
+                    id: user.id,
+                    display_name: user.display_name,
+                },
+                updated_at: String::new(),
+            },
+            sha256: request.sha256.to_ascii_lowercase(),
+            body: None,
+            ready: false,
+        });
+        Ok(FileUpload {
+            upload_url: format!("fixture://upload/{id}/{version}"),
+            file_id: id,
+            version,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        })
+    }
+
+    async fn put_file(&self, token: &str, upload: &FileUpload, bytes: Vec<u8>) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        state.file(&user, &upload.file_id)?;
+        let version = state
+            .files
+            .get_mut(&upload.file_id)
+            .unwrap()
+            .versions
+            .iter_mut()
+            .find(|v| {
+                v.summary.current_version == upload.version
+                    && v.summary.uploaded_by.id == user
+                    && !v.sha256.is_empty()
+            })
+            .ok_or_else(|| error(codes::FILE_NOT_FOUND))?;
+        if version.body.is_some() {
+            return Ok(());
+        }
+        if bytes.len() as u64 > version.summary.size {
+            return Err(error(codes::PAYLOAD_TOO_LARGE));
+        }
+        if bytes.len() as u64 != version.summary.size
+            || format!("{:x}", Sha256::digest(&bytes)) != version.sha256
+        {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        version.body = Some(bytes);
+        Ok(())
+    }
+
+    async fn complete_file_upload(
+        &self,
+        token: &str,
+        file: &str,
+        version: u32,
+    ) -> Result<FileSummary> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        state.file(&user, file)?;
+        let sequence = state.next_id;
+        let target = state
+            .files
+            .get_mut(file)
+            .unwrap()
+            .versions
+            .iter_mut()
+            .find(|v| {
+                v.summary.current_version == version
+                    && v.summary.uploaded_by.id == user
+                    && !v.sha256.is_empty()
+            })
+            .ok_or_else(|| error(codes::FILE_NOT_FOUND))?;
+        if target.body.is_none() {
+            return Err(error(codes::UPLOAD_INCOMPLETE));
+        }
+        if target.ready {
+            return Ok(target.summary.clone());
+        }
+        target.ready = true;
+        target.summary.updated_at = format!("2026-01-01T00:00:00.{sequence:09}Z");
+        let summary = target.summary.clone();
+        state.next_id += 1;
+        Ok(summary)
+    }
+
+    async fn abort_file_upload(&self, token: &str, file: &str, version: u32) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        state.file(&user, file)?;
+        let target = state
+            .files
+            .get_mut(file)
+            .unwrap()
+            .versions
+            .iter_mut()
+            .find(|v| {
+                v.summary.current_version == version
+                    && v.summary.uploaded_by.id == user
+                    && !v.sha256.is_empty()
+            })
+            .ok_or_else(|| error(codes::FILE_NOT_FOUND))?;
+        if target.ready {
+            return Err(error(codes::INVALID_REQUEST));
+        }
+        target.body = None;
+        target.sha256.clear();
+        Ok(())
+    }
+
+    async fn file_download(
+        &self,
+        token: &str,
+        file: &str,
+        version: Option<u32>,
+    ) -> Result<FileDownload> {
+        let mut state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?.to_owned();
+        let target = state
+            .file(&user, file)?
+            .versions
+            .iter()
+            .rev()
+            .find(|v| v.ready && version.is_none_or(|version| version == v.summary.current_version))
+            .ok_or_else(|| error(codes::FILE_NOT_FOUND))?
+            .summary
+            .current_version;
+        let url = format!("fixture://download/{}", state.next_id());
+        state
+            .downloads
+            .insert(url.clone(), (user, file.to_owned(), target));
+        Ok(FileDownload {
+            url,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        })
+    }
+
+    async fn get_file(&self, token: &str, download: &FileDownload) -> Result<Vec<u8>> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        let (_, id, version) = state
+            .downloads
+            .get(&download.url)
+            .filter(|(owner, _, _)| owner == user)
+            .ok_or_else(|| error(codes::FILE_NOT_FOUND))?;
+        state
+            .file(user, id)?
+            .versions
+            .iter()
+            .find(|v| v.ready && v.summary.current_version == *version)
+            .and_then(|v| v.body.clone())
+            .ok_or_else(|| error(codes::FILE_NOT_FOUND))
+    }
+
+    async fn files(&self, token: &str, conversation: &str) -> Result<Vec<FileSummary>> {
+        let state = self.0.lock().unwrap();
+        let user = state.signed_in(token)?;
+        state.room(user, conversation)?;
+        Ok(state.shared_files(user, Some(conversation)))
+    }
+
     /// Substring match on folded text, newest first (the server ranks by trigram similarity first).
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults> {
         let state = self.0.lock().unwrap();
@@ -1129,6 +1344,15 @@ impl V1Client for FakeV1Client {
                 .collect();
             people.sort_by_key(|person| (person.display_name.to_lowercase(), person.id.clone()));
             results.people = people.into_iter().skip(skip).take(max).collect();
+        }
+        if wants(SearchKind::Files) {
+            results.files = state
+                .shared_files(user, query.conversation_id.as_deref())
+                .into_iter()
+                .filter(|file| folded(&file.name).contains(&q))
+                .skip(skip)
+                .take(max)
+                .collect();
         }
         Ok(results)
     }

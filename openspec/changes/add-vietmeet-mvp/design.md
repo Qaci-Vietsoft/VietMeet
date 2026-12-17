@@ -60,8 +60,8 @@ Migrations live in `apps/api-rs/migrations/`, numbered from `0003_` on, one file
 | `calls` | `id`, `meeting_code`, `caller_id`, `conversation_id`, `video`, `state` (`ringing`,`active`,`ended`), `end_reason`, `started_at`, `answered_at`, `ended_at` | M12 |
 | `call_parties` | `call_id`, `user_id`, `outcome` (`answered`,`declined`,`missed`) | M12 |
 | `speed_dial` | `user_id`, `target_id`, `position` | M12 |
-| `files` | `id`, `conversation_id`, `name`, `name_key`, `current_version`, `deleted_at` | M13 |
-| `file_versions` | `file_id`, `version`, `object_key`, `size`, `mime`, `sha256`, `uploaded_by`, `state` (`pending`,`ready`), `created_at` | M13 |
+| `files` | `id`, `conversation_id`, `name`, `name_key` | M13 |
+| `file_versions` | `file_id`, `version`, `object_key`, `size`, `mime`, `sha256`, `uploaded_by`, `state`, `expires_at`, `ready_at`, `cleanup_at` | M13 |
 | `message_attachments` | `message_id`, `file_id`, `version` | M13 |
 | `file_comments` | `id`, `file_id`, `author_id`, `body`, `created_at`, `deleted_at` | M14 |
 | `presence` | `user_id pk`, `manual_status`, `message`, `message_expires_at`, `idle`, `updated_at` | M15 |
@@ -101,6 +101,8 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 
 **Sync algorithm (desktop).** On connect: wait for `hello`; buffer socket events; `GET /conversations`; for each conversation whose `last_seq` is greater than the local cursor, page `GET /conversations/{id}/events?after=<cursor>` until empty; apply; then apply the buffer, dropping events with `seq <= cursor`. A gap (`seq > cursor + 1`) in live events triggers the same catch-up for that conversation. Then flush the outbox in FIFO order. Reconnect uses backoff 1, 2, 4 … 30 s with jitter.
 
+**Unread count (desktop).** The number of messages from other people with `seq > read_seq` that are not deleted, counted from the synced messages. Membership, edit, delete, reaction and pin events take a `seq` but are not counted, so `last_seq - read_seq` is not the unread count. The contract is unchanged.
+
 ### 3.2 M1: sign-in, directory, chats, messages
 
 | Method and path | Request | Response |
@@ -118,7 +120,7 @@ Base path `/api/v1`. JSON, UTF-8. Errors: HTTP status + `{"code": "..."}`. Commo
 | `DELETE /conversations/{id}/members/{user_id}` | — | `204`; `me` means the caller (leave) |
 | `GET /conversations/{id}/events?after=&limit=` | — | `[Event { seq, event: ConversationEvent }]` ascending |
 | `GET /conversations/{id}/messages?before=&limit=` | — | `[Message]` current state, descending by `seq` (scrollback) |
-| `POST /conversations/{id}/messages` | `SendMessage { client_id, body, reply_to_id?, thread_root_id?, mentions?, attachments?, announcement_headline? }` (M1 uses `client_id`, `body`) | `201 Message`; `200` with the stored message for a repeated `client_id`; `400 invalid_request` for empty body, body > 16 KiB, `client_id` empty or > 128 bytes or containing NUL |
+| `POST /conversations/{id}/messages` | `SendMessage { client_id, body, reply_to_id?, thread_root_id?, mentions?, attachments?, announcement_headline? }` (M1 uses `client_id`, `body`) | `201 Message`; `200` with the stored message for a repeated `client_id`; `400 invalid_request` for empty body without attachments, body > 16 KiB, `client_id` empty or > 128 bytes or containing NUL |
 | `PUT /conversations/{id}/read` | `{ seq }` | `204`; never moves `read_seq` backwards |
 
 `User { id, display_name, email, is_admin }`. `ConversationSummary { id, kind, title?, member_count, last_seq, read_seq, last_message?: MessagePreview, muted }` where `title` is null for `direct` (the client shows the other member). `Message { id, conversation_id, seq, client_id, author: UserRef, body, reply_to?: MessageQuote, thread_root_id?, mentions: [Uuid], reactions: [ReactionCount], pinned, attachments: [Attachment], announcement_headline?, replies_locked, edited_at?, deleted, created_at }`; when `deleted` is true `body` is empty and `reactions`, `attachments` and `mentions` are empty. M1 fills `reactions`, `mentions`, `attachments` with `[]` and `pinned` with `false`.
@@ -137,7 +139,7 @@ The M1 types are in `crates/vietmeet-core/src/v1.rs` (scaffolded with this chang
 
 `GET /search?q=&kind=messages|people|files&conversation_id=&limit=&before=` → `{ messages: [SearchHit { message: Message, conversation: ConversationSummary }], people: [User], files: [FileSummary] }`. Only current memberships are searched. Minimum query 2 characters after trimming. Ranking: trigram similarity then recency.
 
-Details fixed in M4: a hit is a substring match on the folded text (`lower(vm_unaccent(x))`, the same fold as the index; `vm_unaccent` also composes NFC first so decomposed input matches), ranked by `word_similarity` then `created_at` (newest first); deleted messages are never returned. `q` is trimmed and must be 2 to 200 characters without NUL, otherwise `400 invalid_request`; `%` and `_` are plain characters. `limit` defaults to 20 (max 200). `before` is the number of hits of each group to skip (hits are ranked, so there is no stable key to page by). `kind` limits the response to one group; the other groups are `[]`. `conversation_id` limits messages to that chat and people to its current members, and is `404 conversation_not_found` when the caller is not a member. `people` are users of the caller's org matched on name or email, ranked by name similarity then name. `files` is always `[]` until M13; `FileSummary` is already in `vietmeet-core`. Migration `0006_search.sql` adds `unaccent`, `pg_trgm`, `vm_unaccent(text)` and GIN trigram indexes on `chat.messages` and `users.display_name` (no files table yet, so no files index).
+Details fixed in M4: a hit is a substring match on the folded text (`lower(vm_unaccent(x))`, the same fold as the index; `vm_unaccent` also composes NFC first so decomposed input matches), ranked by `word_similarity` then `created_at` (newest first); deleted messages are never returned. `q` is trimmed and must be 2 to 200 characters without NUL, otherwise `400 invalid_request`; `%` and `_` are plain characters. `limit` defaults to 20 (max 200). `before` is the number of hits of each group to skip (hits are ranked, so there is no stable key to page by). `kind` limits the response to one group; the other groups are `[]`. `conversation_id` limits messages to that chat and people to its current members, and is `404 conversation_not_found` when the caller is not a member. `people` are users of the caller's org matched on name or email, ranked by name similarity then name. M13 fills `files` from the conversation member's shared files, using folded name search and the same paging. Migration `0006_search.sql` adds `unaccent`, `pg_trgm`, `vm_unaccent(text)` and GIN trigram indexes on `chat.messages` and `users.display_name` (no files table yet, so no files index).
 
 ### 3.6 M5: activity
 
@@ -172,11 +174,11 @@ Details fixed in M10: hand endpoints return `200 Participant`, and redundant cha
 
 LiveKit posts to the root route `/livekit/webhook` with a signed JWT from the configured issuer and its SHA-256 claim covering the raw body. Attendance intervals are keyed by device identity and LiveKit participant SID. Retries and out-of-order delivery preserve the first join and last leave for that connection. CSV has one row per user, with UTC timestamps and total minutes (up to two decimal places) from the union of the user's connection intervals. If a connection is still open, the leave cell is blank and the duration includes time up to export. The organizer and admitted or voluntarily departed co-hosts can export. Simulcast and adaptive stream remain SDK settings.
 
+The same webhooks keep the participant list current when an app is closed or loses its network without calling `leave`: once a participant has no open connection they change from `admitted` to `left` (hand lowered); a new open connection changes `left` back to `admitted`. Both send `participant_changed`. Waiting, denied and removed participants are not touched, and LiveKit's own disconnect timeout sets the delay. A LiveKit Cloud deployment must have this webhook configured.
+
 ### 3.9 M11: recording
 
-`PUT /meetings/{code}/recording { active }` → `204`, `403 recording_disabled` by policy. `recording_by` is in `MeetingDetail`, so pre-join shows it. The API clears it on the recorder's `participant_left` webhook. The desktop records locally: the composed meeting view frames (wgpu readback at ≤ 15 fps) and the mixed remote + local audio, encoded VP8/Opus into WebM.
-
-Encoder choice (M11 spike): pure-Rust crates, so Linux, Windows and macOS build with `cargo` alone (no NASM, libvpx or FFmpeg): `vp8-encoder` (MIT or Apache-2.0, with BSD-3-Clause parts from libvpx), `unsafe-libopus` (BSD-3-Clause, libopus transpiled) and `webm-muxer` (MIT or Apache-2.0); VP8 and Opus are royalty-free. 1280×720 at 10 fps. `vp8-encoder` and `webm-muxer` are young (0.1.x): pin and re-check before release. The stage (not chat or the participant list) is read back with egui's screenshot request, which also paints a minimised window. WebRTC's device audio gives the application no microphone samples, so while recording the desktop opens the microphone a second time (`libpulse-simple` loaded at run time on Linux, `cpal` on Windows and macOS); that copy has no echo cancellation.
+`PUT /meetings/{code}/recording { active }` → `204`, `403 recording_disabled` by policy. `recording_by` is in `MeetingDetail`, so pre-join shows it. The API clears it on the recorder's `participant_left` webhook. The desktop records locally: the composed meeting view frames (wgpu readback at ≤ 15 fps) and the mixed remote + local audio, encoded VP8/Opus into WebM. The encoder choice (libvpx through `vpx-encode` or a bundled FFmpeg build) is the M11 spike; it needs a licence check before release.
 
 Details fixed in M11: one recorder per meeting. Only admitted organizers and presenters may start. A second recorder gets `409 recording_active` and only the current recorder can stop through the endpoint. A missing `orgs.policies.recording_allowed` defaults to true. Start and stop are idempotent, audited, and broadcast to admitted participants. Explicit leave, removal, loss of recording role, cancellation, and the recorder's signed LiveKit leave clear the notice. The API does not receive the recording file.
 
@@ -190,11 +192,28 @@ Decline and end return `204`. The caller ends the call for everyone; an answered
 
 History uses the last call ID as the optional `before` cursor and accepts an optional `limit` (default 50, maximum 200). Its call records include caller, parties, and timestamps for deriving direction and duration. Speed dial returns `UserRef[]` in insertion order, and add/remove are idempotent. Call rooms have no lobby and are reached through call accept, outside the calendar routes.
 
-Desktop (M12 implementation): the device lists are read again every 3 s while the pre-join screen or the in-meeting device window is open (the SDK reports no device change events). The SDK cannot switch software noise suppression off on its own device track, so with "noise suppression" off the desktop captures the microphone itself, runs WebRTC audio processing with echo cancellation, gain and high-pass but without noise suppression (the reference signal is the other participants' audio) and publishes that; with it on, the SDK device track is used. A pending or running call is also checked with `GET /calls?limit=20` every 3 s and after the socket reconnects, so a missed `call_ringing` or `call_updated` does not leave a window ringing.
-
 ### 3.11 M13–M14: files
 
-M13: `POST /files { conversation_id, name, size, mime, sha256 }` → `201 { file_id, version, upload_url, expires_at }` (presigned PUT to MinIO, 15 min); `413 payload_too_large`, `422 quota_exceeded`. Same name (case-insensitive) in a channel → new version of the existing file. `POST /files/{id}/versions/{v}/complete` → `FileSummary` after the API checks the object size. The message then carries `attachments: [{ file_id, version }]`. `GET /files/{id}/download?version=` → `{ url, expires_at }`. `GET /conversations/{id}/files` → `[FileSummary { id, name, current_version, size, mime, uploaded_by, updated_at }]`. Bucket `vietmeet-files`, objects `org/<org>/file/<file>/v<n>`; `MINIO_PUBLIC_URL` is the host-reachable endpoint used to sign URLs.
+M13 endpoints (paths relative to `/api/v1`):
+
+| Request | Result |
+| --- | --- |
+| `POST /files` with `BeginFileUpload { conversation_id, name, size, mime, sha256 }` | `201 FileUpload { file_id, version, upload_url, expires_at }`. SHA-256 is hexadecimal and size is in bytes. |
+| `PUT <upload_url>` with the raw bytes | `204` after upload. The server checks the body against the declared size and SHA-256 before sending it to storage. Repeating a successful PUT is safe. |
+| `POST /files/{id}/versions/{v}/complete` | `200 FileSummary` after a successful object HEAD with the declared size. Completion is idempotent. A missing upload returns `409 upload_incomplete`. A size mismatch marks the object for deletion. |
+| `DELETE /files/{id}/versions/{v}` | `204` cancels an unfinished upload owned by the caller. |
+| `POST /conversations/{id}/messages` with `attachments: [{ file_id, version }]` | Ready versions from that conversation become message attachments. A message with attachments can have an empty body. The response and message events include name, size and MIME. |
+| `GET /files/{id}/download?version=` | `FileDownload { url, expires_at }`. Omit the version for the newest ready one. |
+| `GET <url>` | File bytes as `application/octet-stream`. |
+| `GET /conversations/{id}/files` | `[FileSummary { id, name, current_version, size, mime, uploaded_by, updated_at }]` sorted by newest shared version. Deleting the last message sharing a version removes it from the Files tab and file search. |
+
+The server returns API-relative URLs signed for the method-specific route, file version, requesting user and expiry. Send the session bearer token on both transfer requests. The API rechecks current membership on each access and only the uploader can PUT, complete or abort an upload. A missing or inaccessible file and an expired or invalid transfer signature return `404 file_not_found`. Upload and download URLs expire after at most five minutes. The API signs each upstream S3 request so it can account for every use of a URL. Compose uses the private MinIO bucket `vietmeet-files`. R2 requires an existing private Standard bucket with public access disabled and an HTTPS S3 endpoint. Object keys are `org/<org>/file/<file>/v<n>`.
+
+The per-file limit is 25,000,000 bytes before signing and after upload. Oversize uploads return `413 payload_too_large`; a rejected object is deleted before releasing its reservation. A DB transaction serializes reservations against 200,000,000 bytes per user and 5,000,000,000 bytes globally. The API reserves storage before returning an upload URL and only releases it after storage confirms deletion. The sweeper deletes unfinished objects after their URL expires, with a 60-second grace period for any PUT whose outcome is uncertain. Ready objects are swept after 30 days. The rate limit is six upload reservations per user in a rolling minute (`429 rate_limited`).
+
+Per UTC calendar month, the API charges an atomic DB counter before each object operation. The byte reservation transaction also reserves the first PUT against Class A (300,000). A retry or a first PUT in a new month must claim another slot. Cleanup refunds unused PUT slots. HEADs and GETs count against Class B (3,000,000). Single-object DELETEs are recorded separately as free operations so cleanup can continue after reaching either cap. Files tab and search read PostgreSQL. Crossing a byte or monthly operation cap returns `422 quota_exceeded`. The limits can be lowered via the `VIETMEET_R2_*` variables in the cloud test handoff or their `VIETMEET_FILES_*` equivalents in Compose.
+
+In a channel, names matched case-insensitively use the same file ID and monotonically increasing versions. Earlier ready versions can still be downloaded by version number. Chats create a new file ID on each upload.
 
 M14: `GET /files/{id}/versions`; `GET/POST /files/{id}/comments { body }` (`410 file_deleted`), each comment emits `file_comment` on the parent conversation and an Activity item for the file's uploader. Preview is client-side: PNG/JPEG with `image`, Markdown with the M2 renderer, PDF with `pdfium-render` and a bundled PDFium binary per platform (licence BSD-3; binary size noted in 9.14). Unsupported or failed preview falls back to download.
 

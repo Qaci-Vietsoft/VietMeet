@@ -175,7 +175,11 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "futures-util",
+ "hmac",
+ "http-body-util",
  "jsonwebtoken",
+ "mime",
  "reqwest",
  "serde",
  "serde_json",
@@ -183,6 +187,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "tokio",
+ "url",
  "uuid",
  "vietmeet-core",
 ]
@@ -2397,6 +2402,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -4773,6 +4779,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -6108,6 +6115,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 
@@ -6182,7 +6190,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
+ "hmac",
  "jsonwebtoken",
  "reqwest",
  "serde",

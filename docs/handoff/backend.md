@@ -1,4 +1,4 @@
-# Handoff: Backend (test wiring, M2–M12)
+# Handoff: Backend (test wiring, M2–M13)
 
 ## Done
 - Step 0 (PR #8): PR #4 scenario tests merged; compose `api-rs-prod` (dev auth off, port 18081); `scripts/dev.sh test` runs `development_mode_off` against it; `scripts/review-env.sh` + `docs/moi-truong-review.md`.
@@ -20,8 +20,10 @@
 
 - M12 adds migration 0013, call placement and decisions, persistent ring deadlines, missed-call Activity, history and speed dial. Frontend wires `V1Client::{place_call, accept_call, decline_call, end_call, calls, speed_dial, add_speed_dial, remove_speed_dial}` and `ServerEvent::{CallRinging, CallUpdated}`. The caller requests media from `accept_call` after seeing an active call. Device selection and audio processing live on the desktop. See design.md §3.10 and `v1_calls.rs`.
 
+- M13 implements storage reservations, UTC Class A/B operation limits, private MinIO and opt-in R2, signed transfer URLs, attachments, listing, and file search. Migration `0014_files.sql` and design.md §3.11 describe the contract. The client uses `begin_file_upload → put_file → complete_file_upload`, then sends the returned file/version in `SendMessage.attachments`. `file_download → get_file` handles raw bytes. `files` returns the newest shared version of each file.
+
 ## Next
-- Backend M13 is next (file send, design.md §3.11). M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
+- Frontend M13 wires attach, progress, retry, file cards and Files tabs. M14 adds comments and preview. M10 uses the root `POST /livekit/webhook` with the LiveKit signing key and the raw-body hash. Compose configures that URL automatically. Attendance reflects LiveKit media connections, and CSV totals count overlapping devices once. The desktop SDK owns adaptive stream, dynacast and simulcast configuration.
 - Frontend can wire `V1Client::{set_hand, lower_hand, send_meeting_reaction, attendance_csv}` and `ServerEvent::{ParticipantChanged, MeetingReaction}` to the in-meeting UI. Both hand methods return the updated `Participant`.
 - (older) Backend M8 (meetings, design.md §3.8). Frontend 6.3 (Teams UI) and 7.3 (Posts, Notes, links) use the M6/M7 endpoints; `sync.rs` arms for the team and note/link events are placeholders. Missed-call, file-comment and meeting items are added by M8, M12, M14 through `activity::create`. Nothing open in M2-M5; Frontend tasks 2.3 and 3.3 use these endpoints.
 
@@ -32,6 +34,13 @@
 - Local API without Compose for the API: dev Postgres (port 15432) + Compose LiveKit; set also `LIVEKIT_URL=http://127.0.0.1:17880` (M9 calls the RoomService). Meeting tests: `cargo test -p vietmeet-client --test v1_meetings --test v1_lobby -- --ignored`
 - Outside Compose: create a database in the dev Postgres, run `target/debug/api-rs` with `DATABASE_URL`, `LIVEKIT_*`, `VIETMEET_DEV_AUTH=1`, `VIETMEET_PORT=3072`, then `VIETMEET_API_URL=http://127.0.0.1:3072 cargo test -p vietmeet-client --tests -- --ignored --skip development_mode_off`
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`
+
+## M13 verification and configuration
+- PR #36 stacks on PR #33. The fake-client, MinIO round-trip, HEAD validation, and isolated caps tests pass. Independent M13 scenario tests are pending. The full Linux workspace run encounters the 11 M2–M4 desktop scenario stubs inherited from the base branch.
+- `scripts/dev.sh up && scripts/dev.sh test` runs the main MinIO flow, the HEAD/oversize check on a local MinIO object, and the caps flow against an isolated API on `API_FILES_CAPS_PORT` (18083 by default). The caps API has disposable PostgreSQL and MinIO state so counters start at zero on each run. When working beside another Compose stack, set a separate project name, port set, and `VIETMEET_API_IMAGE` tag.
+- On the cloud test stack, R2 is disabled until `VIETMEET_R2_ENABLED=1`. It needs `VIETMEET_R2_ENDPOINT` (HTTPS S3 root), `VIETMEET_R2_BUCKET`, `VIETMEET_R2_ACCESS_KEY_ID` and `VIETMEET_R2_SECRET_ACCESS_KEY`. Use the dedicated private Standard bucket and one shared accounting database for its API instances. The account-wide R2 allowance includes any other workloads on the account. Keep the bucket private and the supplied credential restricted to that bucket. Local Compose supplies the equivalents under `VIETMEET_FILES_*`.
+- For either prefix, the limit suffixes are `MAX_FILE_BYTES`, `USER_MAX_BYTES`, `GLOBAL_MAX_BYTES`, `MONTHLY_MAX_CLASS_A`, `MONTHLY_MAX_CLASS_B`, `PRESIGN_TTL_SECONDS` and `UPLOADS_PER_USER_PER_MINUTE`. The values in design.md §3.11 are the defaults and upper bounds.
+- Reservations count toward all storage quotas until the API confirms deletion, including when storage is unreachable. The sweep retries cleanup. Files remain attached to historical messages if their storage retention expires.
 
 ## Gotchas
 - The M9 base's Ubuntu/Windows CI fails on the 11 unfinished desktop M2–M4 scenarios. The M10 test agent owns meeting layout and bandwidth scenario verification.
