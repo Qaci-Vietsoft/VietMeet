@@ -1,14 +1,5 @@
 ## ADDED Requirements
 
-### Requirement: Full monitor and single-window screen sharing [Wave: MVP]
-
-The desktop client SHALL allow Hosts and Presenters to share an entire display monitor or a specific application window using `livekit::webrtc::desktop_capturer`, displaying a clear border/toolbar indicator while sharing and a one-click "Dừng chia sẻ" control.
-
-#### Scenario: Sharing a single application window
-
-- **WHEN** a presenter clicks "Chia sẻ màn hình" and selects a specific application window
-- **THEN** the client publishes a high-resolution screen-share video track to the LiveKit room and shows a floating "Đang chia sẻ" indicator with a Stop button.
-
 ### Requirement: System audio sharing and Presenter overlay modes [Wave: Beta]
 
 The desktop client SHALL support sharing system/application audio alongside screen video (where supported by OS permissions on Windows and macOS) and SHALL provide Presenter layout modes (Side-by-Side and Standout camera overlay).

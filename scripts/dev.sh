@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Local stack for VietMeet development (API, PostgreSQL, LiveKit, Redis, MinIO).
+#   scripts/dev.sh up      build and start the stack, wait until the API answers
+#   scripts/dev.sh test    run the API integration tests against the running stack
+#   scripts/dev.sh logs    follow the API logs
+#   scripts/dev.sh down    stop the stack, keep the database volume
+#   scripts/dev.sh reset   stop the stack and delete its volumes
+# Ports: API_PORT (default 18080), API_NODEV_PORT (default 18081, API with dev sign-in off), API_GATED_PORT (default 18082, API whose dev sign-in needs an invite code) and the other overrides in infra/docker-compose.yml.
+# The API runs with development sign-in enabled (VIETMEET_DEV_AUTH=1); never use this stack for real data.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+compose=(docker compose -f infra/docker-compose.yml)
+api="http://127.0.0.1:${API_PORT:-18080}"
+api_nodev="http://127.0.0.1:${API_NODEV_PORT:-18081}"
+api_gated="http://127.0.0.1:${API_GATED_PORT:-18082}"
+
+wait_url() {
+  echo "Đang chờ API tại $1 ..."
+  for _ in $(seq 120); do
+    if curl -fs "$1/healthz" >/dev/null; then
+      echo "API sẵn sàng: $1"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "API không phản hồi. Xem: scripts/dev.sh logs" >&2
+  "${compose[@]}" logs --tail 50 api-rs api-rs-prod api-rs-gated >&2 || true
+  return 1
+}
+wait_api() { wait_url "$api" && wait_url "$api_nodev" && wait_url "$api_gated"; }
+
+case "${1:-}" in
+  up)
+    "${compose[@]}" up -d --build
+    wait_api
+    ;;
+  test)
+    wait_api
+    # "Development mode off" needs an API started with VIETMEET_DEV_AUTH=0 (second instance), the rest use the dev API.
+    # "gated_" tests need the instance that requires an invite code (the code is in infra/docker-compose.yml).
+    nodev_tests=(development_mode_off)
+    skip=(--skip gated_); for t in "${nodev_tests[@]}"; do skip+=(--skip "$t"); done
+    VIETMEET_API_URL="$api" cargo test --locked -p vietmeet-client --tests -- --ignored "${skip[@]}"
+    VIETMEET_API_URL="$api_gated" VIETMEET_INVITE_CODE=compose-test-invite cargo test --locked -p vietmeet-client --tests -- --ignored gated_
+    VIETMEET_API_URL="$api_nodev" cargo test --locked -p vietmeet-client --tests -- --ignored "${nodev_tests[@]}"
+    ;;
+  logs) "${compose[@]}" logs -f api-rs api-rs-prod api-rs-gated ;;
+  down) "${compose[@]}" down ;;
+  reset) "${compose[@]}" down -v ;;
+  *)
+    sed -n '2,9p' "$0" >&2
+    exit 2
+    ;;
+esac

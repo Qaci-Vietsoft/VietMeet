@@ -1,7 +1,18 @@
-mod chat_panel;
+mod activity;
+pub(crate) mod calendar;
+pub(crate) mod chat_panel;
+mod conversation;
 mod meeting;
+pub(crate) mod new_chat;
+mod people;
+pub(crate) mod posts;
 mod prejoin;
-mod start;
+mod search;
+pub(crate) mod shell;
+#[cfg(test)]
+mod shell_tests;
+mod signin;
+pub(crate) mod teams;
 
 use eframe::egui::{self, Sense, Ui, vec2};
 

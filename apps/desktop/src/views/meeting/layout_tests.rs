@@ -3,8 +3,7 @@ use eframe::egui::{self, Rect, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 
 use crate::app::{App, Screen};
-use crate::chat::ChatView;
-use crate::config::{AutoJoin, Config};
+use crate::config::Config;
 use crate::media::session::{Peer, Status, View};
 use crate::{fonts, theme};
 
@@ -19,7 +18,7 @@ const BUTTONS: [&str; 5] = [
 struct Room {
     app: Option<App>,
     view: View,
-    chat: ChatView,
+    chat_online: bool,
     show_chat: bool,
 }
 
@@ -45,10 +44,7 @@ fn room(chat_online: bool, show_chat: bool) -> Room {
             camera_available: true,
             ..Default::default()
         },
-        chat: ChatView {
-            online: chat_online,
-            ..Default::default()
-        },
+        chat_online,
         show_chat,
     }
 }
@@ -67,8 +63,7 @@ fn open(size: egui::Vec2, scale: f32, room: Room) -> Harness<'static, Room> {
                         synthetic: true,
                         fake: true,
                         name: Some("Trần Văn Bình".into()),
-                        room: None,
-                        autojoin: AutoJoin::Off,
+                        email: None,
                         mic_off: false,
                         dark: Some(false),
                     };
@@ -82,7 +77,7 @@ fn open(size: egui::Vec2, scale: f32, room: Room) -> Harness<'static, Room> {
                     return;
                 };
                 if app.screen == Screen::Meeting {
-                    app.meeting_layout(ui, &room.view, &room.chat);
+                    app.meeting_layout(ui, &room.view, room.chat_online);
                 }
             },
             room,
