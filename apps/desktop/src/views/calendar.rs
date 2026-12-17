@@ -67,12 +67,32 @@ pub struct CalendarState {
     pub copied: Option<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A fixed "now" for the tests of this thread (the calendar reads the clock only here).
+    static TEST_NOW: std::cell::Cell<Option<DateTime<Utc>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make the calendar of this thread see `at` as the current time.
+#[cfg(test)]
+pub fn set_test_now(at: Option<DateTime<Utc>>) {
+    TEST_NOW.with(|c| c.set(at));
+}
+
+fn clock() -> DateTime<Utc> {
+    #[cfg(test)]
+    if let Some(fixed) = TEST_NOW.with(std::cell::Cell::get) {
+        return fixed;
+    }
+    Utc::now()
+}
+
 fn today() -> NaiveDate {
-    Utc::now().with_timezone(&display_offset()).date_naive()
+    clock().with_timezone(&display_offset()).date_naive()
 }
 
 pub fn now() -> DateTime<FixedOffset> {
-    Utc::now().with_timezone(&display_offset())
+    clock().with_timezone(&display_offset())
 }
 
 impl Default for CalendarState {
