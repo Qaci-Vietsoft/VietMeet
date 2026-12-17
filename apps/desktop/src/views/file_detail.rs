@@ -510,6 +510,7 @@ impl App {
             "file_comment_composer",
             &mut d.draft,
             &mut self.files.comment_ime,
+            false,
         );
         submitted && !d.sending
     }
