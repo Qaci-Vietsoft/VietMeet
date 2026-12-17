@@ -26,6 +26,7 @@ struct App {
     chat_writes: Arc<tokio::sync::Mutex<()>>,
     presence: Arc<v1::PresenceState>,
     forwarder: Arc<v1::Forwarder>,
+    issuer: Arc<v1::Issuer>,
 }
 
 struct Error(StatusCode, &'static str);
@@ -76,12 +77,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|&value| (1..=300).contains(&value))
         .unwrap_or(vietmeet_core::v1::CALL_RING_SECONDS);
+    let dev_auth = env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1");
     let state = App {
         pool,
         storage,
         livekit,
         public_url: public_url.into(),
-        dev_auth: env::var("VIETMEET_DEV_AUTH").as_deref() == Ok("1"),
+        dev_auth,
         gate: Arc::new(v1::SignInGate::from_env()),
         hub: Arc::default(),
         call_ring_seconds,
@@ -89,6 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat_writes: Arc::default(),
         presence: Arc::new(v1::PresenceState::from_env()),
         forwarder: Arc::new(v1::Forwarder::from_env()),
+        issuer: Arc::new(v1::Issuer::from_env(dev_auth)),
     };
     if env::var("VIETMEET_CALL_SWEEP").as_deref() != Ok("0") {
         tokio::spawn(v1::sweep_calls(state.clone()));

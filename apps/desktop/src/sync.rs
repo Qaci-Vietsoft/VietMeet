@@ -3138,6 +3138,15 @@ mod tests {
         ) -> vietmeet_client::Result<ConversationSummary> {
             self.inner.set_muted(token, conversation, muted).await
         }
+        async fn feco_exchange(
+            &self,
+            request: vietmeet_client::v1::FecoExchange,
+        ) -> vietmeet_client::Result<vietmeet_client::v1::Session> {
+            self.inner.feco_exchange(request).await
+        }
+        async fn auth_config(&self) -> vietmeet_client::Result<vietmeet_client::v1::AuthConfig> {
+            self.inner.auth_config().await
+        }
         async fn presence_socket(
             &self,
             token: &str,

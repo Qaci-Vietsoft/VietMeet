@@ -64,6 +64,8 @@ services:
       VIETMEET_CALL_RING_SECONDS: ${VIETMEET_CALL_RING_SECONDS:-45}
       # Short timers so the presence and forwarding tests finish quickly; the forwarder fails each
       # first attempt on purpose to show the retry.
+      # F-Eco sign-in through the stub issuer (needs VIETMEET_DEV_AUTH=1; the other instances have none).
+      VIETMEET_FECO_STUB: "1"
       VIETMEET_PRESENCE_OFFLINE_SECONDS: "2"
       VIETMEET_FORWARD_NOTIFICATIONS: "1"
       VIETMEET_FECO_NOTIFY_FAIL_FIRST: "1"

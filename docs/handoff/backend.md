@@ -1,4 +1,4 @@
-# Handoff: Backend (test wiring, M2–M15)
+# Handoff: Backend (test wiring, M2–M16)
 
 ## Done
 - Step 0 (PR #8): PR #4 scenario tests merged; compose `api-rs-prod` (dev auth off, port 18081); `scripts/dev.sh test` runs `development_mode_off` against it; `scripts/review-env.sh` + `docs/moi-truong-review.md`.
@@ -38,6 +38,8 @@
 - M14 adds migration `0015_file_comments.sql`, `GET /files/{id}/versions`, `GET/POST /files/{id}/comments`, `ConversationEvent::FileComment` and the `file_comment` Activity item for the uploader. Client: `V1Client::{file_versions, file_comments, add_file_comment}`; errors `file_not_found` (404) and `file_deleted` (410). Frontend 14.3 renders preview, comments and versions; `sync.rs` ignores the new event until then. Tests: `v1_file_comments.rs`. See design.md §3.11.
 
 - M15 adds migration `0016_presence.sql`, `PUT /me/presence`, `PUT /me/idle`, `GET /presence`, `PUT /conversations/{id}/mute`, `ServerEvent::PresenceChanged` (only on sockets opened with `?presence=1`; client `V1Client::presence_socket`) and an F-Eco forwarder (stub client). Client: `V1Client::{set_presence, set_idle, presence, set_muted}` (`muted` was already in `ConversationSummary`) and `HttpV1Client::dev_notifications`. The desktop decides OS notifications locally (focus, own `dnd`, `muted`, mentions). `sync.rs` ignores `presence_changed` until task 15.3. Compose `api-rs` runs with a 2 s offline grace, forwarding on and the first forward failing, for `v1_presence.rs`. See design.md §3.12.
+
+- M16 adds migration `0017_feco_orgs.sql`, `GET /auth/config` and `POST /auth/feco/exchange` (launch code or PKCE code → `Session`; `(org, pairwise sub)` → user). Client: `V1Client::{feco_exchange, auth_config}`. Compose `api-rs` accepts stub codes (`FecoIdentity::stub_code`, single use, dev mode only), which is how the tests and the desktop fixture sign in without F-Eco; the real issuer wire format (`VIETMEET_FECO_URL`) is an assumption, see design.md §3.13 and §6. The keychain, account folders, `f-app.toml`, URL scheme and hiding dev sign-in are frontend task 16.3.
 
 ## M13 verification and configuration
 - PR #36 stacks on PR #33. The fake-client, MinIO round-trip, HEAD validation, and isolated caps tests pass. Independent M13 scenario tests are pending. The full Linux workspace run encounters the 11 M2–M4 desktop scenario stubs inherited from the base branch.
