@@ -30,7 +30,7 @@ fn flag(name: &str) -> bool {
     var(name).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-fn default_data_dir() -> PathBuf {
+pub(crate) fn default_data_dir() -> PathBuf {
     let home = || PathBuf::from(var("HOME").unwrap_or_else(|| ".".into()));
     let base = if cfg!(target_os = "windows") {
         var("APPDATA").map(PathBuf::from).unwrap_or_else(home)

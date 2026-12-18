@@ -3,6 +3,7 @@
 //! passes to the app. Nothing here talks to the network except the loopback socket.
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,25 +18,54 @@ pub trait SessionStore: Send + Sync {
 }
 
 /// Windows Credential Manager, macOS Keychain, or the Secret Service on Linux.
+///
+/// One entry per app instance: the entry name is derived from the data directory, so two
+/// windows started with different `VIETMEET_DATA_DIR` keep separate sessions. The default data
+/// directory keeps the original entry name (`session`), so an existing single-instance sign-in
+/// still resumes. An old `session` entry is never used by an instance with another data dir.
 pub struct KeyringStore {
     service: String,
+    user: String,
+}
+
+/// Entry name for a data directory: `session` for the default directory, otherwise
+/// `session-<first 8 bytes of SHA-256 of the directory path, in hex>`.
+pub fn session_entry_name(data_dir: &Path, default_dir: &Path) -> String {
+    let data = normalize(data_dir);
+    if data == normalize(default_dir) {
+        return "session".into();
+    }
+    let digest = Sha256::digest(data.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("session-{hex}")
+}
+
+/// Canonical form when the directory exists, otherwise the absolute path with a trailing
+/// separator dropped.
+fn normalize(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    abs.components().collect()
 }
 
 impl KeyringStore {
-    pub fn new() -> Self {
+    pub fn new(data_dir: &Path) -> Self {
         Self {
             service: "vietmeet".into(),
+            user: session_entry_name(data_dir, &crate::config::default_data_dir()),
         }
     }
 
     fn entry(&self) -> Result<keyring::Entry, keyring::Error> {
-        keyring::Entry::new(&self.service, "session")
-    }
-}
-
-impl Default for KeyringStore {
-    fn default() -> Self {
-        Self::new()
+        keyring::Entry::new(&self.service, &self.user)
     }
 }
 
@@ -328,6 +358,45 @@ pub fn launch_code<I: IntoIterator<Item = String>>(args: I, env: Option<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_data_dir_keeps_the_original_entry_name() {
+        let default = Path::new("/nonexistent/share/vietmeet");
+        assert_eq!(session_entry_name(default, default), "session");
+        assert_eq!(
+            session_entry_name(Path::new("/nonexistent/share/vietmeet/"), default),
+            "session"
+        );
+    }
+
+    #[test]
+    fn different_data_dirs_get_different_entry_names() {
+        let default = Path::new("/nonexistent/share/vietmeet");
+        let a = session_entry_name(Path::new("/nonexistent/a"), default);
+        let b = session_entry_name(Path::new("/nonexistent/b"), default);
+        assert_ne!(a, b);
+        assert_ne!(a, "session");
+        assert!(a.starts_with("session-") && a.len() == "session-".len() + 16);
+        assert_eq!(a, session_entry_name(Path::new("/nonexistent/a/"), default));
+    }
+
+    #[test]
+    fn symlinked_data_dirs_share_one_entry() {
+        let base = std::env::temp_dir().join(format!("vm-keying-{}", uuid::Uuid::new_v4()));
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        {
+            let link = base.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let default = Path::new("/nonexistent/share/vietmeet");
+            assert_eq!(
+                session_entry_name(&real, default),
+                session_entry_name(&link, default)
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn base64url_matches_the_rfc_vectors() {
