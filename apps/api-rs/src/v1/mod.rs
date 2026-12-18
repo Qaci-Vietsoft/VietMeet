@@ -1,10 +1,15 @@
 mod activity;
+mod admin;
 mod chat;
 mod edit;
+mod feco;
+mod files;
 mod gate;
 mod identity;
 mod meetings;
+mod notifications;
 mod posts;
+mod presence;
 mod rich;
 mod search;
 mod socket;
@@ -36,16 +41,30 @@ const VERSION_CONFLICT: Error = Error(StatusCode::CONFLICT, codes::VERSION_CONFL
 const RATE_LIMITED: Error = Error(StatusCode::TOO_MANY_REQUESTS, codes::RATE_LIMITED);
 const LIMIT_REACHED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, codes::LIMIT_REACHED);
 
+pub(super) use feco::Issuer;
+pub(super) use files::{Storage, sweep as sweep_files};
 pub(super) use gate::SignInGate;
 pub(super) use meetings::attendance::webhook as livekit_webhook;
+pub(super) use meetings::calls::sweep as sweep_calls;
 pub(super) use meetings::engagement::ReactionLimit;
+pub(super) use notifications::{Forwarder, sweep as sweep_notifications};
+pub(super) use presence::{PresenceState, sweep as sweep_presence};
 pub(super) use socket::LocalHub;
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/auth/dev", post(identity::dev_sign_in))
+        .route("/auth/config", get(feco::config))
+        .route("/auth/feco/exchange", post(feco::exchange))
         .route("/auth/logout", post(identity::logout))
         .route("/me", get(identity::me))
+        .route("/me/presence", put(presence::put))
+        .route("/me/idle", put(presence::idle))
+        .route("/presence", get(presence::get))
+        .route("/admin/policies", get(admin::get).put(admin::put))
+        .route("/webhooks/feco", post(admin::webhook))
+        .route("/dev/notifications", get(notifications::dev_list))
+        .route("/conversations/{id}/mute", put(chat::mute))
         .route("/users", get(identity::users))
         .route("/users/{id}", get(identity::user))
         .route("/conversations", get(chat::list).post(chat::create))
@@ -68,6 +87,18 @@ pub(super) fn routes() -> Router<App> {
         )
         .route("/messages/{id}", patch(edit::patch).delete(edit::delete))
         .route("/messages/{id}/pin", put(rich::pin).delete(rich::unpin))
+        .route("/files", post(files::begin))
+        .route("/files/{id}/versions/{v}/upload", put(files::upload))
+        .route("/files/{id}/versions/{v}/complete", post(files::complete))
+        .route("/files/{id}/versions/{v}", delete(files::abort))
+        .route("/files/{id}/download", get(files::download))
+        .route("/files/{id}/versions", get(files::versions))
+        .route(
+            "/files/{id}/comments",
+            get(files::comments).post(files::add_comment),
+        )
+        .route("/files/{id}/versions/{v}/content", get(files::content))
+        .route("/conversations/{id}/files", get(files::list))
         .route("/search", get(search::search))
         .route("/activity", get(activity::list))
         .route("/activity/unread-count", get(activity::unread_count))
@@ -138,6 +169,19 @@ pub(super) fn routes() -> Router<App> {
         .route(
             "/meetings/{code}/attendance.csv",
             get(meetings::attendance::export),
+        )
+        .route("/meetings/{code}/recording", put(meetings::recording::set))
+        .route(
+            "/calls",
+            get(meetings::calls::history).post(meetings::calls::place),
+        )
+        .route("/calls/{id}/accept", post(meetings::calls::accept))
+        .route("/calls/{id}/decline", post(meetings::calls::decline))
+        .route("/calls/{id}/end", post(meetings::calls::end))
+        .route("/speed-dial", get(meetings::calls::speed_dial))
+        .route(
+            "/speed-dial/{user_id}",
+            put(meetings::calls::add_speed_dial).delete(meetings::calls::remove_speed_dial),
         )
         .route("/ws", get(socket::upgrade))
 }

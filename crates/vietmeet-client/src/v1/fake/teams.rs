@@ -227,6 +227,7 @@ impl Fixture {
                 pins: Vec::new(),
                 note: None,
                 links: Vec::new(),
+                muted: Default::default(),
                 activity,
             },
         );

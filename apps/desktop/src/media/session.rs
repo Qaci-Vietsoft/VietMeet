@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use livekit::{
-    PlatformAudio, RecordingDeviceId, Room, RoomEvent, RoomOptions,
+    PlatformAudio, PlayoutDeviceId, RecordingDeviceId, Room, RoomEvent, RoomOptions,
     options::TrackPublishOptions,
     participant::Participant,
     track::{LocalAudioTrack, LocalTrack, LocalVideoTrack, RemoteTrack, TrackSource},
@@ -18,6 +18,7 @@ use livekit::{
         audio_frame::AudioFrame,
         audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
         audio_stream::native::NativeAudioStream,
+        native::apm::AudioProcessingModule,
         video_frame::VideoBuffer,
         video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
         video_stream::native::NativeVideoStream,
@@ -25,8 +26,12 @@ use livekit::{
 };
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 
+use crate::recording::AudioBus;
+
 use super::{
-    FrameSlot, i420_to_frame,
+    FrameSlot,
+    audio_io::{Capture, RATE},
+    i420_to_frame,
     screen::{ScreenCapture, ShareTarget},
     video::{CameraChoice, VideoCapture},
 };
@@ -49,6 +54,8 @@ pub enum Quality {
     Good,
     /// Video may pause to keep audio.
     Poor,
+    /// Nothing gets through; LiveKit keeps trying.
+    Lost,
 }
 
 #[derive(Clone, PartialEq)]
@@ -83,6 +90,8 @@ pub struct View {
     /// The server took away the right to share the screen (role changed).
     pub share_denied: bool,
     pub quality: Quality,
+    /// My microphone is cleaned of background noise.
+    pub noise_suppression: bool,
     pub notice: Option<String>,
 }
 
@@ -92,6 +101,9 @@ pub enum Audio {
     Platform {
         audio: PlatformAudio,
         microphone: Option<RecordingDeviceId>,
+        /// The same microphone, as our own capture opens it.
+        microphone_name: Option<String>,
+        speaker: Option<PlayoutDeviceId>,
     },
     None,
 }
@@ -103,6 +115,10 @@ pub struct Setup {
     pub cam_on: bool,
     pub camera: Option<CameraChoice>,
     pub audio: Audio,
+    /// Off, the meeting captures the microphone itself to leave the noise in.
+    pub noise_suppression: bool,
+    /// Gets the meeting's audio while a recording runs.
+    pub bus: Arc<AudioBus>,
 }
 
 pub enum Command {
@@ -110,6 +126,11 @@ pub enum Command {
     Camera(bool),
     Share(ShareTarget),
     StopShare,
+    /// Change devices without leaving the meeting.
+    SelectMicrophone(RecordingDeviceId, Option<String>),
+    SelectSpeaker(PlayoutDeviceId),
+    SelectCamera(CameraChoice),
+    NoiseSuppression(bool),
     Leave,
 }
 
@@ -126,6 +147,7 @@ impl Session {
         let view = Arc::new(Mutex::new(View {
             mic_on: setup.mic_on,
             cam_on: setup.cam_on,
+            noise_suppression: setup.noise_suppression,
             ..Default::default()
         }));
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -176,7 +198,95 @@ struct Local {
     cam_on: bool,
     mic_published: bool,
     audio: Audio,
+    bus: Arc<AudioBus>,
+    noise_suppression: bool,
+    own_mic: Option<OwnMic>,
     _tone: Option<Task>,
+}
+
+/// The audio processing module is used by one capture thread only.
+struct Processor(AudioProcessingModule);
+
+// SAFETY: WebRTC's audio processing module may be moved to and used from another thread, and
+// this value has a single owner.
+unsafe impl Send for Processor {}
+
+impl Processor {
+    /// Echo cancellation and gain as usual, without noise suppression.
+    fn without_noise_suppression() -> Self {
+        Self(AudioProcessingModule::new(true, true, true, false))
+    }
+
+    fn process(&mut self, played: &mut [i16], captured: &mut [i16]) {
+        let rate = RATE as i32;
+        let result = self
+            .0
+            .process_reverse_stream(played, rate, 1)
+            // Rough time from the speaker back into the microphone.
+            .and_then(|()| self.0.set_stream_delay_ms(100))
+            .and_then(|()| self.0.process_stream(captured, rate, 1));
+        if let Err(e) = result {
+            log::debug!("audio processing failed: {e}");
+        }
+    }
+}
+
+/// My own microphone capture, used while noise suppression is off.
+struct OwnMic {
+    _capture: Capture,
+    _forward: Task,
+    bus: Arc<AudioBus>,
+}
+
+impl Drop for OwnMic {
+    fn drop(&mut self) {
+        self.bus.own_capture.store(false, Ordering::Relaxed);
+        self.bus.keep_far_end(false);
+    }
+}
+
+fn open_own_mic(
+    device: Option<String>,
+    bus: Arc<AudioBus>,
+) -> Result<(NativeAudioSource, OwnMic), String> {
+    let source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 100);
+    let (frames, mut queue) = mpsc::channel::<Vec<i16>>(16);
+    let mut processor = Processor::without_noise_suppression();
+    let meeting = bus.clone();
+    bus.keep_far_end(true);
+    let capture = Capture::start(device, move |frame| {
+        let mut captured = frame.to_vec();
+        let mut played = meeting.far_end(captured.len());
+        processor.process(&mut played, &mut captured);
+        meeting.mic(&captured);
+        // A stalled sender drops sound instead of delaying it.
+        let _ = frames.try_send(captured);
+    })
+    .inspect_err(|_| bus.keep_far_end(false))?;
+    bus.own_capture.store(true, Ordering::Relaxed);
+    let target = source.clone();
+    let forward = Task(tokio::spawn(async move {
+        while let Some(data) = queue.recv().await {
+            let samples = data.len() as u32;
+            let frame = AudioFrame {
+                data: data.into(),
+                sample_rate: RATE,
+                num_channels: 1,
+                samples_per_channel: samples,
+            };
+            if target.capture_frame(&frame).await.is_err() {
+                break;
+            }
+        }
+    }));
+    Ok((
+        source,
+        OwnMic {
+            _capture: capture,
+            _forward: forward,
+            bus,
+        },
+    ))
 }
 
 fn options(source: TrackSource) -> TrackPublishOptions {
@@ -201,17 +311,41 @@ fn screen_allowed(can_publish: bool, sources: &[i32]) -> bool {
 async fn publish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
     let source = match &local.audio {
         Audio::None => return Ok(()),
-        Audio::Platform { audio, microphone } => {
+        Audio::Platform {
+            audio,
+            microphone,
+            microphone_name,
+            speaker,
+        } => {
             if let Some(id) = microphone
                 && let Err(e) = audio.set_recording_device(id)
             {
                 log::warn!("could not select the microphone: {e}");
             }
-            audio.rtc_source()
+            if let Some(id) = speaker
+                && let Err(e) = audio.set_playout_device(id)
+            {
+                log::warn!("could not select the speaker: {e}");
+            }
+            let own = (!local.noise_suppression)
+                .then(|| open_own_mic(microphone_name.clone(), local.bus.clone()))
+                .and_then(|own| {
+                    own.map_err(|e| log::warn!("could not capture the microphone: {e}"))
+                        .ok()
+                });
+            match own {
+                Some((native, own)) => {
+                    local.own_mic = Some(own);
+                    RtcAudioSource::Native(native)
+                }
+                // Better with noise suppression than without a microphone.
+                None => audio.rtc_source(),
+            }
         }
         Audio::Synthetic(seed) => {
             let native = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 100);
-            local._tone = Some(Task(tokio::spawn(tone(native.clone(), *seed))));
+            let bus = local.bus.clone();
+            local._tone = Some(Task(tokio::spawn(tone(native.clone(), *seed, bus))));
             RtcAudioSource::Native(native)
         }
     };
@@ -225,6 +359,27 @@ async fn publish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     local.mic_published = true;
     Ok(())
+}
+
+async fn unpublish(room: &Room, source: TrackSource) {
+    for publication in room.local_participant().track_publications().values() {
+        if publication.source() == source
+            && let Err(e) = room
+                .local_participant()
+                .unpublish_track(&publication.sid())
+                .await
+        {
+            log::warn!("could not unpublish a track: {e}");
+        }
+    }
+}
+
+/// Publish the microphone again, for a changed device or processing.
+async fn republish_mic(room: &Room, local: &mut Local) -> Result<(), String> {
+    unpublish(room, TrackSource::Microphone).await;
+    local.own_mic = None;
+    local.mic_published = false;
+    publish_mic(room, local).await
 }
 
 async fn publish_camera(room: &Room, local: &mut Local) -> Result<(), String> {
@@ -270,16 +425,7 @@ async fn stop_share(room: &Room, local: &mut Local) {
     if local.screen.take().is_none() {
         return;
     }
-    for publication in room.local_participant().track_publications().values() {
-        if publication.source() == TrackSource::Screenshare
-            && let Err(e) = room
-                .local_participant()
-                .unpublish_track(&publication.sid())
-                .await
-        {
-            log::warn!("could not unpublish the screen: {e}");
-        }
-    }
+    unpublish(room, TrackSource::Screenshare).await;
 }
 
 async fn start_share(
@@ -308,7 +454,7 @@ async fn start_share(
     Ok(())
 }
 
-async fn tone(source: NativeAudioSource, seed: u32) {
+async fn tone(source: NativeAudioSource, seed: u32, bus: Arc<AudioBus>) {
     let step = std::f32::consts::TAU * (330.0 + 110.0 * (seed % 6) as f32) / 48_000.0;
     let mut phase = 0.0f32;
     let mut interval = tokio::time::interval(Duration::from_millis(10));
@@ -320,6 +466,7 @@ async fn tone(source: NativeAudioSource, seed: u32) {
                 (phase.sin() * 3000.0) as i16
             })
             .collect();
+        bus.mic(&samples);
         let frame = AudioFrame {
             data: samples.into(),
             sample_rate: 48_000,
@@ -364,18 +511,24 @@ fn video_reader(
     }))
 }
 
-/// Without a playout device nothing consumes remote audio; measure it so that a
-/// test run can tell that sound actually arrives.
-fn audio_meter(track: livekit::webrtc::audio_track::RtcAudioTrack, from: String) -> Task {
+/// Takes a remote participant's audio: for the recording, and (without a playout device, when
+/// nothing else consumes it) to say in the log that sound actually arrives.
+fn audio_reader(
+    track: livekit::webrtc::audio_track::RtcAudioTrack,
+    from: String,
+    bus: Arc<AudioBus>,
+    log_sound: bool,
+) -> Task {
     Task(tokio::spawn(async move {
         let mut stream = NativeAudioStream::new(track, 48_000, 1);
+        let mut heard = !log_sound;
         while let Some(frame) = stream.next().await {
-            if frame.data.iter().any(|s| s.unsigned_abs() > 500) {
+            if !heard && frame.data.iter().any(|s| s.unsigned_abs() > 500) {
                 log::info!("audio from {from}: receiving sound");
-                break;
+                heard = true;
             }
+            bus.remote(&from, &frame.data);
         }
-        while stream.next().await.is_some() {}
     }))
 }
 
@@ -501,6 +654,7 @@ async fn run(
         return;
     }
 
+    setup.bus.mic_open.store(setup.mic_on, Ordering::Relaxed);
     let mut local = Local {
         capture: setup
             .camera
@@ -514,6 +668,9 @@ async fn run(
         cam_on: setup.cam_on,
         mic_published: false,
         audio: setup.audio,
+        bus: setup.bus,
+        noise_suppression: setup.noise_suppression,
+        own_mic: None,
         _tone: None,
     };
     if let Err(e) = publish_mic(&room, &mut local).await {
@@ -546,7 +703,11 @@ async fn run(
                     break;
                 }
                 Some(RoomEvent::Reconnecting) => set_status(&view, Status::Reconnecting),
-                Some(RoomEvent::Reconnected) => set_status(&view, Status::Connected),
+                Some(RoomEvent::Reconnected) => {
+                    let mut view = view.lock().unwrap();
+                    view.status = Status::Connected;
+                    view.quality = Quality::Good;
+                }
                 Some(RoomEvent::TrackSubscribed { track, participant, .. }) => {
                     let from = display_name(participant.name(), participant.identity().as_str());
                     match track {
@@ -556,9 +717,11 @@ async fn run(
                             slots.insert(video.sid().as_str().to_owned(), (slot, reader));
                         }
                         RemoteTrack::Audio(audio) => {
-                            if matches!(local.audio, Audio::Synthetic(_)) {
-                                meters.insert(audio.sid().as_str().to_owned(), audio_meter(audio.rtc_track(), from));
-                            }
+                            let synthetic = matches!(local.audio, Audio::Synthetic(_));
+                            meters.insert(
+                                audio.sid().as_str().to_owned(),
+                                audio_reader(audio.rtc_track(), from, local.bus.clone(), synthetic),
+                            );
                         }
                     }
                 }
@@ -572,7 +735,8 @@ async fn run(
                     if matches!(participant, Participant::Local(_)) {
                         use livekit::prelude::ConnectionQuality;
                         view.lock().unwrap().quality = match quality {
-                            ConnectionQuality::Poor | ConnectionQuality::Lost => Quality::Poor,
+                            ConnectionQuality::Poor => Quality::Poor,
+                            ConnectionQuality::Lost => Quality::Lost,
                             _ => Quality::Good,
                         };
                     }
@@ -599,6 +763,7 @@ async fn run(
                 None | Some(Command::Leave) => break,
                 Some(Command::Mic(on)) => {
                     local.mic_on = on;
+                    local.bus.mic_open.store(on, Ordering::Relaxed);
                     set_muted(&room, TrackSource::Microphone, !on);
                 }
                 Some(Command::Camera(on)) => {
@@ -628,6 +793,57 @@ async fn run(
                     }
                 }
                 Some(Command::StopShare) => stop_share(&room, &mut local).await,
+                Some(Command::SelectMicrophone(id, name)) => {
+                    if let Audio::Platform { audio, microphone, microphone_name, .. } =
+                        &mut local.audio
+                    {
+                        *microphone = Some(id.clone());
+                        *microphone_name = name;
+                        if local.own_mic.is_none() {
+                            if let Err(e) = audio.switch_recording_device(&id) {
+                                log::warn!("could not switch the microphone: {e}");
+                                notice(&view, "Không đổi được mic.");
+                            }
+                        } else if let Err(e) = republish_mic(&room, &mut local).await {
+                            log::warn!("could not switch the microphone: {e}");
+                            notice(&view, "Không đổi được mic.");
+                        }
+                    }
+                }
+                Some(Command::SelectSpeaker(id)) => {
+                    if let Audio::Platform { audio, speaker, .. } = &mut local.audio {
+                        *speaker = Some(id.clone());
+                        if let Err(e) = audio.switch_playout_device(&id) {
+                            log::warn!("could not switch the speaker: {e}");
+                            notice(&view, "Không đổi được loa.");
+                        }
+                    }
+                }
+                Some(Command::SelectCamera(choice)) => {
+                    local.setup_camera = Some(choice.clone());
+                    if local.cam_on {
+                        // Release the old camera before the new one opens.
+                        local.capture = None;
+                        let capture = VideoCapture::start(choice, repaint.clone());
+                        capture.publish_to(local.camera_source.clone());
+                        local.capture = Some(capture);
+                        if let Err(e) = publish_camera(&room, &mut local).await {
+                            log::warn!("could not publish the camera: {e}");
+                            notice(&view, "Không gửi được hình từ camera.");
+                        }
+                    }
+                }
+                Some(Command::NoiseSuppression(on)) => {
+                    local.noise_suppression = on;
+                    view.lock().unwrap().noise_suppression = on;
+                    // Only the real microphone depends on it.
+                    if matches!(local.audio, Audio::Platform { .. })
+                        && let Err(e) = republish_mic(&room, &mut local).await
+                    {
+                        log::warn!("could not republish the microphone: {e}");
+                        notice(&view, "Không gửi được âm thanh từ mic.");
+                    }
+                }
             },
             _ = tick.tick() => {
                 if local.screen.as_ref().is_some_and(ScreenCapture::ended) {
@@ -667,4 +883,32 @@ async fn run(
         view.status = if lost { Status::Failed } else { Status::Closed };
     }
     log::info!("left the room; capture devices released");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processing_without_noise_suppression_takes_ten_millisecond_frames() {
+        let mut processor = Processor::without_noise_suppression();
+        let mut played = vec![0i16; 480];
+        let mut captured: Vec<i16> = (0..480).map(|i| (i % 100) as i16 * 200).collect();
+        for _ in 0..10 {
+            processor.process(&mut played, &mut captured);
+        }
+        assert_eq!(captured.len(), 480);
+    }
+
+    #[test]
+    fn the_echo_reference_holds_the_others_and_not_myself() {
+        let bus = AudioBus::default();
+        assert_eq!(bus.far_end(2), [0, 0]);
+        bus.keep_far_end(true);
+        bus.mic(&[7, 7]);
+        bus.remote("a", &[1, 2]);
+        bus.remote("b", &[10, 20]);
+        assert_eq!(bus.far_end(2), [11, 22]);
+        bus.keep_far_end(false);
+    }
 }

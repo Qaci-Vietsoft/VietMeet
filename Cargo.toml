@@ -13,3 +13,14 @@ vietmeet-client = { path = "crates/vietmeet-client" }
 
 [profile.dev]
 debug = 0
+
+# The recorder encodes video and audio while the meeting runs; unoptimised, VP8 takes
+# several times longer than a frame lasts.
+[profile.dev.package.vp8-encoder]
+opt-level = 3
+
+[profile.dev.package.vp8-decoder]
+opt-level = 3
+
+[profile.dev.package.unsafe-libopus]
+opt-level = 3

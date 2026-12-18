@@ -3,6 +3,53 @@
 use serde_json::{Value, json};
 use vietmeet_core::v1::*;
 
+#[test]
+fn file_transfer_json() {
+    let input: BeginFileUpload = serde_json::from_value(json!({
+        "conversation_id": "room", "name": "Báo cáo.pdf", "size": 10,
+        "mime": "application/pdf", "sha256": "abcdef"
+    }))
+    .unwrap();
+    assert_eq!(input.name, "Báo cáo.pdf");
+    let upload = FileUpload {
+        file_id: "file".into(),
+        version: 2,
+        upload_url: "/api/v1/files/file/versions/2/upload?expires=1&signature=sig".into(),
+        expires_at: "2026-01-01T00:00:00Z".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(upload).unwrap(),
+        json!({
+            "file_id": "file", "version": 2,
+            "upload_url": "/api/v1/files/file/versions/2/upload?expires=1&signature=sig",
+            "expires_at": "2026-01-01T00:00:00Z"
+        })
+    );
+    let download = FileDownload {
+        url: "/api/v1/files/file/versions/2/content".into(),
+        expires_at: "2026-01-01T00:00:00Z".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(download).unwrap(),
+        json!({
+            "url": "/api/v1/files/file/versions/2/content", "expires_at": "2026-01-01T00:00:00Z"
+        })
+    );
+    let mut send = SendMessage::new("client-id", "");
+    assert!(!send.is_valid());
+    send.attachments.push(AttachmentRef {
+        file_id: "file".into(),
+        version: 2,
+    });
+    assert!(send.is_valid());
+    assert_eq!(
+        serde_json::to_value(send).unwrap(),
+        json!({
+            "client_id": "client-id", "body": "", "attachments": [{"file_id": "file", "version": 2}]
+        })
+    );
+}
+
 fn user() -> User {
     User {
         id: "6f1c3c1e-0000-4000-8000-000000000001".into(),
@@ -475,6 +522,55 @@ fn posts_notes_and_links() {
         json!({"kind": "links_changed"}),
     );
     assert_wire(
+        &ConversationEvent::FileComment {
+            file_id: "f1".into(),
+            comment: Box::new(FileComment {
+                id: "c1".into(),
+                file_id: "f1".into(),
+                author: UserRef {
+                    id: "u1".into(),
+                    display_name: "Hà".into(),
+                },
+                body: "Looks good".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }),
+        },
+        json!({"kind": "file_comment", "file_id": "f1", "comment": {
+            "id": "c1", "file_id": "f1",
+            "author": {"id": "u1", "display_name": "Hà"},
+            "body": "Looks good", "created_at": "2026-01-01T00:00:00Z"}}),
+    );
+    assert_eq!(
+        AddFileComment {
+            body: "  hi ".into()
+        }
+        .cleaned(),
+        Some("hi")
+    );
+    assert_eq!(AddFileComment { body: "  ".into() }.cleaned(), None);
+    assert_eq!(
+        AddFileComment {
+            body: "x".repeat(MAX_BODY_BYTES + 1)
+        }
+        .cleaned(),
+        None
+    );
+    assert_wire(
+        &FileVersionInfo {
+            version: 2,
+            size: 10,
+            mime: "application/pdf".into(),
+            uploaded_by: UserRef {
+                id: "u1".into(),
+                display_name: "Hà".into(),
+            },
+            created_at: "2026-01-01T00:00:00Z".into(),
+        },
+        json!({"version": 2, "size": 10, "mime": "application/pdf",
+            "uploaded_by": {"id": "u1", "display_name": "Hà"},
+            "created_at": "2026-01-01T00:00:00Z"}),
+    );
+    assert_wire(
         &LockReplies {
             replies_locked: false,
         },
@@ -636,5 +732,118 @@ fn in_meeting_wire_shapes() {
             emoji: "❤️".into(),
         },
         json!({"type": "meeting_reaction", "code": "meeting", "participant_id": "person", "emoji": "❤️"}),
+    );
+}
+
+#[test]
+fn recording_wire_shapes() {
+    assert_wire(&SetRecording { active: true }, json!({"active": true}));
+    assert_wire(
+        &ServerEvent::RecordingChanged {
+            code: "room".into(),
+            by: None,
+        },
+        json!({"type": "recording_changed", "code": "room", "by": null}),
+    );
+}
+
+#[test]
+fn calling_wire_shapes() {
+    assert_wire(
+        &PlaceCall {
+            user_ids: Some(vec!["user-id".into()]),
+            conversation_id: None,
+            video: true,
+        },
+        json!({"user_ids": ["user-id"], "video": true}),
+    );
+    let call = Call {
+        id: "call-id".into(),
+        meeting_code: "room".into(),
+        caller: author(),
+        parties: vec![CallParty {
+            user: UserRef {
+                id: "user-id".into(),
+                display_name: "Linh".into(),
+            },
+            outcome: None,
+            left_at: None,
+        }],
+        video: true,
+        state: CallState::Ringing,
+        end_reason: None,
+        started_at: "2026-12-17T09:00:00Z".into(),
+        answered_at: None,
+        ended_at: None,
+    };
+    let view = json!({
+        "id": "call-id", "meeting_code": "room", "caller": author(),
+        "parties": [{"user": {"id": "user-id", "display_name": "Linh"}, "outcome": null}],
+        "video": true, "state": "ringing", "end_reason": null,
+        "started_at": "2026-12-17T09:00:00Z", "answered_at": null, "ended_at": null,
+    });
+    assert_wire(
+        &ServerEvent::CallRinging { call: call.clone() },
+        json!({"type": "call_ringing", "call": view}),
+    );
+    assert_wire(
+        &ServerEvent::CallUpdated { call },
+        json!({"type": "call_updated", "call": view}),
+    );
+}
+
+#[test]
+fn presence_wire_shapes() {
+    assert_wire(
+        &ServerEvent::PresenceChanged {
+            user_id: "u1".into(),
+            presence: Presence {
+                status: PresenceStatus::Dnd,
+                message: Some("Đang họp".into()),
+                message_expires_at: Some("2099-01-01T00:00:00Z".into()),
+            },
+        },
+        json!({"type": "presence_changed", "user_id": "u1", "presence": {
+            "status": "dnd", "message": "Đang họp", "message_expires_at": "2099-01-01T00:00:00Z"}}),
+    );
+    assert_wire(
+        &Presence {
+            status: PresenceStatus::Offline,
+            message: None,
+            message_expires_at: None,
+        },
+        json!({"status": "offline"}),
+    );
+    assert_wire(
+        &SetPresence {
+            status: None,
+            message: None,
+            message_expires_at: None,
+        },
+        json!({"status": null, "message": null, "message_expires_at": null}),
+    );
+    assert_wire(&SetIdle { idle: true }, json!({"idle": true}));
+    assert_wire(&SetMuted { muted: false }, json!({"muted": false}));
+    let ok = |status, message: Option<&str>, expires: Option<&str>| SetPresence {
+        status,
+        message: message.map(Into::into),
+        message_expires_at: expires.map(Into::into),
+    };
+    assert_eq!(ok(None, Some("  hi "), None).cleaned(), Some(Some("hi")));
+    assert_eq!(ok(None, Some("  "), None).cleaned(), Some(None));
+    assert_eq!(ok(None, None, Some("2099-01-01T00:00:00Z")).cleaned(), None);
+    assert_eq!(
+        ok(Some(PresenceStatus::Offline), None, None).cleaned(),
+        None
+    );
+    assert_eq!(
+        ok(None, Some(&"x".repeat(MAX_STATUS_MESSAGE_CHARS)), None)
+            .cleaned()
+            .map(|message| message.map(str::len)),
+        Some(Some(MAX_STATUS_MESSAGE_CHARS))
+    );
+    assert_eq!(
+        ok(None, Some(&"x".repeat(MAX_STATUS_MESSAGE_CHARS + 1)), None).cleaned(),
+        None
     );
 }

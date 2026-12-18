@@ -35,6 +35,10 @@ pub const MAX_HEADLINE_CHARS: usize = 200;
 pub const MAX_NOTE_BYTES: usize = 64 * 1024;
 /// Longest pinned link URL in bytes.
 pub const MAX_URL_BYTES: usize = 2048;
+/// Longest status message in characters (M15).
+pub const MAX_STATUS_MESSAGE_CHARS: usize = 280;
+/// Most user ids `GET /presence` answers for.
+pub const MAX_PRESENCE_IDS: usize = 200;
 /// Name of the channel every team starts with.
 pub const GENERAL_CHANNEL: &str = "Chung";
 
@@ -60,11 +64,21 @@ pub mod codes {
     pub const REPLIES_LOCKED: &str = "replies_locked";
     pub const ALREADY_EXISTS: &str = "already_exists";
     pub const VERSION_CONFLICT: &str = "version_conflict";
+    pub const FILE_NOT_FOUND: &str = "file_not_found";
+    pub const FILE_DELETED: &str = "file_deleted";
+    pub const INVALID_GRANT: &str = "invalid_grant";
+    pub const UPLOAD_INCOMPLETE: &str = "upload_incomplete";
     pub const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
     pub const LIMIT_REACHED: &str = "limit_reached";
     pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
     pub const RATE_LIMITED: &str = "rate_limited";
     pub const ROOM_NOT_FOUND: &str = "room_not_found";
+    pub const CALL_NOT_FOUND: &str = "call_not_found";
+    pub const CALL_NOT_ANSWERED: &str = "call_not_answered";
+    pub const CALL_ENDED: &str = "call_ended";
+    pub const UNAVAILABLE: &str = "unavailable";
+    pub const RECORDING_DISABLED: &str = "recording_disabled";
+    pub const RECORDING_ACTIVE: &str = "recording_active";
     pub const PARTICIPANT_NOT_FOUND: &str = "participant_not_found";
     pub const MEETING_CANCELLED: &str = "meeting_cancelled";
     pub const NOT_IN_LOBBY: &str = "not_in_lobby";
@@ -114,6 +128,129 @@ impl DevSignIn {
             && !email.chars().any(|c| c.is_whitespace() || c.is_control()))
         .then_some((name, email))
     }
+}
+
+/// Body of `POST /auth/feco/exchange` (M16): either the launch code F-Launcher passes to the app
+/// or the authorization code of the browser PKCE flow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FecoExchange {
+    LaunchCode {
+        launch_code: String,
+    },
+    AuthorizationCode {
+        code: String,
+        code_verifier: String,
+        redirect_uri: String,
+    },
+}
+
+impl FecoExchange {
+    /// Whether every field is present and of sane size (`400 invalid_request` otherwise).
+    pub fn is_valid(&self) -> bool {
+        let ok = |text: &str| !text.trim().is_empty() && text.len() <= 4096 && !text.contains('\0');
+        match self {
+            Self::LaunchCode { launch_code } => ok(launch_code),
+            Self::AuthorizationCode {
+                code,
+                code_verifier,
+                redirect_uri,
+            } => ok(code) && ok(code_verifier) && ok(redirect_uri),
+        }
+    }
+
+    /// The code the issuer validates.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::LaunchCode { launch_code } => launch_code,
+            Self::AuthorizationCode { code, .. } => code,
+        }
+    }
+}
+
+/// Who F-Eco says the user is. `sub` is pairwise: stable per user and per VietMeet, unrelated to
+/// the user's id in other apps. Development servers also accept it inside a stub code
+/// ([`FecoIdentity::stub_code`]), which is how the tests sign in without F-Eco.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FecoIdentity {
+    pub org_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_name: Option<String>,
+    pub sub: String,
+    pub name: String,
+    pub email: String,
+    #[serde(default)]
+    pub admin: bool,
+    /// Makes stub codes of the same person differ: a code works once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+}
+
+/// Prefix of launch and authorization codes the stub issuer accepts.
+pub const FECO_STUB_PREFIX: &str = "stub:";
+
+impl FecoIdentity {
+    pub fn stub_code(&self) -> String {
+        format!(
+            "{FECO_STUB_PREFIX}{}",
+            serde_json::to_string(self).expect("plain data")
+        )
+    }
+
+    pub fn from_stub_code(code: &str) -> Option<Self> {
+        serde_json::from_str(code.strip_prefix(FECO_STUB_PREFIX)?).ok()
+    }
+
+    /// The fields the API stores, when they are acceptable (`invalid_grant` otherwise).
+    pub fn checked(&self) -> Option<CheckedIdentity<'_>> {
+        let short =
+            |text: &str| !text.trim().is_empty() && text.len() <= 200 && !text.contains('\0');
+        let org_name = self
+            .org_name
+            .as_deref()
+            .map_or(self.org_id.as_str(), str::trim);
+        let sign_in = DevSignIn {
+            display_name: self.name.clone(),
+            email: self.email.clone(),
+        };
+        let (_, email) = sign_in.normalized()?;
+        let name = self.name.trim();
+        (short(&self.org_id) && short(org_name) && short(&self.sub)).then_some(CheckedIdentity {
+            org_id: &self.org_id,
+            org_name,
+            sub: &self.sub,
+            name,
+            email,
+        })
+    }
+}
+
+/// The validated parts of a [`FecoIdentity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedIdentity<'a> {
+    pub org_id: &'a str,
+    pub org_name: &'a str,
+    pub sub: &'a str,
+    pub name: &'a str,
+    pub email: String,
+}
+
+/// `GET /auth/config` (M16, no token): which sign-in methods this server offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthConfig {
+    pub dev_sign_in: bool,
+    /// Present when `POST /auth/feco/exchange` works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feco: Option<FecoConfig>,
+}
+
+/// What a client needs for the browser flow. The launch-code flow needs nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FecoConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorize_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 /// A signed-in session. `token` is sent as `Authorization: Bearer <token>`.
@@ -240,7 +377,8 @@ impl SendMessage {
         !id.trim().is_empty()
             && id.len() <= MAX_CLIENT_ID_BYTES
             && !id.contains('\0')
-            && !body.trim().is_empty()
+            && (!body.trim().is_empty() || !self.attachments.is_empty())
+            && self.attachments.len() <= MAX_FILE_ATTACHMENTS
             && body.len() <= MAX_BODY_BYTES
             && !body.contains('\0')
             && self
@@ -373,6 +511,11 @@ pub enum ConversationEvent {
     },
     /// M7: a link was pinned or removed; reload `GET /channels/{id}/links`.
     LinksChanged,
+    /// M14: someone commented on a file shared in this conversation.
+    FileComment {
+        file_id: String,
+        comment: Box<FileComment>,
+    },
 }
 
 /// Item of `GET /conversations/{id}/events`.
@@ -445,15 +588,161 @@ pub enum ServerEvent {
         code: String,
         participant: Participant,
     },
+    CallRinging {
+        call: Call,
+    },
+    CallUpdated {
+        call: Call,
+    },
+    /// The current recorder, or null when recording stops.
+    RecordingChanged {
+        code: String,
+        by: Option<UserRef>,
+    },
     /// An ephemeral reaction for the meeting's admitted participants.
     MeetingReaction {
         code: String,
         participant_id: String,
         emoji: String,
     },
+    /// A user's effective presence changed (M15); sent to every signed-in user of the same organisation.
+    PresenceChanged {
+        user_id: String,
+        presence: Presence,
+    },
     Error {
         code: String,
     },
+}
+
+/// Effective status of a user as others see it (M15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceStatus {
+    Available,
+    Busy,
+    Dnd,
+    Away,
+    Offline,
+}
+
+/// Value of `GET /presence` per user and of `presence_changed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub status: PresenceStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// RFC 3339; absent when the message does not expire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_expires_at: Option<String>,
+}
+
+/// Body of `PUT /me/presence`. It replaces the whole manual setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPresence {
+    /// `null` returns to automatic status. `offline` is not a manual status.
+    pub status: Option<PresenceStatus>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub message_expires_at: Option<String>,
+}
+
+impl SetPresence {
+    /// The message after trimming (`None` when empty), if the request is valid
+    /// (`400 invalid_request` otherwise). An expiry needs a message.
+    pub fn cleaned(&self) -> Option<Option<&str>> {
+        if self.status == Some(PresenceStatus::Offline) {
+            return None;
+        }
+        let message = self
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if let Some(message) = message
+            && (message.chars().count() > MAX_STATUS_MESSAGE_CHARS || message.contains('\0'))
+        {
+            return None;
+        }
+        (message.is_some() || self.message_expires_at.is_none()).then_some(message)
+    }
+}
+
+/// Item of `GET /dev/notifications` (development servers only): one F-Eco forward.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedNotification {
+    /// `mention`, `missed_call` or `meeting_invite`.
+    pub kind: String,
+    pub attempts: u32,
+    pub sent: bool,
+}
+
+/// Largest per-file limit an administrator can set, in MB (1 MB = 1,000,000 bytes). It is the M13 hard cap.
+pub const MAX_FILE_MB: u32 = 25;
+/// Largest organisation storage quota an administrator can set, in GB. It is the M13 global cap.
+pub const MAX_QUOTA_GB: f64 = 5.0;
+
+/// `GET/PUT /admin/policies` (M17): what an organisation administrator controls.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Policies {
+    /// Lobby of meetings created without an explicit one.
+    pub lobby_default: LobbyMode,
+    pub recording_allowed: bool,
+    /// Per-file limit, 1 to [`MAX_FILE_MB`].
+    pub max_file_mb: u32,
+    /// Total storage of the organisation, 0 to [`MAX_QUOTA_GB`].
+    pub quota_gb: f64,
+}
+
+impl Default for Policies {
+    fn default() -> Self {
+        Self {
+            lobby_default: LobbyMode::default(),
+            recording_allowed: true,
+            max_file_mb: MAX_FILE_MB,
+            quota_gb: MAX_QUOTA_GB,
+        }
+    }
+}
+
+impl Policies {
+    /// `400 invalid_request` otherwise.
+    pub fn is_valid(&self) -> bool {
+        (1..=MAX_FILE_MB).contains(&self.max_file_mb)
+            && self.quota_gb.is_finite()
+            && (0.0..=MAX_QUOTA_GB).contains(&self.quota_gb)
+    }
+
+    pub fn max_file_bytes(&self) -> i64 {
+        i64::from(self.max_file_mb) * 1_000_000
+    }
+
+    pub fn quota_bytes(&self) -> i64 {
+        (self.quota_gb * 1e9) as i64
+    }
+}
+
+/// Display name of a user F-Eco deleted (M17), shown wherever their messages appear.
+pub const DELETED_USER_NAME: &str = "Người dùng đã bị xóa";
+
+/// Answer of `POST /webhooks/feco` (M17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookAck {
+    /// The event id was handled before, so nothing changed.
+    pub duplicate: bool,
+}
+
+/// Body of `PUT /me/idle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetIdle {
+    pub idle: bool,
+}
+
+/// Body of `PUT /conversations/{id}/mute`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetMuted {
+    pub muted: bool,
 }
 
 /// `kind` of `GET /search`. Without it every group is searched.
@@ -505,6 +794,41 @@ pub struct FileSummary {
     pub mime: String,
     pub uploaded_by: UserRef,
     pub updated_at: String,
+}
+
+/// Item of `GET /files/{id}/versions` (M14), newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileVersionInfo {
+    pub version: u32,
+    pub size: u64,
+    pub mime: String,
+    pub uploaded_by: UserRef,
+    /// When the upload completed.
+    pub created_at: String,
+}
+
+/// Item of `GET /files/{id}/comments` (M14), oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileComment {
+    pub id: String,
+    pub file_id: String,
+    pub author: UserRef,
+    pub body: String,
+    pub created_at: String,
+}
+
+/// Body of `POST /files/{id}/comments` (M14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddFileComment {
+    pub body: String,
+}
+
+impl AddFileComment {
+    /// The text after trimming, if it is valid (`400 invalid_request` otherwise).
+    pub fn cleaned(&self) -> Option<&str> {
+        let body = self.body.trim();
+        (!body.is_empty() && body.len() <= MAX_BODY_BYTES && !body.contains('\0')).then_some(body)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -909,6 +1233,10 @@ impl MeetingRole {
         !matches!(self, Self::Attendee)
     }
 
+    pub fn can_record(self) -> bool {
+        matches!(self, Self::Organizer | Self::Presenter)
+    }
+
     /// Organizer and co-hosts admit, remove and change roles.
     pub fn can_manage(self) -> bool {
         matches!(self, Self::Organizer | Self::Cohost)
@@ -993,3 +1321,14 @@ pub fn attendance_csv(rows: &[AttendanceRow]) -> Vec<u8> {
     }
     csv.into_bytes()
 }
+
+/// `PUT /meetings/{code}/recording` body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetRecording {
+    pub active: bool,
+}
+
+mod calls;
+mod files;
+pub use calls::*;
+pub use files::*;

@@ -693,3 +693,141 @@ fn the_organizer_exports_attendance_as_a_csv_with_a_bom() {
     assert!(p.guest.room.export_note.is_none());
     assert!(p.guest.room.error.is_some());
 }
+
+/// A folder of its own for one test's recordings.
+fn recording_folder(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("vm-{name}-{}", std::process::id()))
+}
+
+fn record(p: &mut Pair, folder: &std::path::Path) {
+    p.organizer.open_record_dialog();
+    p.organizer.recording.folder = folder.display().to_string();
+    p.organizer.start_recording();
+    wait(p, |o, _| o.recording.active.is_some());
+}
+
+fn recorder_of(app: &App) -> Option<&str> {
+    app.recording.by.as_ref().map(|u| u.display_name.as_str())
+}
+
+#[test]
+fn everyone_sees_who_records_until_it_stops_and_the_file_is_kept() {
+    let folder = recording_folder("notice");
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    record(&mut p, &folder);
+    assert_eq!(recorder_of(&p.organizer), Some("Hà"));
+    wait(&mut p, |_, g| recorder_of(g) == Some("Hà"));
+    std::thread::sleep(Duration::from_millis(300));
+    p.organizer.stop_recording(None);
+    let file = p.organizer.recording.saved.clone().unwrap();
+    assert_eq!(file.parent(), Some(folder.as_path()));
+    assert_eq!(
+        &std::fs::read(&file).unwrap()[..4],
+        &[0x1A, 0x45, 0xDF, 0xA3]
+    );
+    assert!(p.organizer.recording.note.is_none());
+    wait(&mut p, |_, g| g.recording.by.is_none());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn someone_joining_during_a_recording_is_told_before_entering() {
+    let folder = recording_folder("late");
+    let mut p = pair();
+    let v1 = p.organizer.v1_for_test();
+    p.code = runtime()
+        .block_on(v1.create_meeting(
+            &p.organizer.token(),
+            CreateMeeting {
+                kind: MeetingKind::Instant,
+                title: None,
+                starts_at: None,
+                ends_at: None,
+                time_zone: None,
+                invitee_ids: vec![],
+                lobby: Some(LobbyMode::OrgBypass),
+            },
+        ))
+        .unwrap()
+        .code;
+    let code = p.code.clone();
+    enter(&mut p.organizer, &code);
+    wait(&mut p, |o, _| o.session.is_some());
+    p.organizer.screen = Screen::Meeting;
+    let ctx = p.ctx.clone();
+    p.organizer.room_tick(&ctx);
+    wait(&mut p, |o, _| o.my_role() == Some(Who::Organizer));
+    record(&mut p, &folder);
+
+    // Pre-join only: the guest has not asked to join yet.
+    p.guest.code = code;
+    p.guest.screen = Screen::PreJoin;
+    p.guest.room_tick(&ctx);
+    wait(&mut p, |_, g| recorder_of(g) == Some("Hà"));
+    assert!(p.guest.session.is_none());
+
+    // Leaving while recording finishes the file and takes the notice away.
+    p.organizer.leave();
+    assert!(p.organizer.recording.active.is_none());
+    assert!(p.organizer.recording.saved.as_ref().unwrap().exists());
+    // The next check of the pre-join screen (the leave may still be on its way).
+    for _ in 0..100 {
+        p.guest.recording.checked_at = None;
+        p.guest.room_tick(&ctx);
+        std::thread::sleep(Duration::from_millis(15));
+        p.guest.drive_for_test();
+        if p.guest.recording.by.is_none() {
+            break;
+        }
+    }
+    assert!(p.guest.recording.by.is_none());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn losing_the_recording_role_stops_the_recording() {
+    let folder = recording_folder("demoted");
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    let pid = guest_row(&p.organizer).unwrap().id.clone();
+    p.organizer.change_role(pid.clone(), Who::Presenter);
+    wait(&mut p, |_, g| g.my_role() == Some(Who::Presenter));
+    p.guest.open_record_dialog();
+    p.guest.recording.folder = folder.display().to_string();
+    p.guest.start_recording();
+    wait(&mut p, |o, g| {
+        g.recording.active.is_some() && recorder_of(o) == Some("Khách")
+    });
+    p.organizer.change_role(pid, Who::Attendee);
+    wait(&mut p, |o, g| {
+        g.recording.active.is_none() && o.recording.by.is_none()
+    });
+    assert!(p.guest.recording.saved.as_ref().unwrap().exists());
+    assert!(p.guest.recording.note.is_some());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn an_attendee_is_refused_and_a_policy_refusal_keeps_the_reason() {
+    let folder = recording_folder("refused");
+    let mut p = both_in_room(LobbyMode::OrgBypass);
+    p.guest.open_record_dialog();
+    p.guest.recording.folder = folder.display().to_string();
+    p.guest.start_recording();
+    wait(&mut p, |_, g| !g.recording.starting);
+    assert!(p.guest.recording.active.is_none());
+    assert!(p.organizer.recording.by.is_none());
+
+    p.organizer
+        .apply_record_msg(crate::views::record::RecordMsg::Started(
+            folder.clone(),
+            Err(vietmeet_client::ApiError {
+                code: "recording_disabled".into(),
+            }),
+        ));
+    assert!(p.organizer.recording.active.is_none());
+    assert_eq!(
+        p.organizer.recording.blocked,
+        Some("Tổ chức của bạn không cho phép ghi hình.")
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}

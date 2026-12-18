@@ -1,4 +1,5 @@
 //! VietMeet desktop client.
+pub mod account;
 pub mod activity;
 pub mod app;
 pub mod chat;
@@ -9,7 +10,9 @@ pub mod local_store;
 pub mod markdown;
 pub mod media;
 pub mod meetings;
+pub mod notify;
 pub mod posts;
+pub mod recording;
 pub mod room;
 pub mod search;
 pub mod single_instance;

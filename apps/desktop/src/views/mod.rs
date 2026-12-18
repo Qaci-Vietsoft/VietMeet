@@ -1,12 +1,28 @@
+pub(crate) mod account;
+#[cfg(test)]
+mod account_tests;
 mod activity;
+pub(crate) mod admin;
+#[cfg(test)]
+mod admin_tests;
 pub(crate) mod calendar;
+pub(crate) mod calls;
+#[cfg(test)]
+mod calls_tests;
 pub(crate) mod chat_panel;
 mod conversation;
+pub(crate) mod devices;
+pub(crate) mod file_detail;
+pub(crate) mod files;
 mod meeting;
 pub(crate) mod new_chat;
 mod people;
 pub(crate) mod posts;
 mod prejoin;
+pub(crate) mod presence;
+#[cfg(test)]
+mod presence_tests;
+pub(crate) mod record;
 mod search;
 pub(crate) mod shell;
 #[cfg(test)]

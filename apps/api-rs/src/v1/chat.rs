@@ -62,7 +62,13 @@ pub(super) const MESSAGE: &str = "
             '[]'::jsonb) ELSE '[]'::jsonb END,
         'pinned', m.deleted_at IS NULL
                   AND EXISTS (SELECT 1 FROM message_pins p WHERE p.message_id = m.id),
-        'attachments', '[]'::jsonb,
+        'attachments', CASE WHEN m.deleted_at IS NULL THEN coalesce(
+            (SELECT jsonb_agg(jsonb_build_object(
+                'file_id', f.id, 'version', v.version, 'name', f.name, 'size', v.size, 'mime', v.mime)
+                ORDER BY a.position)
+             FROM message_attachments a JOIN files f ON f.id = a.file_id
+             JOIN file_versions v ON v.file_id = a.file_id AND v.version = a.version
+             WHERE a.message_id = m.id), '[]'::jsonb) ELSE '[]'::jsonb END,
         'announcement_headline', CASE WHEN m.deleted_at IS NULL THEN m.announcement_headline END,
         'replies_locked', m.replies_locked, 'edited_at', m.edited_at, 'deleted', m.deleted_at IS NOT NULL,
         'created_at', m.created_at)
@@ -146,6 +152,37 @@ pub(super) async fn begin_write<'a>(
         return Err(INVALID_TOKEN);
     }
     Ok((guard, app.pool.begin().await?))
+}
+
+/// `PUT /conversations/{id}/mute`: only affects the caller's own notifications.
+pub(super) async fn mute(
+    State(app): State<App>,
+    auth: Auth,
+    Path(id): Path<String>,
+    Body(request): Body<SetMuted>,
+) -> Result<Json<ConversationSummary>, Error> {
+    let id = conversation_id(&id)?;
+    let mut tx = app.pool.begin().await?;
+    access(&mut tx, &auth, id, false).await?;
+    sqlx::query(
+        "UPDATE conversation_members SET muted = $3
+         WHERE conversation_id = $1 AND user_id = $2 AND left_at IS NULL",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(request.muted)
+    .execute(&mut *tx)
+    .await?;
+    let summary = summary(&mut tx, id, auth.user_id).await?;
+    tx.commit().await?;
+    // The user's other devices learn about it too.
+    app.hub.publish(
+        auth.user_id,
+        Push::from(ServerEvent::ConversationUpserted {
+            conversation: summary.clone(),
+        }),
+    );
+    Ok(Json(summary))
 }
 
 pub(super) fn conversation_id(id: &str) -> Result<Uuid, Error> {
@@ -684,6 +721,7 @@ pub(super) async fn send(
     .bind(&mentions)
     .execute(&mut *tx)
     .await?;
+    super::files::attach(&mut tx, id, message_id, &request.attachments).await?;
     // Activity: a mention wins over a reply for the same person; never for the author.
     let mut items: Vec<activity::New> = mentions
         .iter()

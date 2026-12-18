@@ -5,6 +5,7 @@ use eframe::egui::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    Record,
     Mic,
     MicOff,
     Camera,
@@ -285,6 +286,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Check => {
             line(&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)]);
+        }
+        Icon::Record => {
+            painter.circle_stroke(p(12.0, 12.0), 9.0 * s, stroke);
+            painter.circle_filled(p(12.0, 12.0), 4.5 * s, color);
         }
         Icon::Pin => {
             line(&[

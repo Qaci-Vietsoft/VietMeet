@@ -1,0 +1,24 @@
+# F-Eco manifest for `f-dev validate / pack / publish`.
+# VietMeet is installed and updated only through F-Launcher (TUF); the app has no updater of its own.
+# The F-Eco and F-SDK specifications are not in this repository, so key names other than
+# the ones in docs/adr/0001-vietmeet-architecture.md §2.6 are our best reading and need checking
+# against `f-dev validate` once it is available (design.md §6 item 4).
+
+id = "vietmeet"
+name = "VietMeet"
+category = "productivity"
+
+[scopes]
+profile = "required"
+email = "required"
+locale = "optional"
+
+[permissions]
+network = true
+camera = true
+microphone = true
+
+# F-Launcher starts the app with FECO_LAUNCH_CODE (or `--launch-code`) and FECO_APP_DATA_DIR.
+[launch]
+executable = "desktop"
+deep_link_scheme = "vietmeet"

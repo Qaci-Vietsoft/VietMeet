@@ -15,7 +15,7 @@ use tokio_tungstenite::{
 };
 use vietmeet_core::v1::*;
 
-use super::{Connection, V1Client, V1Socket};
+use super::{Connection, Progress, V1Client, V1Socket};
 use crate::{Result, http::error};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,6 +55,21 @@ impl HttpV1Client {
         url
     }
 
+    fn transfer(&self, method: Method, path: &str, token: &str) -> Result<RequestBuilder> {
+        let url = self
+            .base
+            .join(path)
+            .map_err(|_| error("invalid_response"))?;
+        if url.origin() != self.base.origin() || !url.path().starts_with("/api/v1/files/") {
+            return Err(error("invalid_response"));
+        }
+        Ok(self
+            .client
+            .request(method, url)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(60)))
+    }
+
     fn request(&self, method: Method, path: &[&str], token: &str) -> Result<RequestBuilder> {
         if path
             .iter()
@@ -64,10 +79,16 @@ impl HttpV1Client {
                 codes::USER_NOT_FOUND
             } else if path.first() == Some(&"messages") {
                 codes::MESSAGE_NOT_FOUND
+            } else if path.first() == Some(&"files") {
+                codes::FILE_NOT_FOUND
             } else if path.first() == Some(&"teams") {
                 codes::TEAM_NOT_FOUND
             } else if path.first() == Some(&"channels") {
                 codes::CHANNEL_NOT_FOUND
+            } else if path.first() == Some(&"calls") {
+                codes::CALL_NOT_FOUND
+            } else if path.first() == Some(&"speed-dial") {
+                codes::USER_NOT_FOUND
             } else if path.first() == Some(&"meetings") {
                 if path.get(2) == Some(&"participants") {
                     codes::PARTICIPANT_NOT_FOUND
@@ -117,6 +138,45 @@ struct Page {
     after: Option<u64>,
 }
 
+impl HttpV1Client {
+    async fn connect(&self, token: &str, presence: bool) -> Result<V1Socket> {
+        let mut url = self.url(&["ws"]);
+        if presence {
+            url.set_query(Some("presence=1"));
+        }
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| error("invalid_url"))?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| error(codes::INVALID_TOKEN))?;
+        auth.set_sensitive(true);
+        request.headers_mut().insert(header::AUTHORIZATION, auth);
+        let (socket, _) = timeout(IO_TIMEOUT, connect_async(request))
+            .await
+            .map_err(|_| error("transport_error"))?
+            .map_err(|failure| match failure {
+                WsError::Http(response) => response
+                    .body()
+                    .as_deref()
+                    .and_then(|body| serde_json::from_slice(body).ok())
+                    .unwrap_or_else(|| error("server_error")),
+                _ => error("transport_error"),
+            })?;
+        Ok(V1Socket {
+            connection: Some(Connection::Http(Box::new(socket))),
+            close_code: None,
+        })
+    }
+
+    /// `GET /dev/notifications`: F-Eco forwards of the caller. Only development servers answer.
+    pub async fn dev_notifications(&self, token: &str) -> Result<Vec<ForwardedNotification>> {
+        json(self.request(Method::GET, &["dev", "notifications"], token)?).await
+    }
+}
+
 #[async_trait]
 impl V1Client for HttpV1Client {
     async fn dev_sign_in(&self, request: DevSignIn) -> Result<Session> {
@@ -125,6 +185,31 @@ impl V1Client for HttpV1Client {
             post = post.header(INVITE_CODE_HEADER, code);
         }
         json(post).await
+    }
+
+    async fn feco_exchange(&self, request: FecoExchange) -> Result<Session> {
+        json(
+            self.client
+                .post(self.url(&["auth", "feco", "exchange"]))
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn auth_config(&self) -> Result<AuthConfig> {
+        json(self.client.get(self.url(&["auth", "config"]))).await
+    }
+
+    async fn policies(&self, token: &str) -> Result<Policies> {
+        json(self.request(Method::GET, &["admin", "policies"], token)?).await
+    }
+
+    async fn set_policies(&self, token: &str, request: Policies) -> Result<Policies> {
+        json(
+            self.request(Method::PUT, &["admin", "policies"], token)?
+                .json(&request),
+        )
+        .await
     }
 
     async fn logout(&self, token: &str) -> Result<()> {
@@ -311,6 +396,186 @@ impl V1Client for HttpV1Client {
 
     async fn delete_message(&self, token: &str, message_id: &str) -> Result<()> {
         empty(self.request(Method::DELETE, &["messages", message_id], token)?).await
+    }
+
+    async fn begin_file_upload(&self, token: &str, request: BeginFileUpload) -> Result<FileUpload> {
+        json(
+            self.request(Method::POST, &["files"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn put_file(&self, token: &str, upload: &FileUpload, bytes: Vec<u8>) -> Result<()> {
+        empty(
+            self.transfer(Method::PUT, &upload.upload_url, token)?
+                .body(bytes),
+        )
+        .await
+    }
+
+    async fn put_file_progress(
+        &self,
+        token: &str,
+        upload: &FileUpload,
+        bytes: Vec<u8>,
+        progress: Progress,
+    ) -> Result<()> {
+        const CHUNK: usize = 64 * 1024;
+        let total = bytes.len();
+        let mut sent = 0usize;
+        let chunks = bytes
+            .chunks(CHUNK)
+            .map(<[u8]>::to_vec)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let body =
+            reqwest::Body::wrap_stream(futures_util::stream::iter(chunks.map(move |chunk| {
+                sent += chunk.len();
+                progress(sent as u64);
+                Ok::<_, std::io::Error>(chunk)
+            })));
+        empty(
+            self.transfer(Method::PUT, &upload.upload_url, token)?
+                .header(reqwest::header::CONTENT_LENGTH, total)
+                .body(body),
+        )
+        .await
+    }
+
+    async fn get_file_progress(
+        &self,
+        token: &str,
+        download: &FileDownload,
+        progress: Progress,
+    ) -> Result<Vec<u8>> {
+        let mut response = success(self.transfer(Method::GET, &download.url, token)?).await?;
+        let mut all = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| error("transport_error"))?
+        {
+            all.extend_from_slice(&chunk);
+            progress(all.len() as u64);
+        }
+        Ok(all)
+    }
+
+    async fn complete_file_upload(
+        &self,
+        token: &str,
+        file: &str,
+        version: u32,
+    ) -> Result<FileSummary> {
+        json(self.request(
+            Method::POST,
+            &["files", file, "versions", &version.to_string(), "complete"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn abort_file_upload(&self, token: &str, file: &str, version: u32) -> Result<()> {
+        empty(self.request(
+            Method::DELETE,
+            &["files", file, "versions", &version.to_string()],
+            token,
+        )?)
+        .await
+    }
+
+    async fn file_download(
+        &self,
+        token: &str,
+        file: &str,
+        version: Option<u32>,
+    ) -> Result<FileDownload> {
+        let mut request = self.request(Method::GET, &["files", file, "download"], token)?;
+        if let Some(version) = version {
+            request = request.query(&[("version", version)]);
+        }
+        json(request).await
+    }
+
+    async fn get_file(&self, token: &str, download: &FileDownload) -> Result<Vec<u8>> {
+        let response = success(self.transfer(Method::GET, &download.url, token)?).await?;
+        response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|_| error("transport_error"))
+    }
+
+    async fn files(&self, token: &str, conversation: &str) -> Result<Vec<FileSummary>> {
+        json(self.request(
+            Method::GET,
+            &["conversations", conversation, "files"],
+            token,
+        )?)
+        .await
+    }
+
+    async fn file_versions(&self, token: &str, file: &str) -> Result<Vec<FileVersionInfo>> {
+        json(self.request(Method::GET, &["files", file, "versions"], token)?).await
+    }
+
+    async fn file_comments(&self, token: &str, file: &str) -> Result<Vec<FileComment>> {
+        json(self.request(Method::GET, &["files", file, "comments"], token)?).await
+    }
+
+    async fn add_file_comment(
+        &self,
+        token: &str,
+        file: &str,
+        request: AddFileComment,
+    ) -> Result<FileComment> {
+        json(
+            self.request(Method::POST, &["files", file, "comments"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn set_presence(&self, token: &str, request: SetPresence) -> Result<Presence> {
+        json(
+            self.request(Method::PUT, &["me", "presence"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn set_idle(&self, token: &str, idle: bool) -> Result<()> {
+        empty(
+            self.request(Method::PUT, &["me", "idle"], token)?
+                .json(&SetIdle { idle }),
+        )
+        .await
+    }
+
+    async fn presence(
+        &self,
+        token: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Presence>> {
+        json(
+            self.request(Method::GET, &["presence"], token)?
+                .query(&[("user_ids", user_ids.join(","))]),
+        )
+        .await
+    }
+
+    async fn set_muted(
+        &self,
+        token: &str,
+        conversation: &str,
+        muted: bool,
+    ) -> Result<ConversationSummary> {
+        json(
+            self.request(Method::PUT, &["conversations", conversation, "mute"], token)?
+                .json(&SetMuted { muted }),
+        )
+        .await
     }
 
     async fn search(&self, token: &str, query: SearchQuery) -> Result<SearchResults> {
@@ -663,33 +928,56 @@ impl V1Client for HttpV1Client {
             .to_vec())
     }
 
+    async fn set_recording(&self, token: &str, code: &str, active: bool) -> Result<()> {
+        empty(
+            self.request(Method::PUT, &["meetings", code, "recording"], token)?
+                .json(&SetRecording { active }),
+        )
+        .await
+    }
+
+    async fn place_call(&self, token: &str, request: PlaceCall) -> Result<Call> {
+        json(
+            self.request(Method::POST, &["calls"], token)?
+                .json(&request),
+        )
+        .await
+    }
+
+    async fn accept_call(&self, token: &str, id: &str) -> Result<Joined> {
+        json(self.request(Method::POST, &["calls", id, "accept"], token)?).await
+    }
+
+    async fn decline_call(&self, token: &str, id: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["calls", id, "decline"], token)?).await
+    }
+
+    async fn end_call(&self, token: &str, id: &str) -> Result<()> {
+        empty(self.request(Method::POST, &["calls", id, "end"], token)?).await
+    }
+
+    async fn calls(&self, token: &str, query: CallHistoryQuery) -> Result<Vec<Call>> {
+        json(self.request(Method::GET, &["calls"], token)?.query(&query)).await
+    }
+
+    async fn speed_dial(&self, token: &str) -> Result<Vec<UserRef>> {
+        json(self.request(Method::GET, &["speed-dial"], token)?).await
+    }
+
+    async fn add_speed_dial(&self, token: &str, user_id: &str) -> Result<()> {
+        empty(self.request(Method::PUT, &["speed-dial", user_id], token)?).await
+    }
+
+    async fn remove_speed_dial(&self, token: &str, user_id: &str) -> Result<()> {
+        empty(self.request(Method::DELETE, &["speed-dial", user_id], token)?).await
+    }
+
     async fn socket(&self, token: &str) -> Result<V1Socket> {
-        let mut url = self.url(&["ws"]);
-        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-        url.set_scheme(scheme).map_err(|_| error("invalid_url"))?;
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|_| error("invalid_url"))?;
-        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| error(codes::INVALID_TOKEN))?;
-        auth.set_sensitive(true);
-        request.headers_mut().insert(header::AUTHORIZATION, auth);
-        let (socket, _) = timeout(IO_TIMEOUT, connect_async(request))
-            .await
-            .map_err(|_| error("transport_error"))?
-            .map_err(|failure| match failure {
-                WsError::Http(response) => response
-                    .body()
-                    .as_deref()
-                    .and_then(|body| serde_json::from_slice(body).ok())
-                    .unwrap_or_else(|| error("server_error")),
-                _ => error("transport_error"),
-            })?;
-        Ok(V1Socket {
-            connection: Some(Connection::Http(Box::new(socket))),
-            close_code: None,
-        })
+        self.connect(token, false).await
+    }
+
+    async fn presence_socket(&self, token: &str) -> Result<V1Socket> {
+        self.connect(token, true).await
     }
 }
 

@@ -901,6 +901,20 @@ fn settle(harness: &mut Harness<'static, ShellHarness>, done: impl Fn(&App) -> b
     harness.run_steps(2);
 }
 
+/// Run frames until a button with this label exists (a dialog can take a few frames to show).
+fn wait_for_button(harness: &mut Harness<'static, ShellHarness>, label: &str) {
+    for _ in 0..400 {
+        if harness
+            .query_by_role_and_label(Role::Button, label)
+            .is_some()
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+        harness.run_steps(2);
+    }
+}
+
 fn app_mut<'a>(harness: &'a mut Harness<'static, ShellHarness>) -> &'a mut App {
     harness.state_mut().app.as_mut().unwrap()
 }
@@ -963,6 +977,7 @@ fn teams_create_team_add_members_and_open_a_channel() {
     harness.run_steps(3);
     app_mut(&mut harness).team_dialog.name = "Thiết kế".into();
     harness.run_steps(2);
+    wait_for_button(&mut harness, "Tạo kênh");
     harness
         .get_by_role_and_label(Role::Button, "Tạo kênh")
         .click();
@@ -1002,6 +1017,7 @@ fn teams_private_channel_is_marked_and_duplicate_name_is_refused() {
         a.team_dialog.private = true;
     }
     harness.run_steps(2);
+    wait_for_button(&mut harness, "Tạo kênh");
     harness
         .get_by_role_and_label(Role::Button, "Tạo kênh")
         .click();
@@ -1015,6 +1031,7 @@ fn teams_private_channel_is_marked_and_duplicate_name_is_refused() {
     harness.run_steps(2);
     app_mut(&mut harness).team_dialog.name = "ban điều hành".into();
     harness.run_steps(2);
+    wait_for_button(&mut harness, "Tạo kênh");
     harness
         .get_by_role_and_label(Role::Button, "Tạo kênh")
         .click();
@@ -1359,6 +1376,12 @@ fn schedule_dialog_checks_times_then_saves_and_the_organizer_can_cancel() {
 #[test]
 fn join_button_shows_only_inside_the_ten_minute_window() {
     use crate::meetings::{DEFAULT_ZONE, MeetingKind, NewMeeting};
+    // A fixed clock at noon on a Wednesday (Vietnam time): the meetings an hour apart never
+    // cross midnight or the week edge, whatever time the test runs.
+    let noon = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00+07:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    crate::views::calendar::set_test_now(Some(noon));
     let mut harness = open_calendar();
     let (token, api) = {
         let a = app_mut(&mut harness);
@@ -1387,10 +1410,7 @@ fn join_button_shows_only_inside_the_ten_minute_window() {
     let joins = harness
         .query_all_by_role_and_label(Role::Button, "Tham gia")
         .count();
-    let crossing_midnight = now.date_naive() != (now + chrono::Duration::minutes(90)).date_naive();
-    if !crossing_midnight {
-        assert_eq!(joins, 1);
-    }
+    assert_eq!(joins, 1);
     harness
         .get_by_role_and_label(Role::Button, "Tham gia")
         .click();
@@ -1463,6 +1483,7 @@ fn meeting_chat_uses_the_meeting_conversation_when_there_is_one() {
             deep_link: String::new(),
             cancelled: false,
             invitees: Vec::new(),
+            recording_by: None,
         };
         (conv.summary.id.clone(), detail)
     };

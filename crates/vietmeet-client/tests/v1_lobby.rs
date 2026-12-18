@@ -561,7 +561,12 @@ mod livekit {
     use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
 
     fn base() -> String {
-        std::env::var("VIETMEET_LIVEKIT_URL").unwrap_or_else(|_| "http://127.0.0.1:17880".into())
+        std::env::var("VIETMEET_LIVEKIT_URL").unwrap_or_else(|_| {
+            format!(
+                "http://127.0.0.1:{}",
+                std::env::var("LIVEKIT_PORT").unwrap_or_else(|_| "17880".into())
+            )
+        })
     }
 
     fn admin(room: &str) -> String {
@@ -614,7 +619,14 @@ mod livekit {
             "{}/rtc?access_token={}&protocol=16&sdk=rust&version=1.0.0&auto_subscribe=1",
             joined.livekit_url, joined.livekit_token
         )
-        .replacen("ws://127.0.0.1:17880", &base().replacen("http", "ws", 1), 1);
+        .replacen(
+            &format!(
+                "ws://127.0.0.1:{}",
+                std::env::var("LIVEKIT_PORT").unwrap_or_else(|_| "17880".into())
+            ),
+            &base().replacen("http", "ws", 1),
+            1,
+        );
         let (mut socket, _) = connect_async(url).await.expect("LiveKit signalling");
         // The first frame is the join response.
         let first = timeout(Duration::from_secs(5), socket.next())

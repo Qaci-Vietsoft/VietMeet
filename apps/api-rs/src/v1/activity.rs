@@ -129,6 +129,65 @@ pub(super) async fn create_meeting(
     Ok(events)
 }
 
+pub(super) async fn missed_call(
+    db: &mut PgConnection,
+    user: Uuid,
+    actor: Uuid,
+    call: Uuid,
+    conversation: Option<Uuid>,
+    meeting_code: &str,
+) -> Result<Option<ServerEvent>, Error> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO activity (user_id, kind, actor_id, call_id, conversation_id, meeting_code)
+         VALUES ($1, 'missed_call', $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(user)
+    .bind(actor)
+    .bind(call)
+    .bind(conversation)
+    .bind(meeting_code)
+    .fetch_optional(&mut *db)
+    .await?;
+    match id {
+        Some(id) => Ok(Some(ServerEvent::ActivityCreated {
+            item: Box::new(load(db, user, id).await?),
+        })),
+        None => Ok(None),
+    }
+}
+
+/// A `file_comment` item for the uploader of the commented file, never for the commenter.
+pub(super) async fn file_comment(
+    db: &mut PgConnection,
+    user: Uuid,
+    actor: Uuid,
+    conversation: Uuid,
+    file: Uuid,
+    body: &str,
+) -> Result<Vec<(Uuid, ServerEvent)>, Error> {
+    if user == actor {
+        return Ok(Vec::new());
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO activity (user_id, kind, actor_id, conversation_id, file_id, preview)
+         VALUES ($1, 'file_comment', $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(user)
+    .bind(actor)
+    .bind(conversation)
+    .bind(file)
+    .bind(preview(body))
+    .fetch_one(&mut *db)
+    .await?;
+    let item = load(db, user, id).await?;
+    Ok(vec![(
+        user,
+        ServerEvent::ActivityCreated {
+            item: Box::new(item),
+        },
+    )])
+}
+
 pub(super) fn publish(app: &App, events: Vec<(Uuid, ServerEvent)>) {
     for (user, event) in events {
         app.hub.publish(user, Push::from(event));

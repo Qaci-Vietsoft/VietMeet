@@ -7,10 +7,11 @@ use crate::config::Config;
 use crate::media::session::{Peer, Status, View};
 use crate::{fonts, theme};
 
-const BUTTONS: [&str; 5] = [
+const BUTTONS: [&str; 6] = [
     "Tắt mic",
     "Tắt camera",
     "Chia sẻ màn hình hoặc cửa sổ",
+    "Đổi mic, loa, camera",
     "Trò chuyện",
     "Rời phòng",
 ];
@@ -86,7 +87,7 @@ fn open(size: egui::Vec2, scale: f32, room: Room) -> Harness<'static, Room> {
     harness
 }
 
-/// Widgets of the header row, and the five toolbar buttons.
+/// Widgets of the header row, and the toolbar buttons.
 fn check(harness: &Harness<'_, Room>, size: egui::Vec2) {
     let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
     let mut header: Vec<(String, Rect)> = Vec::new();
@@ -100,6 +101,7 @@ fn check(harness: &Harness<'_, Room>, size: egui::Vec2) {
         "Đang kết nối lại trò chuyện…",
         "Đang nối lại…",
         "Chuyển sang giao diện tối",
+        "Kết nối tốt",
     ] {
         if let Some(node) = harness.query_by_label(label) {
             header.push((label.to_owned(), node.rect()));
