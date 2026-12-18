@@ -288,6 +288,7 @@ impl App {
         v1: Arc<dyn V1Client>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let config_fake = config.fake;
+        let data_dir = config.data_dir.clone();
         // Tests record notices; the real window talks to the desktop's notification service.
         let notifier: (
             Arc<dyn crate::notify::Notifier>,
@@ -384,7 +385,7 @@ impl App {
             session_store: if cfg!(test) || config_fake {
                 Arc::new(crate::account::MemoryStore::default())
             } else {
-                Arc::new(crate::account::KeyringStore::new())
+                Arc::new(crate::account::KeyringStore::new(&data_dir))
             },
             account: Default::default(),
             admin: Default::default(),
