@@ -2,6 +2,25 @@ use desktop::{app::App, config::Config, single_instance};
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|arg| arg.to_str())
+    {
+        Some("--version" | "-V") => {
+            println!("VietMeet {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!(
+                "Usage: vietmeet [OPTIONS] [vietmeet://LINK]\n\n\
+                 Options:\n  -h, --help     Print help\n  -V, --version  Print version"
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+
     env_logger::Builder::from_env(
         env_logger::Env::default()
             .default_filter_or("warn,libwebrtc=error,egui_wgpu=error,desktop=info"),
