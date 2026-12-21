@@ -8,6 +8,8 @@ publish.workspace = true
 vietmeet-client.workspace = true
 # egui 0.37 ships no emoji font unless asked for.
 egui = { version = "=0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+# Colour emoji (COLR, CBDT, sbix) from the system emoji font; egui itself does not forward the feature.
+epaint = { version = "=0.37.0", default-features = false, features = ["color_fonts"] }
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts", "clipboard"] }
 livekit = "=0.13.0"
 nokhwa = { version = "0.10.11", features = ["input-native"] }

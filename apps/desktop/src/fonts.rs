@@ -16,6 +16,23 @@ pub fn font_bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("vs_bold".into()))
 }
 
+/// Where the operating system keeps its colour emoji font.
+const SYSTEM_EMOJI_FONTS: [&str; 7] = [
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/google-noto-color-emoji/NotoColorEmoji.ttf",
+    "/usr/share/fonts/truetype/noto-color-emoji/NotoColorEmoji.ttf",
+    "/usr/share/fonts/NotoColorEmoji.ttf",
+    r"C:\Windows\Fonts\seguiemj.ttf",
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+];
+
+fn system_emoji_font() -> Option<Vec<u8>> {
+    SYSTEM_EMOJI_FONTS
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+}
+
 pub fn install(ctx: &egui::Context) {
     // User messages and emoji reactions may contain glyphs outside Be Vietnam Pro;
     // render tofu instead of panicking in debug builds.
@@ -46,6 +63,22 @@ pub fn install(ctx: &egui::Context) {
         let mut stack = vec![name.to_owned()];
         stack.extend(fallback.iter().cloned());
         fonts.families.insert(family, stack);
+    }
+    // Reactions and message text show emoji in colour when the system has such a font; without
+    // one egui's bundled monochrome emoji font (already in `fallback`) draws them.
+    if let Some(bytes) = system_emoji_font() {
+        fonts
+            .font_data
+            .insert("emoji_color".into(), Arc::new(FontData::from_owned(bytes)));
+        for family in [
+            FontFamily::Proportional,
+            FontFamily::Name("vs_medium".into()),
+            FontFamily::Name("vs_bold".into()),
+        ] {
+            if let Some(stack) = fonts.families.get_mut(&family) {
+                stack.insert(1, "emoji_color".into());
+            }
+        }
     }
     ctx.set_fonts(fonts);
 }

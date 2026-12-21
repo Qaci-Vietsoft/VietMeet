@@ -91,15 +91,25 @@ fn seeded_fake() -> Arc<FakeV1Client> {
     fake
 }
 
-struct ShellHarness {
-    app: Option<App>,
+/// Open the "…" menu (pin, edit, delete) of the first message.
+fn open_message_menu(harness: &mut Harness<'static, ShellHarness>) {
+    harness
+        .get_all_by_role_and_label(Role::Button, "…")
+        .next()
+        .expect("a message with a \"…\" menu")
+        .click();
+    harness.run_steps(3);
+}
+
+pub(super) struct ShellHarness {
+    pub(super) app: Option<App>,
     signed_in: bool,
-    fake: Arc<FakeV1Client>,
+    pub(super) fake: Arc<FakeV1Client>,
     /// Draw only the in-meeting chat panel.
     meeting_panel: bool,
 }
 
-fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarness> {
+pub(super) fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarness> {
     let fake = seeded_fake();
     let mut harness = Harness::builder().with_size(size).build_ui_state(
         |ui, state: &mut ShellHarness| {
@@ -121,6 +131,7 @@ fn open_shell(size: egui::Vec2, signed_in: bool) -> Harness<'static, ShellHarnes
                 app.signin_screen(ui);
             } else {
                 app.shell_screen(ui);
+                app.call_windows(ui);
             }
         },
         ShellHarness {
@@ -326,6 +337,7 @@ fn rich_chat_reactions_reply_quote_pins_and_mention_popup() {
     );
 
     // Pin message and open pinned list from header.
+    open_message_menu(&mut harness);
     harness.get_by_role_and_label(Role::Button, "Ghim").click();
     harness.run_steps(3);
     assert!(
@@ -382,6 +394,7 @@ fn edit_version_history_delete_and_draft_switch() {
 
     // Edit the seeded message twice.
     for new_text in ["Chào Linh lần 2!", "Chào Linh lần 3!"] {
+        open_message_menu(&mut harness);
         harness.get_by_role_and_label(Role::Button, "Sửa").click();
         harness.run_steps(2);
         if let Some((_, buf)) = &mut harness.state_mut().app.as_mut().unwrap().editing_message {
@@ -448,6 +461,7 @@ fn edit_version_history_delete_and_draft_switch() {
     );
 
     // Delete message and verify placeholder + cleared versions.
+    open_message_menu(&mut harness);
     harness.get_by_role_and_label(Role::Button, "Xóa").click();
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(15));
@@ -692,7 +706,7 @@ fn top_bar_search_offline_uses_device_cache_and_says_so() {
 }
 
 /// Linh Phạm mentions Anh in the 1:1 chat through the shared fake; returns the message id.
-fn linh_mentions_anh(harness: &Harness<'static, ShellHarness>, body: &str) -> String {
+pub(super) fn linh_mentions_anh(harness: &Harness<'static, ShellHarness>, body: &str) -> String {
     let fake = harness.state().fake.clone();
     let app = harness.state().app.as_ref().unwrap();
     let store = app.sync.as_ref().unwrap().snapshot();
@@ -726,7 +740,7 @@ fn linh_mentions_anh(harness: &Harness<'static, ShellHarness>, body: &str) -> St
     })
 }
 
-fn wait_for_activity(harness: &mut Harness<'static, ShellHarness>, count: usize) {
+pub(super) fn wait_for_activity(harness: &mut Harness<'static, ShellHarness>, count: usize) {
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(15));
         harness.run_steps(2);
@@ -915,7 +929,7 @@ fn wait_for_button(harness: &mut Harness<'static, ShellHarness>, label: &str) {
     }
 }
 
-fn app_mut<'a>(harness: &'a mut Harness<'static, ShellHarness>) -> &'a mut App {
+pub(super) fn app_mut<'a>(harness: &'a mut Harness<'static, ShellHarness>) -> &'a mut App {
     harness.state_mut().app.as_mut().unwrap()
 }
 

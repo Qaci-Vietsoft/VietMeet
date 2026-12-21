@@ -108,6 +108,20 @@ impl ConversationState {
         unread.count() as u64
     }
 
+    /// Whether the Trò chuyện list shows this conversation. Channels live under Nhóm only, and
+    /// the chat of a meeting appears once somebody has written in it.
+    pub fn in_chat_list(&self) -> bool {
+        match self.summary.kind {
+            ConversationKind::Direct | ConversationKind::Group => true,
+            ConversationKind::Channel => false,
+            ConversationKind::Meeting => {
+                self.summary.last_message.is_some()
+                    || !self.messages.is_empty()
+                    || !self.pending.is_empty()
+            }
+        }
+    }
+
     pub fn pinned_messages(&self) -> Vec<&Message> {
         self.messages
             .iter()
@@ -225,6 +239,37 @@ impl ChatStore {
             .values()
             .map(|c| c.unread_count(&self.me.id))
             .sum()
+    }
+
+    /// Unread messages of the conversations the Trò chuyện list shows.
+    pub fn chat_unread(&self) -> u64 {
+        self.conversations
+            .values()
+            .filter(|c| c.in_chat_list())
+            .map(|c| c.unread_count(&self.me.id))
+            .sum()
+    }
+
+    /// Unread messages of team channels (badge of the Nhóm button).
+    pub fn channel_unread(&self) -> u64 {
+        self.conversations
+            .values()
+            .filter(|c| c.summary.kind == ConversationKind::Channel)
+            .map(|c| c.unread_count(&self.me.id))
+            .sum()
+    }
+
+    /// Ids for the Trò chuyện list, latest activity first.
+    pub fn chat_list_ids(&self) -> Vec<String> {
+        self.order
+            .iter()
+            .filter(|id| {
+                self.conversations
+                    .get(*id)
+                    .is_some_and(|c| c.in_chat_list())
+            })
+            .cloned()
+            .collect()
     }
 
     /// Merge the list returned by `GET /conversations` and return IDs that need
@@ -1922,6 +1967,19 @@ async fn run_sync_loop(
     }
 }
 
+/// The order the chat list is drawn in while the pointer is over it: rows already shown keep
+/// their place (so a message arriving does not move the row under the cursor), rows that
+/// left the list drop out and new ones go to the end until the pointer leaves.
+pub fn hold_order(shown: &[String], latest: Vec<String>) -> Vec<String> {
+    let mut held: Vec<String> = shown
+        .iter()
+        .filter(|id| latest.contains(id))
+        .cloned()
+        .collect();
+    held.extend(latest.into_iter().filter(|id| !shown.contains(id)));
+    held
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3314,5 +3372,69 @@ mod tests {
 
         drop(session2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn chat_list_leaves_out_channels_and_meeting_chats_without_messages() {
+        let me = User {
+            id: "me".into(),
+            display_name: "me".into(),
+            email: "me@example.test".into(),
+            is_admin: false,
+        };
+        let summary = |id: &str, kind: ConversationKind, last_seq: u64| ConversationSummary {
+            id: id.into(),
+            kind,
+            title: Some(id.into()),
+            member_count: 2,
+            last_seq,
+            read_seq: 0,
+            last_message: None,
+            muted: false,
+        };
+        let mut store = ChatStore::new(me);
+        store.apply_conversation_list(vec![
+            summary("direct", ConversationKind::Direct, 0),
+            summary("group", ConversationKind::Group, 0),
+            summary("channel", ConversationKind::Channel, 4),
+            // Joining a meeting takes a `seq` for the membership event, but nobody wrote.
+            summary("meeting-quiet", ConversationKind::Meeting, 1),
+        ]);
+        let mut loud = summary("meeting-loud", ConversationKind::Meeting, 2);
+        loud.last_message = Some(MessagePreview {
+            message_id: "m1".into(),
+            author: vietmeet_client::v1::UserRef {
+                id: "other".into(),
+                display_name: "other".into(),
+            },
+            excerpt: "Xin chào".into(),
+            deleted: false,
+            created_at: "2026-12-16T09:00:00Z".into(),
+        });
+        store.apply_conversation_list(vec![
+            summary("direct", ConversationKind::Direct, 0),
+            summary("group", ConversationKind::Group, 0),
+            summary("channel", ConversationKind::Channel, 4),
+            summary("meeting-quiet", ConversationKind::Meeting, 1),
+            loud,
+        ]);
+        let mut ids = store.chat_list_ids();
+        ids.sort();
+        assert_eq!(ids, ["direct", "group", "meeting-loud"]);
+    }
+
+    #[test]
+    fn hold_order_keeps_shown_rows_in_place() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // "c" moved to the top upstream; the row under the pointer stays where it was.
+        assert_eq!(
+            hold_order(&ids(&["a", "b", "c"]), ids(&["c", "a", "b"])),
+            ids(&["a", "b", "c"])
+        );
+        // A new row goes last, a removed one drops out.
+        assert_eq!(
+            hold_order(&ids(&["a", "b", "c"]), ids(&["d", "c", "a"])),
+            ids(&["a", "c", "d"])
+        );
+        assert!(hold_order(&[], ids(&["a"])) == ids(&["a"]));
     }
 }
