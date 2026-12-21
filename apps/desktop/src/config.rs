@@ -47,7 +47,11 @@ pub(crate) fn default_data_dir() -> PathBuf {
 impl Config {
     pub fn from_env() -> Self {
         Self {
-            api_url: var("VIETMEET_API_URL").unwrap_or_else(|| "http://127.0.0.1:18080".into()),
+            api_url: var("VIETMEET_API_URL").unwrap_or_else(|| {
+                option_env!("VIETMEET_PACKAGED_API_URL")
+                    .unwrap_or("http://127.0.0.1:18080")
+                    .into()
+            }),
             data_dir: var("FECO_APP_DATA_DIR")
                 .or_else(|| var("VIETMEET_DATA_DIR"))
                 .map(PathBuf::from)

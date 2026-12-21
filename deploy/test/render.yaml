@@ -4,7 +4,7 @@ services:
     runtime: docker
     plan: free
     region: singapore
-    branch: add-vietmeet-mvp
+    branch: main
     autoDeployTrigger: "off"
     dockerfilePath: ./infra/Dockerfile
     dockerContext: .
