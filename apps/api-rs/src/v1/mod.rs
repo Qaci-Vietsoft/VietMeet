@@ -8,6 +8,7 @@ mod gate;
 mod identity;
 mod meetings;
 mod notifications;
+mod oidc;
 mod posts;
 mod presence;
 mod rich;

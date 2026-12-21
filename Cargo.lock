@@ -212,6 +212,7 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "mime",
+ "p256",
  "reqwest",
  "serde",
  "serde_json",
