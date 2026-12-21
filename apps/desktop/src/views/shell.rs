@@ -13,6 +13,8 @@ use crate::sync::{ChatStore, ConversationState};
 use crate::theme::{Tokens, ds};
 use crate::widgets::{elided, icon_button, initials, primary_button, secondary_button};
 
+/// Height of the pinned "Đăng xuất" and "Đóng" under the account menu's scrolling part.
+const ACCOUNT_MENU_FOOTER: f32 = 130.0;
 /// Width of the left navigation app bar (design.md §1).
 pub const APP_BAR_WIDTH: f32 = 68.0;
 /// Width of the conversation list pane (design.md §1).
@@ -37,8 +39,19 @@ impl App {
         self.poll_sync_events();
         self.open_pending_join();
         let store = self.sync.as_ref().map(|s| s.snapshot());
-        let total_unread = store.as_ref().map_or(0, ChatStore::total_unread);
+        let total_unread = store.as_ref().map_or(0, ChatStore::chat_unread);
+        let teams_unread = store.as_ref().map_or(0, ChatStore::channel_unread);
         let activity_unread = store.as_ref().map_or(0, |s| s.activity.unread);
+        // Having looked at the feed clears its badge once the user moves on.
+        if self.shown_tab == AppTab::Activity
+            && self.tab != AppTab::Activity
+            && activity_unread > 0
+            && store.as_ref().is_some_and(|s| s.activity.loaded)
+            && let Some(sync) = &self.sync
+        {
+            sync.mark_all_activity_read();
+        }
+        self.shown_tab = self.tab;
 
         // Top bar: brand / sidebar toggle, search, theme toggle, user avatar.
         egui::Panel::top("shell_topbar")
@@ -61,7 +74,9 @@ impl App {
                     .stroke(Stroke::new(1.0, t.border))
                     .inner_margin(Margin::symmetric(4, 8)),
             )
-            .show(ui, |ui| self.app_bar(ui, total_unread, activity_unread));
+            .show(ui, |ui| {
+                self.app_bar(ui, total_unread, teams_unread, activity_unread)
+            });
 
         // Collapsible list pane (320 px) for Trò chuyện and Nhóm.
         let show_list =
@@ -160,6 +175,7 @@ impl App {
                         mine.status,
                     );
                 }
+                self.account_button_rect = Some(avatar.rect);
                 if avatar.clicked() {
                     self.show_account_menu = !self.show_account_menu;
                 }
@@ -184,11 +200,12 @@ impl App {
         });
     }
 
-    fn app_bar(&mut self, ui: &mut Ui, total_unread: u64, activity_unread: u64) {
+    fn app_bar(&mut self, ui: &mut Ui, total_unread: u64, teams_unread: u64, activity_unread: u64) {
         ui.vertical_centered(|ui| {
             for (tab, icon, label) in TOP_TABS {
                 let badge = match tab {
                     AppTab::Chat => total_unread,
+                    AppTab::Teams => teams_unread,
                     AppTab::Activity => activity_unread,
                     _ => 0,
                 };
@@ -240,8 +257,19 @@ impl App {
         ui.add_space(4.0);
 
         // Auto-select the first conversation if none is selected yet (restoring any saved draft).
+        // The list keeps its order while the pointer is over it, so a message arriving cannot
+        // move the row about to be clicked.
+        let latest = store.chat_list_ids();
+        let hovering = ui.rect_contains_pointer(ui.max_rect());
+        let ids = if hovering {
+            crate::sync::hold_order(&self.chat_list_shown, latest)
+        } else {
+            latest
+        };
+        self.chat_list_shown = ids.clone();
+
         if self.selected_conversation.is_none()
-            && let Some(first) = store.order.first().cloned()
+            && let Some(first) = ids.first().cloned()
         {
             self.select_conversation(first);
         }
@@ -250,7 +278,7 @@ impl App {
             .id_salt("chat_list_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
-                if store.order.is_empty() {
+                if ids.is_empty() {
                     ui.add_space(ds::GAP);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("Chưa có cuộc trò chuyện nào.").color(t.muted_fg));
@@ -263,7 +291,7 @@ impl App {
                 }
 
                 let mut picked: Option<(String, u64)> = None;
-                for id in &store.order {
+                for id in &ids {
                     let Some(conv) = store.conversations.get(id) else {
                         continue;
                     };
@@ -338,13 +366,18 @@ impl App {
 
     fn account_menu_window(&mut self, ui: &mut Ui) {
         let t = Tokens::of(ui);
+        let ctx = ui.ctx().clone();
         let mut close = false;
         let mut do_sign_out = false;
-        egui::Window::new("Tài khoản")
+        // A drop-down inside the menu (status expiry) belongs to it: clicks there are not outside.
+        let popup_was_open = egui::Popup::is_any_open(&ctx);
+        let top = ds::TOPBAR_HEIGHT + 6.0;
+        let max_height = (ctx.content_rect().height() - top - 12.0).max(120.0);
+        let shown = egui::Window::new("Tài khoản")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::RIGHT_TOP, vec2(-12.0, ds::TOPBAR_HEIGHT + 6.0))
+            .anchor(Align2::RIGHT_TOP, vec2(-12.0, top))
             .frame(
                 Frame::new()
                     .fill(t.card)
@@ -352,24 +385,30 @@ impl App {
                     .corner_radius(ds::RADIUS)
                     .inner_margin(Margin::same(16)),
             )
-            .show(ui.ctx(), |ui| {
+            .show(&ctx, |ui| {
                 ui.set_min_width(220.0);
-                if let Some(auth) = &self.auth {
-                    ui.label(
-                        RichText::new(&auth.user.display_name)
-                            .font(font_bold(ds::TEXT_LABEL))
-                            .color(t.heading),
-                    );
-                    ui.label(
-                        RichText::new(&auth.user.email)
-                            .font(font_regular(ds::TEXT_SMALL))
-                            .color(t.muted_fg),
-                    );
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(10.0);
-                }
-                self.status_section(ui);
+                // The status form scrolls when the window is short; sign-out stays in view.
+                egui::ScrollArea::vertical()
+                    .max_height((max_height - 32.0 - ACCOUNT_MENU_FOOTER).max(80.0))
+                    .auto_shrink([true, true])
+                    .show(ui, |ui| {
+                        if let Some(auth) = &self.auth {
+                            ui.label(
+                                RichText::new(&auth.user.display_name)
+                                    .font(font_bold(ds::TEXT_LABEL))
+                                    .color(t.heading),
+                            );
+                            ui.label(
+                                RichText::new(&auth.user.email)
+                                    .font(font_regular(ds::TEXT_SMALL))
+                                    .color(t.muted_fg),
+                            );
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(10.0);
+                        }
+                        self.status_section(ui);
+                    });
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(10.0);
@@ -382,6 +421,25 @@ impl App {
                     close = true;
                 }
             });
+        if let Some(shown) = shown {
+            let (escape, pressed_at) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Escape),
+                    i.pointer
+                        .any_pressed()
+                        .then(|| i.pointer.interact_pos())
+                        .flatten(),
+                )
+            });
+            let outside = pressed_at.is_some_and(|pos| {
+                !popup_was_open
+                    && !shown.response.rect.contains(pos)
+                    && !self.account_button_rect.is_some_and(|r| r.contains(pos))
+            });
+            if escape || outside {
+                close = true;
+            }
+        }
         if close {
             self.show_account_menu = false;
         }

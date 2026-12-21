@@ -207,6 +207,12 @@ pub struct App {
     pub search_rect: Option<egui::Rect>,
     pub activity_filter: vietmeet_client::v1::ActivityFilter,
     pub show_account_menu: bool,
+    /// The tab drawn last frame, to notice leaving Hoạt động.
+    pub shown_tab: AppTab,
+    /// The conversation ids as the chat list drew them last frame.
+    pub chat_list_shown: Vec<String>,
+    /// Where the avatar button is, so a click on it is not an outside click of its menu.
+    pub account_button_rect: Option<eframe::egui::Rect>,
     pub new_chat: NewChatDialog,
 
     // M6 teams and channels (see teams.rs: adapter until the server routes exist).
@@ -372,6 +378,9 @@ impl App {
             search_rect: None,
             activity_filter: Default::default(),
             show_account_menu: false,
+            shown_tab: AppTab::default(),
+            chat_list_shown: Vec::new(),
+            account_button_rect: None,
             new_chat: NewChatDialog::default(),
             teams_api: Arc::new(V1Teams::new(v1.clone())),
             teams: TeamsState::default(),
@@ -473,6 +482,7 @@ impl App {
         self.scroll_to_message = None;
         self.highlighted_message = None;
         self.show_account_menu = false;
+        self.chat_list_shown.clear();
         self.search_query.clear();
         self.search.reset();
         self.new_chat.reset();
@@ -991,6 +1001,8 @@ impl App {
         self.ime.reset();
         self.joining = false;
         self.join_error = None;
+        // The code typed in Lịch was used up by this meeting.
+        self.calendar.join_input.clear();
         self.generation += 1;
         self.busy = false;
         self.meeting = None;

@@ -29,6 +29,8 @@ pub(crate) mod shell;
 mod shell_tests;
 mod signin;
 pub(crate) mod teams;
+#[cfg(test)]
+mod ui_fixes_tests;
 
 use eframe::egui::{self, Sense, Ui, vec2};
 

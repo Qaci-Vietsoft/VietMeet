@@ -249,6 +249,11 @@ impl App {
             .map(|a| a.user.id.clone())
             .unwrap_or_default();
         let i_own = team.role_of(&me) == Some(TeamRole::Owner);
+        let owners = team
+            .members
+            .iter()
+            .filter(|m| m.role == TeamRole::Owner)
+            .count();
         let statuses: std::collections::HashMap<String, vietmeet_client::v1::PresenceStatus> = team
             .members
             .iter()
@@ -323,7 +328,7 @@ impl App {
                                             action = Some(MemberAction::Remove(m.user.id.clone()));
                                         }
                                     }
-                                    if i_own {
+                                    if show_role_button(i_own, is_me, m.role, owners) {
                                         let (label, to) = match m.role {
                                             TeamRole::Owner => {
                                                 ("Đặt làm thành viên", TeamRole::Member)
@@ -486,10 +491,10 @@ impl App {
                     });
                 });
                 ui.add_space(8.0);
-                let label = if matches!(kind, TeamDialogKind::NewTeam) {
-                    "Tên nhóm"
+                let (label, example) = if matches!(kind, TeamDialogKind::NewTeam) {
+                    ("Tên nhóm", "Ví dụ: Dự án Sen")
                 } else {
-                    "Tên kênh"
+                    ("Tên kênh", "Ví dụ: Báo cáo tuần")
                 };
                 ui.label(
                     RichText::new(label)
@@ -498,7 +503,7 @@ impl App {
                 );
                 let name = ui.add(
                     egui::TextEdit::singleline(&mut self.team_dialog.name)
-                        .hint_text(RichText::new("Ví dụ: Dự án Sen").color(t.muted_fg))
+                        .hint_text(RichText::new(example).color(t.muted_fg))
                         .margin(Margin::symmetric(12, 10))
                         .desired_width(width - 24.0)
                         .min_size(vec2(width, ds::TAP_TARGET)),
@@ -751,4 +756,24 @@ fn channel_row(ui: &mut Ui, channel: &Channel, selected: bool) -> egui::Response
         );
     }
     response
+}
+
+/// The role button of a member row. An owner cannot demote themself while they are the only
+/// owner: the server refuses it (`last_owner`), so the button is not offered.
+fn show_role_button(i_own: bool, is_me: bool, role: TeamRole, owners: usize) -> bool {
+    i_own && !(is_me && role == TeamRole::Owner && owners <= 1)
+}
+
+#[cfg(test)]
+mod role_button_tests {
+    use super::*;
+
+    #[test]
+    fn sole_owner_cannot_demote_themself() {
+        assert!(!show_role_button(true, true, TeamRole::Owner, 1));
+        assert!(show_role_button(true, true, TeamRole::Owner, 2));
+        assert!(show_role_button(true, false, TeamRole::Owner, 1));
+        assert!(show_role_button(true, false, TeamRole::Member, 1));
+        assert!(!show_role_button(false, false, TeamRole::Member, 1));
+    }
 }

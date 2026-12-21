@@ -1088,26 +1088,36 @@ fn message_bubble(
                                         },
                                     });
                                 }
-                                let pin_text = if msg.pinned { "Bỏ ghim" } else { "Ghim" };
-                                if ui.small_button(pin_text).clicked() {
-                                    actions.push(MessageAction::SetPin {
-                                        message_id: msg.id.clone(),
-                                        pin: !msg.pinned,
-                                    });
-                                }
-                                if mine {
-                                    if ui.small_button("Sửa").clicked() {
-                                        actions.push(MessageAction::StartEdit {
+                                // Less-used actions sit in a "…" menu so the row stays on one line.
+                                let (more, _) = egui::containers::menu::MenuButton::from_button(
+                                    egui::Button::new("…").small(),
+                                )
+                                .ui(ui, |ui| {
+                                    let pin_text = if msg.pinned { "Bỏ ghim" } else { "Ghim" };
+                                    if ui.button(pin_text).clicked() {
+                                        actions.push(MessageAction::SetPin {
                                             message_id: msg.id.clone(),
-                                            body: msg.body.clone(),
+                                            pin: !msg.pinned,
                                         });
+                                        ui.close();
                                     }
-                                    if ui.small_button("Xóa").clicked() {
-                                        actions.push(MessageAction::Delete {
-                                            message_id: msg.id.clone(),
-                                        });
+                                    if mine {
+                                        if ui.button("Sửa").clicked() {
+                                            actions.push(MessageAction::StartEdit {
+                                                message_id: msg.id.clone(),
+                                                body: msg.body.clone(),
+                                            });
+                                            ui.close();
+                                        }
+                                        if ui.button("Xóa").clicked() {
+                                            actions.push(MessageAction::Delete {
+                                                message_id: msg.id.clone(),
+                                            });
+                                            ui.close();
+                                        }
                                     }
-                                }
+                                });
+                                more.on_hover_text("Thêm");
                             });
                         }
 

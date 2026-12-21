@@ -68,6 +68,8 @@ pub struct CallsState {
     pub results: Vec<User>,
     /// What happened to the last call, or why an action failed.
     pub note: Option<String>,
+    /// The note was already shown in the Calls tab, so it must not pop up again elsewhere.
+    pub note_seen: bool,
     polled_at: Option<Instant>,
     polling: bool,
     connects: u64,
@@ -110,6 +112,17 @@ pub(crate) fn others(call: &Call, me: &str) -> String {
         .map(|p| p.user.display_name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The one other person of a 1:1 call, for "add to quay số nhanh" in the history.
+pub(crate) fn other_person(call: &Call, me: &str) -> Option<UserRef> {
+    if call.caller.id != me {
+        return (call.parties.len() <= 1).then(|| call.caller.clone());
+    }
+    match call.parties.as_slice() {
+        [only] if only.user.id != me => Some(only.user.clone()),
+        _ => None,
+    }
 }
 
 /// My answer to a call somebody else placed.
@@ -632,6 +645,13 @@ impl App {
                 });
         }
         let mut dismiss = false;
+        if self.calls.note.is_none() {
+            self.calls.note_seen = false;
+        } else if self.calls.note_seen && self.tab != AppTab::Calls {
+            // The Calls tab already showed it; leaving the tab dismisses it.
+            self.calls.note = None;
+            self.calls.note_seen = false;
+        }
         if let Some(note) = &self.calls.note
             && self.tab != AppTab::Calls
         {
@@ -681,6 +701,7 @@ impl App {
                     ui.set_max_width(720.0);
                     if let Some(note) = &self.calls.note {
                         banner(ui, Tone::Warn, note);
+                        self.calls.note_seen = true;
                     }
                     self.speed_dial_section(ui);
                     ui.add_space(ds::GAP);
@@ -717,7 +738,7 @@ impl App {
         if self.calls.speed_dial.is_empty() {
             muted(
                 ui,
-                "Chưa có ai. Tìm một người bên dưới để gọi hoặc thêm vào đây.",
+                "Chưa có ai. Dùng nút + ở lịch sử cuộc gọi hoặc tìm một người bên dưới để thêm vào đây.",
             );
         }
         ui.add_space(ds::GAP_COMPACT);
@@ -809,6 +830,7 @@ impl App {
             );
         }
         let mut back = None;
+        let mut add_dial = None;
         for call in &self.calls.history {
             let (status, missed) = history_status(call, me);
             let direction = if call.caller.id == me {
@@ -837,6 +859,12 @@ impl App {
                     if ui.button("Gọi lại").clicked() {
                         back = Some(call.clone());
                     }
+                    if let Some(person) = other_person(call, me)
+                        && !self.calls.speed_dial.iter().any(|u| u.id == person.id)
+                        && icon_button(ui, Icon::Plus, "Thêm vào quay số nhanh").clicked()
+                    {
+                        add_dial = Some(person.id);
+                    }
                 });
             });
             ui.separator();
@@ -846,6 +874,13 @@ impl App {
         }
         if let Some(call) = back {
             self.call_back(&call, call.video);
+        }
+        if let Some(id) = add_dial {
+            if self.calls.speed_dial.len() >= SPEED_DIAL_LIMIT {
+                self.calls.note = Some("Danh sách quay số nhanh đã đủ 50 người.".into());
+            } else {
+                self.set_speed_dial(id, true);
+            }
         }
     }
 }

@@ -10,6 +10,8 @@ use crate::widgets::{
     secondary_button, tool_button, tool_size,
 };
 
+/// Room kept under the device settings for "Tham gia", "Quay lại" and the test-mode note.
+const ACTIONS_HEIGHT: f32 = 160.0;
 const PANEL: f32 = 340.0;
 /// Width the side panel may shrink to in a small window.
 const PANEL_MIN: f32 = 240.0;
@@ -67,16 +69,19 @@ impl App {
                     ui.horizontal(|ui| self.device_switches(ui));
                 });
 
+                // The panel uses the whole height: the device settings scroll when they do not
+                // fit, and "Tham gia" stays in view at the bottom.
                 let panel = Rect::from_min_max(
-                    pos2(preview.right() + ds::GAP, top),
+                    pos2(preview.right() + ds::GAP, area.top()),
                     pos2(preview.right() + ds::GAP + side, area.bottom()),
                 );
                 ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        card()(&t).show(ui, |ui| {
-                            ui.set_width(width);
-                            self.prejoin_panel(ui);
-                        });
+                    card()(&t).show(ui, |ui| {
+                        ui.set_width(width);
+                        let settings_height =
+                            (panel.height() - 2.0 * ds::PAD_COMPACT - 2.0 - ACTIONS_HEIGHT)
+                                .max(120.0);
+                        self.prejoin_panel(ui, settings_height);
                     });
                 });
             });
@@ -168,9 +173,18 @@ impl App {
         });
     }
 
-    fn prejoin_panel(&mut self, ui: &mut Ui) {
-        let t = Tokens::of(ui);
+    fn prejoin_panel(&mut self, ui: &mut Ui, settings_height: f32) {
         let width = ui.available_width();
+        egui::ScrollArea::vertical()
+            .id_salt("prejoin_settings")
+            .max_height(settings_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.prejoin_settings(ui, width));
+        self.prejoin_actions(ui, width);
+    }
+
+    fn prejoin_settings(&mut self, ui: &mut Ui, width: f32) {
+        let t = Tokens::of(ui);
         ui.label(
             RichText::new("Sẵn sàng tham gia")
                 .font(font_bold(ds::TEXT_H2))
@@ -243,6 +257,10 @@ impl App {
         if let Some(error) = self.join_error {
             banner(ui, Tone::Error, error);
         }
+    }
+
+    /// "Tham gia" and "Quay lại", always visible under the settings.
+    fn prejoin_actions(&mut self, ui: &mut Ui, width: f32) {
         ui.add_space(4.0);
         if self.joining {
             ui.horizontal(|ui| {
