@@ -99,16 +99,6 @@ struct VEcoBody {
     sub: String,
 }
 
-/// The format before V-Eco's was known, kept for development servers only (the Compose tests).
-#[derive(Deserialize)]
-struct LegacyBody {
-    event_id: String,
-    #[serde(rename = "type")]
-    kind: String,
-    org_id: String,
-    sub: String,
-}
-
 /// How far a signature's timestamp may be from our clock, either way (as V-Eco's V-SDK).
 const TOLERANCE_SECONDS: i64 = 300;
 
@@ -137,16 +127,6 @@ fn verify_v_eco(secret: &str, header: &str, body: &[u8], now: i64) -> bool {
     mac.verify_slice(&v1).is_ok()
 }
 
-/// Legacy `X-FEco-Signature: sha256=<hex HMAC-SHA256 of the raw body>`.
-fn signed_legacy(secret: &str, given: &str, body: &[u8]) -> bool {
-    let Some(bytes) = given.strip_prefix("sha256=").and_then(decode_hex) else {
-        return false;
-    };
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("any key length");
-    mac.update(body);
-    mac.verify_slice(&bytes).is_ok()
-}
-
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
@@ -162,41 +142,30 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 /// Check the signature and read the event.
-fn read_event(app: &App, secret: &str, headers: &HeaderMap, body: &[u8]) -> Result<Event, Error> {
-    if let Some(given) = header(headers, "v-eco-signature") {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs() as i64);
-        if !verify_v_eco(secret, given, body, now) {
-            return Err(INVALID_TOKEN);
-        }
-        let event: VEcoBody = serde_json::from_slice(body).map_err(|_| Error::INVALID_REQUEST)?;
-        // An event signed for another client of V-Eco is not about our users.
-        let ours = std::env::var("VIETMEET_FECO_CLIENT_ID").ok();
-        if ours.is_some_and(|ours| event.client_id.as_deref() != Some(&ours)) {
-            return Err(Error::INVALID_REQUEST);
-        }
-        let digest: String = Sha256::digest(body)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        return Ok(Event {
-            id: format!("v-eco:{digest}"),
-            kind: event.event,
-            org_id: None,
-            sub: event.sub,
-        });
-    }
-    // Development servers (Compose tests) still take the old format.
-    let legacy = header(headers, "x-feco-signature");
-    if !app.dev_auth || !legacy.is_some_and(|given| signed_legacy(secret, given, body)) {
+fn read_event(secret: &str, headers: &HeaderMap, body: &[u8]) -> Result<Event, Error> {
+    let Some(given) = header(headers, "v-eco-signature") else {
+        return Err(INVALID_TOKEN);
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    if !verify_v_eco(secret, given, body, now) {
         return Err(INVALID_TOKEN);
     }
-    let event: LegacyBody = serde_json::from_slice(body).map_err(|_| Error::INVALID_REQUEST)?;
+    let event: VEcoBody = serde_json::from_slice(body).map_err(|_| Error::INVALID_REQUEST)?;
+    // An event signed for another client of V-Eco is not about our users.
+    let ours = std::env::var("VIETMEET_FECO_CLIENT_ID").ok();
+    if ours.is_some_and(|ours| event.client_id.as_deref() != Some(&ours)) {
+        return Err(Error::INVALID_REQUEST);
+    }
+    let digest: String = Sha256::digest(body)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     Ok(Event {
-        id: event.event_id,
-        kind: event.kind,
-        org_id: Some(event.org_id),
+        id: format!("v-eco:{digest}"),
+        kind: event.event,
+        org_id: None,
         sub: event.sub,
     })
 }
@@ -209,7 +178,7 @@ pub(super) async fn webhook(
     let Some(secret) = app.webhook_secret.as_deref() else {
         return Err(Error(StatusCode::NOT_FOUND, codes::NOT_FOUND));
     };
-    let event = read_event(&app, secret, &headers, &body)?;
+    let event = read_event(secret, &headers, &body)?;
     if event.id.is_empty() || event.id.len() > 200 {
         return Err(Error::INVALID_REQUEST);
     }
@@ -346,22 +315,5 @@ mod tests {
         ] {
             assert!(!verify_v_eco(SECRET, &bad, BODY, now), "{bad}");
         }
-    }
-
-    #[test]
-    fn the_legacy_signature_is_only_the_old_format() {
-        let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
-        mac.update(BODY);
-        let hex: String = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert!(signed_legacy(SECRET, &format!("sha256={hex}"), BODY));
-        assert!(!signed_legacy("other", &format!("sha256={hex}"), BODY));
-        assert!(!signed_legacy(SECRET, "sha256=zz", BODY));
-        // A V-Eco header is not a legacy signature.
-        assert!(!verify_v_eco(SECRET, &format!("sha256={hex}"), BODY, 0));
     }
 }
