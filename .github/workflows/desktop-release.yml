@@ -1,0 +1,107 @@
+name: Desktop release
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-release.yml'
+      - 'apps/desktop/package/**'
+      - 'apps/desktop/src/config.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux-x64
+          - runner: windows-latest
+            platform: windows-x64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_BUILD_JOBS: 4
+      VIETMEET_PACKAGED_API_URL: ${{ vars.VIETMEET_TEST_API_URL || 'https://vietmeet-test-api.onrender.com' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev pkg-config
+          if ! command -v clang++-21; then
+            wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+            sudo bash /tmp/llvm.sh 21
+          fi
+          echo 'CC=clang-21' >> "$GITHUB_ENV"
+          echo 'CXX=clang++-21' >> "$GITHUB_ENV"
+      - if: runner.os != 'Windows'
+        run: cargo build --locked --release -p desktop
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p desktop --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (cargo pkgid -p desktop).Split('@')[-1]
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyVersion=$version" apps/desktop/package/installer.iss
+          exit $LASTEXITCODE
+      - if: runner.os == 'Linux'
+        run: |
+          version="$(cargo pkgid -p desktop)"
+          mkdir -p stage/DEBIAN stage/usr/bin dist
+          install -m 755 target/release/desktop stage/usr/bin/vietmeet
+          install -Dm644 apps/desktop/package/vietmeet.desktop stage/usr/share/applications/vietmeet.desktop
+          {
+            echo 'Package: vietmeet'
+            echo "Version: ${version##*@}"
+            echo 'Architecture: amd64'
+            echo 'Maintainer: Qaci Vietsoft'
+            echo 'Depends: libc6, libgcc-s1, libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libx11-6, libgl1, libwayland-client0, libpulse0'
+            echo 'Recommends: xdg-desktop-portal'
+            echo 'Description: VietMeet desktop'
+          } > stage/DEBIAN/control
+          dpkg-deb --root-owner-group --build stage dist/VietMeet-linux-x64.deb
+      - if: runner.os == 'macOS'
+        run: |
+          version="$(cargo pkgid -p desktop)"
+          app=stage/VietMeet.app
+          mkdir -p "$app/Contents/MacOS" dist
+          install -m 755 target/release/desktop "$app/Contents/MacOS/vietmeet"
+          cp apps/desktop/package/Info.plist "$app/Contents/"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${version##*@}" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${version##*@}" "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          ln -s /Applications stage/Applications
+          hdiutil create -volname VietMeet -srcfolder stage -format UDZO dist/VietMeet-macos-arm64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease dist/*
+          fi
