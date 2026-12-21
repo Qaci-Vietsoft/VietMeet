@@ -193,6 +193,7 @@ pub struct App {
     // M1 shell & chat state.
     pub auth: Option<AuthState>,
     pub signing_in: bool,
+    pub signin_invite_code: String,
     pub signin_error: Option<&'static str>,
     pub sync: Option<SyncSession>,
     pub tab: AppTab,
@@ -357,6 +358,7 @@ impl App {
             last_paint: Instant::now(),
             auth: None,
             signing_in: false,
+            signin_invite_code: String::new(),
             signin_error: None,
             sync: None,
             tab: AppTab::Chat,
@@ -421,9 +423,18 @@ impl App {
             self.signin_error = Some("Nhập địa chỉ email hợp lệ.");
             return;
         }
+        let invite_code = self.signin_invite_code.trim();
+        let v1 = if invite_code.is_empty() {
+            self.v1.clone()
+        } else {
+            let Ok(client) = HttpV1Client::new(&self.config.api_url) else {
+                self.signin_error = Some("Địa chỉ máy chủ không hợp lệ.");
+                return;
+            };
+            Arc::new(client.with_invite_code(invite_code))
+        };
         self.signin_error = None;
         self.signing_in = true;
-        let v1 = self.v1.clone();
         self.spawn(async move {
             Msg::SignedIn(
                 v1.dev_sign_in(DevSignIn {

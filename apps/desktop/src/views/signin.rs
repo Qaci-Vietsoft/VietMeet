@@ -124,12 +124,31 @@ impl App {
             if email_resp.changed() {
                 self.signin_error = None;
             }
+            let invite_submitted = if option_env!("VIETMEET_PACKAGED_API_URL").is_some() {
+                ui.add_space(ds::GAP_COMPACT);
+                let label = ui.label("Mã mời");
+                let response = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.signin_invite_code)
+                            .password(true)
+                            .margin(egui::Margin::symmetric(14, 12))
+                            .desired_width(WIDTH - 28.0)
+                            .min_size(vec2(WIDTH, ds::CONTROL_HEIGHT)),
+                    )
+                    .labelled_by(label.id);
+                if response.changed() {
+                    self.signin_error = None;
+                }
+                entered(ui, &response)
+            } else {
+                false
+            };
             if let Some(error) = self.signin_error {
                 ui.add_space(4.0);
                 banner(ui, Tone::Error, error);
             }
             ui.add_space(ds::GAP_COMPACT);
-            let submit = entered(ui, &email_resp) || entered(ui, &name_resp);
+            let submit = invite_submitted || entered(ui, &email_resp) || entered(ui, &name_resp);
             if primary_button(ui, "Đăng nhập", WIDTH).clicked() || submit {
                 self.sign_in();
             }
