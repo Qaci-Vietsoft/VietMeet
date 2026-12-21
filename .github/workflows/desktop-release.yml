@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   package:
     strategy:
@@ -47,18 +51,20 @@ jobs:
         run: |
           cargo build --locked --release -p desktop --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = (cargo pkgid -p desktop).Split('@')[-1]
+          $version = (cargo pkgid -p desktop) -split '[#@]' | Select-Object -Last 1
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyVersion=$version" apps/desktop/package/installer.iss
           exit $LASTEXITCODE
       - if: runner.os == 'Linux'
         run: |
           version="$(cargo pkgid -p desktop)"
+          version="${version##*#}"
+          version="${version##*@}"
           mkdir -p stage/DEBIAN stage/usr/bin dist
           install -m 755 target/release/desktop stage/usr/bin/vietmeet
           install -Dm644 apps/desktop/package/vietmeet.desktop stage/usr/share/applications/vietmeet.desktop
           {
             echo 'Package: vietmeet'
-            echo "Version: ${version##*@}"
+            echo "Version: ${version}"
             echo 'Architecture: amd64'
             echo 'Maintainer: Qaci Vietsoft'
             echo 'Depends: libc6, libgcc-s1, libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libx11-6, libgl1, libwayland-client0, libpulse0'
@@ -69,12 +75,14 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           version="$(cargo pkgid -p desktop)"
+          version="${version##*#}"
+          version="${version##*@}"
           app=stage/VietMeet.app
           mkdir -p "$app/Contents/MacOS" dist
           install -m 755 target/release/desktop "$app/Contents/MacOS/vietmeet"
           cp apps/desktop/package/Info.plist "$app/Contents/"
-          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${version##*@}" "$app/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${version##*@}" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${version}" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${version}" "$app/Contents/Info.plist"
           codesign --force --sign - "$app"
           ln -s /Applications stage/Applications
           hdiutil create -volname VietMeet -srcfolder stage -format UDZO dist/VietMeet-macos-arm64.dmg
