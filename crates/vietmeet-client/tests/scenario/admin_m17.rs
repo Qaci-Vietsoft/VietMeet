@@ -55,10 +55,11 @@ async fn org(client: &dyn V1Client) -> Org {
             .await
             .unwrap()
     };
+    let member_sub = format!("member-{suffix}");
     Org {
         admin: sign_in("admin", "Quản trị", true).await,
-        member: sign_in("member", "Thành viên", false).await,
-        member_sub: "member".into(),
+        member: sign_in(&member_sub, "Thành viên", false).await,
+        member_sub,
         id,
         suffix,
     }
