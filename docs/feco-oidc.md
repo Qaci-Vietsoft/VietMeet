@@ -37,5 +37,3 @@ Run Hydra (`oryd/hydra:v2.3.0 serve all --dev`, in-memory DSN) with a login and 
 ## Lifecycle webhooks
 
 Set the webhook address of the app in the V-Eco developer portal to `https://<host>/api/v1/webhooks/feco`. V-Eco signs each request with `V-Eco-Signature: t=<unix seconds>,v1=<hex>` (`v1` = HMAC-SHA256 of `"<t>.<raw body>"` with the signing key). VietMeet refuses a timestamp more than 5 minutes from its clock, handles each event once (V-Eco sends no event id, so the body's SHA-256 is the key; V-Eco's retries resend the same body) and acts on `user.revoked` (sessions end) and `user.deleted` (sessions end, profile anonymised). Other events are acknowledged and ignored. The user is found by the pairwise `sub`; if `VIETMEET_FECO_CLIENT_ID` is set, events for another client id are refused. Keep the servers' clocks in sync (NTP).
-
-The old `X-FEco-Signature: sha256=` format is accepted only when `VIETMEET_DEV_AUTH=1` (tests); a production server refuses it.

@@ -55,10 +55,11 @@ async fn org(client: &dyn V1Client) -> Org {
             .await
             .unwrap()
     };
+    let member_sub = format!("member-{suffix}");
     Org {
         admin: sign_in("admin", "Quản trị", true).await,
-        member: sign_in("member", "Thành viên", false).await,
-        member_sub: "member".into(),
+        member: sign_in(&member_sub, "Thành viên", false).await,
+        member_sub,
         id,
         suffix,
     }
@@ -141,13 +142,18 @@ async fn send(body: &serde_json::Value, signature: Option<String>) -> reqwest::R
         .header("content-type", "application/json")
         .body(bytes.clone());
     if let Some(signature) = signature {
-        request = request.header("x-feco-signature", signature);
+        request = request.header("v-eco-signature", signature);
     }
     request.send().await.unwrap()
 }
 
 fn sign(body: &serde_json::Value, secret: &str) -> String {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(format!("{t}.").as_bytes());
     mac.update(&serde_json::to_vec(body).unwrap());
     let hex: String = mac
         .finalize()
@@ -155,15 +161,15 @@ fn sign(body: &serde_json::Value, secret: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("sha256={hex}")
+    format!("t={t},v1={hex}")
 }
 
 async fn deliver(body: &serde_json::Value) -> reqwest::Response {
     send(body, Some(sign(body, &secret()))).await
 }
 
-fn event(id: &str, kind: &str, org: &Org, sub: &str) -> serde_json::Value {
-    json!({"event_id": id, "type": kind, "org_id": org.id, "sub": sub})
+fn event(id: &str, kind: &str, _org: &Org, sub: &str) -> serde_json::Value {
+    json!({"event": kind, "client_id": null, "sub": sub, "occurred_at": id})
 }
 
 async fn again(client: &dyn V1Client, org: &Org, sub: &str, name: &str) -> Session {
