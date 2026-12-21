@@ -67,8 +67,8 @@ jobs:
             echo "Version: ${version}"
             echo 'Architecture: amd64'
             echo 'Maintainer: Qaci Vietsoft'
-            echo 'Depends: libc6 (>= 2.39), libgcc-s1, libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libx11-6, libgl1, libwayland-client0, libpulse0'
-            echo 'Recommends: xdg-desktop-portal'
+            echo 'Depends: libc6 (>= 2.39), libgcc-s1, libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libgl1, libwayland-client0, libpulse0'
+            echo 'Recommends: gnome-keyring, xdg-desktop-portal'
             echo 'Description: VietMeet desktop'
           } > stage/DEBIAN/control
           dpkg-deb --root-owner-group --build stage dist/VietMeet-linux-x64.deb
