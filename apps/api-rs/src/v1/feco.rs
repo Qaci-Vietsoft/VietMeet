@@ -1,13 +1,17 @@
-//! M16: sign in with F-Eco (design.md §3.13). The API trusts the issuer's answer for an
-//! authorization or launch code and maps `(organisation, pairwise sub)` to a VietMeet user.
-use std::{collections::HashSet, sync::Mutex, time::Duration};
+//! M16: sign in with F-Eco. The API is an OpenID Connect client of V-Eco (see `oidc.rs`): it redeems
+//! the authorization or launch code, verifies the ID token and maps `(organisation, pairwise sub)`
+//! to a VietMeet user.
+use std::{collections::HashSet, sync::Mutex};
 
 use axum::{Json, extract::State, http::StatusCode};
 use sqlx::{PgConnection, types::Json as SqlJson};
 use uuid::Uuid;
 use vietmeet_core::v1::*;
 
-use super::{Body, identity};
+use super::{
+    Body, identity,
+    oidc::{Failure, Oidc, Settings},
+};
 use crate::{App, Error};
 
 const INVALID_GRANT: Error = Error(StatusCode::BAD_REQUEST, codes::INVALID_GRANT);
@@ -20,35 +24,22 @@ pub(crate) enum Issuer {
     Off,
     /// Codes carry the identity themselves ([`FecoIdentity::stub_code`]). Development servers only.
     Stub(Mutex<HashSet<String>>),
-    /// `POST {url}/v1/exchange` with the client secret as bearer token (design.md §3.13).
-    Http {
-        url: String,
-        secret: String,
-        client: reqwest::Client,
-    },
+    /// A standard OIDC provider found through discovery (V-Eco).
+    Oidc(Box<Oidc>),
 }
 
 impl Issuer {
     /// `VIETMEET_FECO_STUB=1` needs development sign-in to be on as well, so a release
-    /// configuration cannot accept stub codes. Otherwise `VIETMEET_FECO_URL` and
-    /// `VIETMEET_FECO_CLIENT_SECRET` select the real issuer.
+    /// configuration cannot accept stub codes. Otherwise `VIETMEET_FECO_ISSUER` and
+    /// `VIETMEET_FECO_CLIENT_ID` (and usually `VIETMEET_FECO_CLIENT_SECRET`) select the real issuer.
     pub(crate) fn from_env(dev_auth: bool) -> Self {
-        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        if dev_auth && var("VIETMEET_FECO_STUB").as_deref() == Some("1") {
+        let stub = std::env::var("VIETMEET_FECO_STUB").is_ok_and(|value| value == "1");
+        if dev_auth && stub {
             return Self::Stub(Mutex::default());
         }
-        match (var("VIETMEET_FECO_URL"), var("VIETMEET_FECO_CLIENT_SECRET")) {
-            (Some(url), Some(secret)) => Self::Http {
-                url: url.trim_end_matches('/').to_owned(),
-                secret,
-                client: reqwest::Client::builder()
-                    .timeout(Duration::from_secs(10))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .expect("HTTP client"),
-            },
-            _ => Self::Off,
-        }
+        Settings::from_env().map_or(Self::Off, |settings| {
+            Self::Oidc(Box::new(Oidc::new(settings)))
+        })
     }
 
     async fn identity(&self, request: &FecoExchange) -> Result<FecoIdentity, Error> {
@@ -62,27 +53,13 @@ impl Issuer {
                 }
                 Ok(identity)
             }
-            Self::Http {
-                url,
-                secret,
-                client,
-            } => {
-                let response = client
-                    .post(format!("{url}/v1/exchange"))
-                    .bearer_auth(secret)
-                    .json(request)
-                    .send()
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
-                let status = response.status();
-                if status.is_client_error() {
-                    return Err(INVALID_GRANT);
-                }
-                if !status.is_success() {
-                    return Err(UNAVAILABLE);
-                }
-                response.json().await.map_err(|_| UNAVAILABLE)
-            }
+            Self::Oidc(oidc) => oidc
+                .sign_in(request)
+                .await
+                .map_err(|failure| match failure {
+                    Failure::Refused => INVALID_GRANT,
+                    Failure::Unavailable => UNAVAILABLE,
+                }),
         }
     }
 }
@@ -91,10 +68,14 @@ pub(super) async fn config(State(app): State<App>) -> Json<AuthConfig> {
     let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     Json(AuthConfig {
         dev_sign_in: app.dev_auth,
-        feco: (!matches!(*app.issuer, Issuer::Off)).then(|| FecoConfig {
-            authorize_url: var("VIETMEET_FECO_AUTHORIZE_URL"),
-            client_id: var("VIETMEET_FECO_CLIENT_ID"),
-        }),
+        feco: match &*app.issuer {
+            Issuer::Off => None,
+            Issuer::Stub(_) => Some(FecoConfig {
+                authorize_url: var("VIETMEET_FECO_AUTHORIZE_URL"),
+                client_id: var("VIETMEET_FECO_CLIENT_ID"),
+            }),
+            Issuer::Oidc(oidc) => Some(oidc.config().await),
+        },
     })
 }
 
@@ -186,82 +167,7 @@ pub(super) async fn exchange(
 
 #[cfg(test)]
 mod tests {
-    use axum::{Router, extract::Request, http::header, routing::post};
-
     use super::*;
-
-    /// A stand-in for the F-Eco token service: `ok` answers an identity for the right secret.
-    async fn serve() -> String {
-        let app = Router::new().route(
-            "/v1/exchange",
-            post(|request: Request| async move {
-                let authorized = request
-                    .headers()
-                    .get(header::AUTHORIZATION)
-                    .is_some_and(|value| value == "Bearer shh");
-                let body = axum::body::to_bytes(request.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                let code = body["launch_code"].as_str().unwrap_or_default().to_owned();
-                match (authorized, code.as_str()) {
-                    (false, _) => (StatusCode::UNAUTHORIZED, String::new()),
-                    (_, "ok") => (
-                        StatusCode::OK,
-                        r#"{"org_id":"o1","org_name":"Acme","sub":"s1","name":"Hà","email":"ha@example.test","admin":true}"#.into(),
-                    ),
-                    (_, "used") => (StatusCode::BAD_REQUEST, String::new()),
-                    (_, "broken") => (StatusCode::OK, "not json".into()),
-                    _ => (StatusCode::INTERNAL_SERVER_ERROR, String::new()),
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        url
-    }
-
-    fn issuer(url: String, secret: &str) -> Issuer {
-        Issuer::Http {
-            url,
-            secret: secret.into(),
-            client: reqwest::Client::new(),
-        }
-    }
-
-    fn launch(code: &str) -> FecoExchange {
-        FecoExchange::LaunchCode {
-            launch_code: code.into(),
-        }
-    }
-
-    /// The error code, or the identity when it worked.
-    async fn ask(issuer: &Issuer, code: &str) -> Result<FecoIdentity, &'static str> {
-        issuer
-            .identity(&launch(code))
-            .await
-            .map_err(|error| error.1)
-    }
-
-    #[tokio::test]
-    async fn http_issuer_maps_answers() {
-        let url = serve().await;
-        let good = issuer(url.clone(), "shh");
-        let identity = ask(&good, "ok").await.unwrap();
-        assert_eq!(identity.sub, "s1");
-        assert!(identity.admin);
-        assert!(identity.checked().is_some());
-        // The issuer refusing the code is the user's problem; anything else is ours to retry.
-        assert_eq!(ask(&good, "used").await.unwrap_err(), codes::INVALID_GRANT);
-        assert_eq!(ask(&good, "broken").await.unwrap_err(), codes::UNAVAILABLE);
-        assert_eq!(ask(&good, "boom").await.unwrap_err(), codes::UNAVAILABLE);
-        // A wrong client secret comes back as a client error from the issuer.
-        let wrong = issuer(url, "nope");
-        assert_eq!(ask(&wrong, "ok").await.unwrap_err(), codes::INVALID_GRANT);
-        let down = issuer("http://127.0.0.1:1".into(), "shh");
-        assert_eq!(ask(&down, "ok").await.unwrap_err(), codes::UNAVAILABLE);
-    }
 
     #[tokio::test]
     async fn stub_codes_work_once() {
@@ -276,10 +182,18 @@ mod tests {
             nonce: None,
         };
         let code = identity.stub_code();
-        assert_eq!(ask(&stub, &code).await.unwrap(), identity);
-        assert_eq!(ask(&stub, &code).await.unwrap_err(), codes::INVALID_GRANT);
+        let ask = |code: String| {
+            let stub = &stub;
+            async move {
+                stub.identity(&FecoExchange::LaunchCode { launch_code: code })
+                    .await
+                    .map_err(|error| error.1)
+            }
+        };
+        assert_eq!(ask(code.clone()).await.unwrap(), identity);
+        assert_eq!(ask(code).await.unwrap_err(), codes::INVALID_GRANT);
         assert_eq!(
-            ask(&stub, "garbage").await.unwrap_err(),
+            ask("garbage".into()).await.unwrap_err(),
             codes::INVALID_GRANT
         );
     }

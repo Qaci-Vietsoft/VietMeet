@@ -196,7 +196,8 @@ fn decode_component(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The page the user signs in on.
+/// The page the user signs in on. The nonce is the PKCE challenge: the server recomputes it from
+/// the verifier and checks it in the ID token, so the exchange needs no extra field.
 pub fn authorize_url(
     base: &str,
     client_id: &str,
@@ -206,12 +207,13 @@ pub fn authorize_url(
 ) -> String {
     let sep = if base.contains('?') { '&' } else { '?' };
     format!(
-        "{base}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&scope={}&state={}",
+        "{base}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&scope={}&state={}&nonce={}",
         encode_component(client_id),
         encode_component(redirect_uri),
         encode_component(challenge),
         encode_component("openid profile email"),
         encode_component(state),
+        encode_component(challenge),
     )
 }
 
@@ -444,7 +446,9 @@ mod tests {
         );
         assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A5555%2Fcallback"));
         assert!(url.contains("code_challenge=CH&code_challenge_method=S256"));
-        assert!(url.ends_with("&state=st"));
+        assert!(url.contains("&scope=openid%20profile%20email&state=st"));
+        // The nonce equals the challenge: the server recomputes it from the verifier.
+        assert!(url.ends_with("&nonce=CH"));
         let with_query = authorize_url("https://id.example/a?x=1", "c", "r", "h", "s");
         assert!(with_query.contains("a?x=1&response_type=code"));
     }
