@@ -7,6 +7,7 @@ on:
       - '.github/workflows/desktop-release.yml'
       - 'apps/desktop/package/**'
       - 'apps/desktop/src/config.rs'
+      - 'apps/desktop/src/main.rs'
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             platform: linux-x64
           - runner: windows-latest
             platform: windows-x64
@@ -54,7 +55,8 @@ jobs:
           $version = (cargo pkgid -p desktop) -split '[#@]' | Select-Object -Last 1
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyVersion=$version" apps/desktop/package/installer.iss
           exit $LASTEXITCODE
-      - if: runner.os == 'Linux'
+      - name: Build Debian package
+        if: runner.os == 'Linux'
         run: |
           version="$(cargo pkgid -p desktop)"
           version="${version##*#}"
@@ -67,11 +69,32 @@ jobs:
             echo "Version: ${version}"
             echo 'Architecture: amd64'
             echo 'Maintainer: Qaci Vietsoft'
-            echo 'Depends: libc6 (>= 2.39), libgcc-s1, libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libgl1, libwayland-client0, libpulse0'
+            echo 'Depends: libc6 (>= 2.35), libgcc-s1, libglib2.0-0 | libglib2.0-0t64, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libgl1, libwayland-client0, libpulse0'
             echo 'Recommends: gnome-keyring, xdg-desktop-portal'
             echo 'Description: VietMeet desktop'
           } > stage/DEBIAN/control
           dpkg-deb --root-owner-group --build stage dist/VietMeet-linux-x64.deb
+      - name: Verify glibc compatibility and CLI
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          binary=stage/usr/bin/vietmeet
+          max_glibc="$(objdump -T "$binary" |
+            awk '/\*UND\*/ { for (i = 1; i <= NF; i++) if ($i ~ /^\(GLIBC_/) { gsub(/[()]/, "", $i); print $i } }' |
+            sort -V | tail -n 1)"
+          echo "Maximum required glibc symbol version: ${max_glibc:-missing}"
+          test -n "$max_glibc"
+          test "$(printf '%s\n' "$max_glibc" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35
+          sudo apt-get install -y --no-install-recommends ./dist/VietMeet-linux-x64.deb
+          ldd /usr/bin/vietmeet
+          version="$(dpkg-deb -f dist/VietMeet-linux-x64.deb Version)"
+          export LD_BIND_NOW=1
+          reported_version="$(timeout 10s /usr/bin/vietmeet --version)"
+          test "$reported_version" = "VietMeet $version"
+          help="$(timeout 10s /usr/bin/vietmeet --help)"
+          printf '%s\n' "$help"
+          grep -Fx 'Usage: vietmeet [OPTIONS] [vietmeet://LINK]' <<< "$help"
+          grep -F -- '--version' <<< "$help"
       - if: runner.os == 'macOS'
         run: |
           version="$(cargo pkgid -p desktop)"

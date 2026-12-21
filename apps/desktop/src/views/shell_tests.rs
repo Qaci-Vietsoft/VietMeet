@@ -1036,6 +1036,8 @@ fn teams_private_channel_is_marked_and_duplicate_name_is_refused() {
         .get_by_role_and_label(Role::Button, "Tạo kênh")
         .click();
     settle(&mut harness, |a| a.teams.selected.is_some());
+    // The row appears when the channel list has been reloaded, a little after the selection.
+    wait_for_button(&mut harness, "Kênh Ban điều hành, riêng tư");
     harness.get_by_role_and_label(Role::Button, "Kênh Ban điều hành, riêng tư");
 
     // Same name in another case: the server says already_exists and the dialog stays open.
