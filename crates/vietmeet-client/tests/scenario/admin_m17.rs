@@ -167,8 +167,8 @@ async fn deliver(body: &serde_json::Value) -> reqwest::Response {
     send(body, Some(sign(body, &secret()))).await
 }
 
-fn event(_id: &str, kind: &str, _org: &Org, sub: &str) -> serde_json::Value {
-    json!({"event": kind, "client_id": null, "sub": sub, "occurred_at": "2026-12-21T08:00:00Z"})
+fn event(id: &str, kind: &str, _org: &Org, sub: &str) -> serde_json::Value {
+    json!({"event": kind, "client_id": null, "sub": sub, "occurred_at": id})
 }
 
 async fn again(client: &dyn V1Client, org: &Org, sub: &str, name: &str) -> Session {
