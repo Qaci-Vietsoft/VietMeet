@@ -40,13 +40,16 @@ async fn org(client: &dyn V1Client) -> Org {
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     );
     let id = format!("org-{suffix}");
+    // V-Eco webhooks carry only the `sub`, so it must be unique across the organisations that the
+    // tests of a shared stack create in parallel; otherwise one test revokes another's member.
     let sign_in = async |sub: &str, name: &str, admin: bool| {
+        let sub = format!("{sub}-{suffix}");
         let identity = FecoIdentity {
             org_id: id.clone(),
             org_name: Some(format!("Công ty {suffix}")),
-            sub: sub.into(),
+            sub: sub.clone(),
             name: name.into(),
-            email: format!("{sub}-{suffix}@example.test"),
+            email: format!("{sub}@example.test"),
             admin,
             nonce: Some(SEQUENCE.fetch_add(1, Ordering::Relaxed).to_string()),
         };
@@ -60,8 +63,8 @@ async fn org(client: &dyn V1Client) -> Org {
     Org {
         admin: sign_in("admin", "Quản trị", true).await,
         member: sign_in("member", "Thành viên", false).await,
-        admin_sub: "admin".into(),
-        member_sub: "member".into(),
+        admin_sub: format!("admin-{suffix}"),
+        member_sub: format!("member-{suffix}"),
         id,
         suffix,
     }
@@ -393,7 +396,7 @@ async fn again(client: &dyn V1Client, org: &Org, sub: &str, name: &str) -> Sessi
         org_name: None,
         sub: sub.into(),
         name: name.into(),
-        email: format!("{sub}-{}@example.test", org.suffix),
+        email: format!("{sub}@example.test"),
         admin: false,
         nonce: Some(format!(
             "again-{}",
