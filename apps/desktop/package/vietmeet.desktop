@@ -3,3 +3,6 @@ Type=Application
 Name=VietMeet
 Exec=vietmeet
 Categories=Network;InstantMessaging;
+Icon=vietmeet
+StartupWMClass=vietmeet
+Comment=VietMeet video meetings

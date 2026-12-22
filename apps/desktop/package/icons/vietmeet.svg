@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="VietMeet">
+  <title>VietMeet</title>
+  <rect width="64" height="64" rx="14" fill="#4338CA"></rect>
+  <rect x="9" y="18" width="33" height="28" rx="7" fill="#FFF"></rect>
+  <path d="M44 27l11-7v24l-11-7z" fill="#C7D2FE"></path>
+  <path d="M18 26l7.5 13L33 26" fill="none" stroke="#4338CA" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
