@@ -64,6 +64,10 @@ jobs:
           mkdir -p stage/DEBIAN stage/usr/bin dist
           install -m 755 target/release/desktop stage/usr/bin/vietmeet
           install -Dm644 apps/desktop/package/vietmeet.desktop stage/usr/share/applications/vietmeet.desktop
+          for size in 16 32 48 64 128 256 512; do
+            install -Dm644 "apps/desktop/package/icons/vietmeet-${size}.png" "stage/usr/share/icons/hicolor/${size}x${size}/apps/vietmeet.png"
+          done
+          install -Dm644 apps/desktop/package/icons/vietmeet.svg stage/usr/share/icons/hicolor/scalable/apps/vietmeet.svg
           {
             echo 'Package: vietmeet'
             echo "Version: ${version}"
@@ -104,6 +108,8 @@ jobs:
           mkdir -p "$app/Contents/MacOS" dist
           install -m 755 target/release/desktop "$app/Contents/MacOS/vietmeet"
           cp apps/desktop/package/Info.plist "$app/Contents/"
+          mkdir -p "$app/Contents/Resources"
+          cp apps/desktop/package/icons/vietmeet.icns "$app/Contents/Resources/"
           /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${version}" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${version}" "$app/Contents/Info.plist"
           codesign --force --sign - "$app"

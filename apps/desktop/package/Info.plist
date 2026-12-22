@@ -5,6 +5,7 @@
     <key>CFBundleIdentifier</key><string>com.qacivietsoft.vietmeet</string>
     <key>CFBundleName</key><string>VietMeet</string>
     <key>CFBundleExecutable</key><string>vietmeet</string>
+    <key>CFBundleIconFile</key><string>vietmeet</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>NSCameraUsageDescription</key><string>VietMeet uses your camera in meetings.</string>
     <key>NSMicrophoneUsageDescription</key><string>VietMeet uses your microphone in meetings.</string>
