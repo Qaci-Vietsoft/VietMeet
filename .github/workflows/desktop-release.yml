@@ -8,6 +8,8 @@ on:
       - 'apps/desktop/package/**'
       - 'apps/desktop/src/config.rs'
       - 'apps/desktop/src/main.rs'
+      - 'integrations/f-eco/f-app.toml'
+      - 'scripts/feco_zip.py'
 
 permissions:
   contents: read
@@ -115,6 +117,34 @@ jobs:
           codesign --force --sign - "$app"
           ln -s /Applications stage/Applications
           hdiutil create -volname VietMeet -srcfolder stage -format UDZO dist/VietMeet-macos-arm64.dmg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build V-Launcher zip
+        shell: bash
+        run: |
+          # Portable package for the V-Eco store: no installer, `entry` in
+          # integrations/f-eco/f-app.toml is the path of the executable inside the zip.
+          platform='${{ matrix.platform }}'
+          root="feco/$platform"
+          mkdir -p "$root/LICENSES" dist
+          cp apps/desktop/assets/fonts/OFL-be-vietnam-pro.txt "$root/LICENSES/"
+          case "$platform" in
+            windows-x64)
+              cp target/x86_64-pc-windows-msvc/release/desktop.exe "$root/VietMeet.exe"
+              cp apps/desktop/package/icons/vietmeet.ico "$root/"
+              ;;
+            macos-arm64)
+              cp -R stage/VietMeet.app "$root/"
+              ;;
+            linux-x64)
+              mkdir -p "$root/bin"
+              install -m 755 target/release/desktop "$root/bin/vietmeet"
+              ;;
+          esac
+          zip="dist/VietMeet-${platform}-feco.zip"
+          python -I scripts/feco_zip.py pack --root "$root" --out "$zip"
+          python -I scripts/feco_zip.py check --zip "$zip" --platform "$platform"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}

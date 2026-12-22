@@ -1,24 +1,50 @@
-# F-Eco manifest for `f-dev validate / pack / publish`.
-# VietMeet is installed and updated only through F-Launcher (TUF); the app has no updater of its own.
-# The F-Eco and F-SDK specifications are not in this repository, so key names other than
-# the ones in docs/adr/0001-vietmeet-architecture.md §2.6 are our best reading and need checking
-# against `f-dev validate` once it is available (design.md §6 item 4).
+# V-Eco manifest for `v-dev validate / pack / publish` (schema: crates/feco-manifest in the V-Eco repo).
+# VietMeet is installed and updated only through V-Launcher; the app has no updater of its own.
+# `platforms[].entry` MUST be the path of the executable inside the portable zip that
+# .github/workflows/desktop-release.yml publishes (VietMeet-<platform>-feco.zip); CI checks it.
+# `version` MUST equal the desktop crate version (CI checks it). Bump both in the release PR.
 
 id = "vietmeet"
 name = "VietMeet"
+version = "0.1.1"
+license = "Proprietary"
+# TODO(before publish): replace with VietMeet's real privacy page. Placeholder only passes validation.
+privacy_policy = "https://example.com/vietmeet/privacy"
+summary = "Họp trực tuyến và cộng tác nhóm"
 category = "productivity"
 
+[[platforms]]
+os = "windows"
+arch = "x64"
+entry = "VietMeet.exe"
+
+[[platforms]]
+os = "macos"
+arch = "arm64"
+entry = "VietMeet.app/Contents/MacOS/vietmeet"
+
+[[platforms]]
+os = "linux"
+arch = "x64"
+entry = "bin/vietmeet"
+
 [scopes]
-profile = "required"
-email = "required"
-locale = "optional"
+
+[scopes.profile]
+required = true
+purpose = "Hiển thị tên của bạn trong cuộc họp và trò chuyện"
+purpose_en = "Shows your name in meetings and chats"
+
+[scopes.email]
+required = true
+purpose = "Nhận diện tài khoản và mời bạn vào cuộc họp"
+purpose_en = "Identifies your account and invites you to meetings"
+
+[scopes.locale]
+purpose = "Dùng ngôn ngữ và múi giờ của bạn"
+purpose_en = "Uses your language and time zone"
 
 [permissions]
 network = true
 camera = true
 microphone = true
-
-# F-Launcher starts the app with FECO_LAUNCH_CODE (or `--launch-code`) and FECO_APP_DATA_DIR.
-[launch]
-executable = "desktop"
-deep_link_scheme = "vietmeet"
